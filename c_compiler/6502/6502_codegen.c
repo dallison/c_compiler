@@ -6538,12 +6538,11 @@ static bool CanForwardTailCallArguments(W65C02Generator* g, IRNode* call) {
          (g->num_reg_params == 0 || CanElideForwardingTailFrame(g));
 }
 
-// True when the result of `call` is still needed after a later call.  The
-// callee writes it to a caller-saved register, which that later call (or the
-// setarg for one of its register arguments) can overwrite.
-static bool CallResultLiveAcrossCall(IRNode* call) {
-  for (size_t i = 0; i < call->outputs.length; i++) {
-    IRNode* use = call->outputs.value.p[i];
+// True when `value`, the call result or a cast that shares its register, has
+// a user in another block or past a later call.
+static bool ValueUsedAcrossCall(IRNode* call, IRNode* value) {
+  for (size_t i = 0; i < value->outputs.length; i++) {
+    IRNode* use = value->outputs.value.p[i];
     if (use->block != call->block) {
       return true;
     }
@@ -6552,8 +6551,21 @@ static bool CallResultLiveAcrossCall(IRNode* call) {
         return true;
       }
     }
+    // A cast without a destination is lowered to its input's register, so its
+    // users read the call result too.
+    if (use->opcode == IR_OP(cast) && use->dest == NULL &&
+        ValueUsedAcrossCall(call, use)) {
+      return true;
+    }
   }
   return false;
+}
+
+// True when the result of `call` is still needed after a later call.  The
+// callee writes it to a caller-saved register, which that later call (or the
+// setarg for one of its register arguments) can overwrite.
+static bool CallResultLiveAcrossCall(IRNode* call) {
+  return ValueUsedAcrossCall(call, call);
 }
 
 // True when nothing can point into this function's frame, so the frame can be
