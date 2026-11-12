@@ -4470,10 +4470,27 @@ static int GetStartIndex(IRNode* node, int i) {
   return index;
 }
 
+// True when the argument `var` is only ever read.  Its home register (a pinned
+// argument register or a register variable) then keeps the parameter's value
+// for the whole function, so every load can use the register directly.
+static bool ArgumentOnlyLoaded(IRNode* var) {
+  if (var->opcode != IR_OP(argument)) {
+    return false;
+  }
+  for (int i = 0; i < var->outputs.length; i++) {
+    IRNode* user = var->outputs.value.p[i];
+    if (!IRIsLoadOnly(user) || user->inputs.value.p[0] != var) {
+      return false;
+    }
+  }
+  return true;
+}
+
 static TargetInstruction* LoadFromRegVariable(W65C02Generator* g, IRNode* load, IRNode* var, int size) {
   TargetInstruction* result;
   TargetInstruction* src = GetLoweredNode(var);
-  if (load->dest == NULL && load->outputs.length == 1) {
+  if (load->dest == NULL &&
+      (load->outputs.length == 1 || ArgumentOnlyLoaded(var))) {
     AddSpillPoint(g, src);
     return SetLoweredNode(load, src);
   }
