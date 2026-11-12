@@ -231,13 +231,15 @@ uint_least32_t __davecc_stacktrace_source_line(uintptr_t pc) {
 
 extern unsigned char __davecc_6502_hardware_stack_pointer(void);
 
-static size_t CaptureNativeFrames(uintptr_t* frames, size_t capacity,
-                                  size_t skip, size_t max_depth) {
+size_t __davecc_stacktrace_capture(uintptr_t* frames, size_t capacity,
+                                   size_t skip, size_t max_depth) {
   /*
    * The 65C02 JSR stack contains two bytes per active call.  The helper's
    * saved stack pointer still addresses its just-popped return address, whose
-   * bytes remain in page one.  Omit the helper, this runtime function, and
-   * basic_stacktrace::current before applying the caller's skip.
+   * bytes remain in page one.  Omit the helper, this function, and
+   * basic_stacktrace::__current before applying the caller's skip.  The walk
+   * lives directly in this function so that the count doesn't depend on
+   * whether a call into a separate walker became a tail call.
    */
   const volatile unsigned char* hardware_stack =
       (const volatile unsigned char*)(uintptr_t)0x0100;
@@ -310,8 +312,6 @@ static size_t CaptureNativeFrames(uintptr_t* frames, size_t capacity,
   return captured;
 }
 
-#endif
-
 size_t __davecc_stacktrace_capture(uintptr_t* frames, size_t capacity,
                                    size_t skip, size_t max_depth) {
   if (max_depth == 0) {
@@ -319,3 +319,5 @@ size_t __davecc_stacktrace_capture(uintptr_t* frames, size_t capacity,
   }
   return CaptureNativeFrames(frames, capacity, skip, max_depth);
 }
+
+#endif

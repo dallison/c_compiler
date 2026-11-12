@@ -344,7 +344,42 @@ typedef enum {
 
   // Pseudo instructions:
   W65C02_OP(ap),
+
+  // Move a value into an argument register before a call.  A run of
+  // consecutive setargs is one parallel move, expanded by the emitter after
+  // register allocation.  It clobbers A and the flags but preserves X and Y.
+  //   operand[0]: source (expression, constant, symbol or literal).
+  //   operand[1]: destination zero-page address (constant).
+  //   operand[2]: W65C02_SETARG_INFO(dest_size, src_size, src_signed).
+  // The addressing mode is kAddrModeSymbolAddr for the address of a symbol
+  // or literal, kAddrModeAbsoluteSymbol for the value of a global.
+  W65C02_OP(setarg),
 } W65C02Opcode;
+
+#define W65C02_SETARG_INFO(dest_size, src_size, src_signed) \
+  ((dest_size) | ((src_size) << 4) | ((src_signed) ? 0x100 : 0))
+#define W65C02_SETARG_DEST_SIZE(info) ((info) & 0xf)
+#define W65C02_SETARG_SRC_SIZE(info) (((info) >> 4) & 0xf)
+#define W65C02_SETARG_SRC_SIGNED(info) (((info) & 0x100) != 0)
+
+// Where a parameter is passed.
+typedef struct {
+  bool in_reg;
+  W65C02RegisterType type;
+  int num;       // Register number within its class.
+  int size;      // Register size in bytes.
+  int address;   // Zero-page address of the register.
+} W65C02ArgLocation;
+
+// A parameter of the current function that arrives in a register.
+typedef struct {
+  Symbol* symbol;
+  W65C02ArgLocation loc;
+} W65C02RegisterParam;
+
+#define W65C02_MAX_REG_PARAMS \
+  (W65C02_NUM_B_ARG_REGS + W65C02_NUM_I_ARG_REGS + W65C02_NUM_L_ARG_REGS + \
+   W65C02_NUM_X_ARG_REGS + W65C02_NUM_F_ARG_REGS)
 
 // Number of variable registers for each type.
 // These must stay below the preserved count of each class.  A register
@@ -700,6 +735,12 @@ typedef struct W65C02Generator {
   Vector branches;
   
   TargetInstruction* struct_return_inst;
+
+  // Parameters of the current function passed in registers.
+  int num_reg_params;
+  W65C02RegisterParam reg_params[W65C02_MAX_REG_PARAMS];
+
+  Symbol* jmp_t0;
   
   // Register variables.  
   RegisterVariableSet reg_vars[kNumVarSets];
@@ -750,5 +791,13 @@ bool W65C02IsFixedRegister(TargetInstruction* inst);
 bool W65C02IsConst(TargetInstruction* inst);
 
 bool W65C02IsSymbol(TargetInstruction* inst);
+
+// Expand the group of setarg instructions starting at `first` into a parallel
+// move.  Prints it to `fp` unless that is NULL; returns its size in bytes.
+int W65C02ExpandSetArgs(TargetInstruction* first, FILE* fp);
+bool W65C02IsFirstSetArg(TargetInstruction* inst);
+
+// Name of a zero-page address in the register file, e.g. "__i1+1".
+const char* W65C02ZeroPageName(int address, char* buf, size_t len);
 
 #endif /* W65C02_codegen_h */

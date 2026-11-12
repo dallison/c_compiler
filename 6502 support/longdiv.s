@@ -299,33 +299,20 @@ umod4_1:
  
 // Entry from C:
 // sp+0,1: result address
-// sp+2-5: numerator
-// sp+6-9: demoninator
+// l0: numerator
+// l1: denominator
 __cdivmod4:
   LDX #4              // Minimum frame.
-  JSR __enter_leaf
-  // L regs start at bit 9 in the save mask.
-  // l0 and l1 are temporaries.  l2 is the first preserved long and the
-  // only callee-saved register this leaf writes.
-  // bit 9 set => save 1 L reg: 0x000200
-  .byte 0,2,0         // Save l2.
+  JSR __enter_leaf_nomask
 
-  LDA #__l1           // Numerator in i1
-  LDX #2
-  JSR __arg_value4
-
-  LDA #__l2           // Denominartor in i2
-  LDX #6
-  JSR __arg_value4
-
-  LDA #__l0     // Not used.
-  LDX #__l1
-  LDY #__l2
+  LDA #__l1           // Not used; overwrites the denominator.
+  LDX #__l0
+  LDY #__l1
   JSR __sdiv4
 
   // __sdiv4 leaves the remainder of the magnitudes; it takes the sign of
   // the numerator.
-  LDA __l1+3
+  LDA __l0+3
   BPL cdivmod4_l1
   SEC
   LDA #0
@@ -381,5 +368,5 @@ cdivmod4_l1:
   LDA remainder+3
   STA (__i0),Y
   LDY #7
-  JMP __leave_leaf
+  JMP __leave_leaf_nomask
 

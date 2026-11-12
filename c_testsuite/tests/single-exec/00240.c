@@ -1,5 +1,5 @@
 void _Exit(int status);
-long write(int fd, const void* buffer, unsigned long count);
+long write(int fd, const void* buffer, __SIZE_TYPE__ count);
 
 static int state;
 

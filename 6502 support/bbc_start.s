@@ -68,14 +68,12 @@ init_call:
   INC init_ptr+1
   JMP init_loop
 init_done:
+  ; main(0, NULL): argc in i0, argv in i1.
   LDA #0
   STA __i0
   STA __i0+1
-  LDX #0
-  LDY #0
-  JSR __pushxy
-  LDX #__i0
-  JSR __pushreg2
+  STA __i1
+  STA __i1+1
   LDX #__i0
   LDY #0
   JSR main

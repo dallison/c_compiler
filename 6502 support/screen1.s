@@ -227,8 +227,9 @@ fp_done:
   RTS
 
 // ---------------------------------------------------------------------------
-// C++ Screen::fill(x, y, w, h, colour): ints at __sp + 0,2,4,6,8, caller
-// cleaned. x and w are pixels and multiples of 4; y and h are any rows.
+// C++ Screen::fill(x, y, w, h, colour): x and y in i0 and i1; w, h and
+// colour are ints at __sp + 0,2,4, caller cleaned. x and w are pixels and
+// multiples of 4; y and h are any rows.
 // ---------------------------------------------------------------------------
 
 sf_across:
@@ -243,17 +244,17 @@ sf_out:
 
 .global _ZN6Screen4fillEiiiii
 _ZN6Screen4fillEiiiii:
-  LDY #4
+  LDY #0
   LDA (__sp), Y
   INY
   ORA (__sp), Y
   BEQ sf_out
-  LDY #6
+  LDY #2
   LDA (__sp), Y
   BEQ sf_out
   STA sf_rows
   // Width is a 16-bit int: 320 & 0xff alone would paint a 64px stub.
-  LDY #4
+  LDY #0
   LDA (__sp), Y
   STA FX_T0
   INY
@@ -265,20 +266,17 @@ _ZN6Screen4fillEiiiii:
   LDA FX_T0
   BEQ sf_out
   STA sf_across
-  LDY #8
+  LDY #4
   LDA (__sp), Y
   AND #3
   TAX
   LDA paint_tab, X
   STA sf_ink
-  LDY #2
-  LDA (__sp), Y
+  LDA __i1
   STA fx_y
-  LDY #1
-  LDA (__sp), Y
+  LDA __i0+1
   LSR A
-  DEY
-  LDA (__sp), Y
+  LDA __i0
   ROR A
   LSR A
   STA fx_col

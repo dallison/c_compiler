@@ -237,29 +237,21 @@ __umod1:
 
 // Entry from C:
 // sp+0,1: result address
-// sp+2,3: numerator
-// sp+4,5: demoninator
+// i0: numerator
+// i1: denominator
 .section ".text.__smod2", "ax", @progbits
 __cdivmod2:
   LDX #4              // Minimum frame.
   JSR __enter_leaf_nomask
 
-  LDA #__i1           // Numerator in i1
-  LDX #2
-  JSR __arg_value2
-
-  LDA #__i2           // Denominartor in i2
-  LDX #4
-  JSR __arg_value2
-
-  LDA #__i0     // Not used.
-  LDX #__i1
-  LDY #__i2
+  LDA #__i1           // Not used; overwrites the denominator.
+  LDX #__i0
+  LDY #__i1
   JSR __sdiv2
 
   // __sdiv2 leaves the remainder of the magnitudes; it takes the sign of
   // the numerator.
-  LDA __i1+1
+  LDA __i0+1
   BPL cdivmod2_l1
   SEC
   LDA #0

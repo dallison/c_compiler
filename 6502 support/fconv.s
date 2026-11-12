@@ -1077,35 +1077,20 @@ ftoi8_loop2:
   RTS
 
 
-// This is called from a C function.  The args on the stack are:
-// sp+0: a
-// sp+2: b
+// This is called from a C function with a in i0 and b in i1.
 // Calculates a += b
 .section ".text.__add128", "ax", @progbits
 __add128:
    // Load a into t0,t1
-#ifdef __65c02__
-  LDA (__sp)
-#else
-  STY __nmos_tmp
-  LDY #0
-  LDA (__sp),Y
-  PHA
-  LDA __nmos_tmp
-  TAY
-  PLA
-#endif
+  LDA __i0
   STA __t0
-  LDY #1
-  LDA (__sp),Y
+  LDA __i0+1
   STA __t1
-  INY
 
   // Load b into t2,t3
-  LDA (__sp),Y
+  LDA __i1
   STA __t2
-  INY
-  LDA (__sp),Y
+  LDA __i1+1
   STA __t3
 
   LDY #0
@@ -1120,35 +1105,20 @@ add128_loop:
   BNE add128_loop
   RTS
 
-// This is called from a C function.  The args on the stack are:
-// sp+0: a
-// sp+2: b
+// This is called from a C function with a in i0 and b in i1.
 // Calculates a += b
 .section ".text.__add256", "ax", @progbits
 __add256:
    // Load a into t0,t1
-#ifdef __65c02__
-  LDA (__sp)
-#else
-  STY __nmos_tmp
-  LDY #0
-  LDA (__sp),Y
-  PHA
-  LDA __nmos_tmp
-  TAY
-  PLA
-#endif
+  LDA __i0
   STA __t0
-  LDY #1
-  LDA (__sp),Y
+  LDA __i0+1
   STA __t1
-  INY
 
   // Load b into t2,t3
-  LDA (__sp),Y
+  LDA __i1
   STA __t2
-  INY
-  LDA (__sp),Y
+  LDA __i1+1
   STA __t3
 
   LDY #0
@@ -1162,28 +1132,16 @@ add256_loop:
   DEX
   BNE add256_loop
   RTS
-// This is called from a C function.  The args on the stack are:
-// sp+0: a
+// This is called from a C function with a in i0.
 // Calculates a <<= 1
 .set t mt1
 
 .section ".text.__lshift128", "ax", @progbits
 __lshift128:
   // Load a into t0,t1
-#ifdef __65c02__
-  LDA (__sp)
-#else
-  STY __nmos_tmp
-  LDY #0
-  LDA (__sp),Y
-  PHA
-  LDA __nmos_tmp
-  TAY
-  PLA
-#endif
+  LDA __i0
   STA __t0
-  LDY #1
-  LDA (__sp),Y
+  LDA __i0+1
   STA __t1
 
   // Shifts and rotations don't work with (zp),Y addressing mode.
@@ -1212,26 +1170,14 @@ lshift128_loop3:
   BPL lshift128_loop3
   RTS
 
-// This is called from a C function.  The args on the stack are:
-// sp+0: a
+// This is called from a C function with a in i0.
 // Calculates a <<= 1
 .section ".text.__lshift256", "ax", @progbits
 __lshift256:
   // Load a into t0,t1
-#ifdef __65c02__
-  LDA (__sp)
-#else
-  STY __nmos_tmp
-  LDY #0
-  LDA (__sp),Y
-  PHA
-  LDA __nmos_tmp
-  TAY
-  PLA
-#endif
+  LDA __i0
   STA __t0
-  LDY #1
-  LDA (__sp),Y
+  LDA __i0+1
   STA __t1
 
   // Shifts and rotations don't work with (zp),Y addressing mode.
@@ -1260,26 +1206,14 @@ lshift256_loop3:
 
   RTS
 
-// This is called from a C function.  The args on the stack are:
-// sp+0: a
+// This is called from a C function with a in i0.
 // Calculates a >>= 1
 .section ".text.__rshift256", "ax", @progbits
 __rshift256:
   // Load a into t0,t1
-#ifdef __65c02__
-  LDA (__sp)
-#else
-  STY __nmos_tmp
-  LDY #0
-  LDA (__sp),Y
-  PHA
-  LDA __nmos_tmp
-  TAY
-  PLA
-#endif
+  LDA __i0
   STA __t0
-  LDY #1
-  LDA (__sp),Y
+  LDA __i0+1
   STA __t1
 
   // Shifts and rotations don't work with (zp),Y addressing mode.
@@ -1308,25 +1242,14 @@ rshift256_loop3:
   RTS
 
 // Entry:
-// sp+0: a
+// i0: a
 // Calculates ++a
 .section ".text.__inc128", "ax", @progbits
 __inc128:
   // Load a into t0,t1
-#ifdef __65c02__
-  LDA (__sp)
-#else
-  STY __nmos_tmp
-  LDY #0
-  LDA (__sp),Y
-  PHA
-  LDA __nmos_tmp
-  TAY
-  PLA
-#endif
+  LDA __i0
   STA __t0
-  LDY #1
-  LDA (__sp),Y
+  LDA __i0+1
   STA __t1
 
   LDY #0
@@ -1343,25 +1266,14 @@ inc128_loop:
 
 
 // Entry:
-// sp+0: a
+// i0: a
 // Calculates ++a
 .section ".text.__inc256", "ax", @progbits
 __inc256:
   // Load a into t0,t1
-#ifdef __65c02__
-  LDA (__sp)
-#else
-  STY __nmos_tmp
-  LDY #0
-  LDA (__sp),Y
-  PHA
-  LDA __nmos_tmp
-  TAY
-  PLA
-#endif
+  LDA __i0
   STA __t0
-  LDY #1
-  LDA (__sp),Y
+  LDA __i0+1
   STA __t1
 
   LDY #0

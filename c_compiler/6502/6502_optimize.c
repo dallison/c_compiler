@@ -297,6 +297,7 @@ static bool ModifiesA(TargetInstruction* inst) {
     case W65C02_OP(and):
     case W65C02_OP(eor):
     case W65C02_OP(jsr):
+    case W65C02_OP(setarg):
     case W65C02_OP(pushmem1):
     case W65C02_OP(pushmem2):
     case W65C02_OP(pushmem_xy1):
@@ -376,6 +377,7 @@ static bool ModifiesFlags(TargetInstruction* inst) {
     case W65C02_OP(and):
     case W65C02_OP(eor):
     case W65C02_OP(jsr):
+    case W65C02_OP(setarg):
     case W65C02_OP(pushmem1):
     case W65C02_OP(pushmem2):
     case W65C02_OP(pushmem_xy1):

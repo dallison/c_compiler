@@ -83,7 +83,6 @@ void W65C02RegisterAllocatorRemoveSpillPoint(W65C02RegisterAllocator* alloc,
   MapRemove(&alloc->spill_points, key);
 }
 
-
 static int RegisterSize(W65C02Register* reg) {
   switch (reg->type) {
       case k6502RegTypeB:
@@ -193,6 +192,37 @@ static W65C02RegisterType RegisterTypeFromInstruction(TargetInstruction* inst) {
   }
 }
 
+
+const char* W65C02ZeroPageName(int address, char* buf, size_t len) {
+  static const struct {
+    int start;
+    int size;
+    int count;
+    const char* prefix;
+  } files[] = {
+      {W65C02_B_REG_START, 1, W65C02_NUM_B_REGS, "__b"},
+      {W65C02_I_REG_START, 2, W65C02_NUM_I_REGS, "__i"},
+      {W65C02_L_REG_START, 4, W65C02_NUM_L_REGS, "__l"},
+      {W65C02_X_REG_START, 8, W65C02_NUM_X_REGS, "__x"},
+      {W65C02_F_REG_START, 4, W65C02_NUM_F_REGS, "__f"},
+      {W65C02_T0_REG, 1, 4, "__t"},
+  };
+  for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++) {
+    int offset = address - files[i].start;
+    if (offset >= 0 && offset < files[i].size * files[i].count) {
+      int byte = offset % files[i].size;
+      if (byte == 0) {
+        snprintf(buf, len, "%s%d", files[i].prefix, offset / files[i].size);
+      } else {
+        snprintf(buf, len, "%s%d+%d", files[i].prefix,
+                 offset / files[i].size, byte);
+      }
+      return buf;
+    }
+  }
+  snprintf(buf, len, "%d", address);
+  return buf;
+}
 
 const char* W65C02RegisterAsString(W65C02Register* reg, int byte, char* buf,
                                   size_t len) {

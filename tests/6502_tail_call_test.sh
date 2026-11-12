@@ -47,12 +47,34 @@ __attribute__((noinline)) unsigned char changed_byte(unsigned char value) {
   return callee_byte((unsigned char)(value + 1));
 }
 
-__attribute__((noinline)) void sink(unsigned short value) {
-  marker += (unsigned char)value;
+__attribute__((noinline)) void sink(unsigned short first,
+                                    unsigned short second,
+                                    unsigned short value) {
+  marker += (unsigned char)(value - first - second);
+}
+
+static unsigned short storage = 40;
+
+__attribute__((noinline)) unsigned short* storage_address(void) {
+  return &storage;
+}
+
+__attribute__((noinline)) unsigned short identity(unsigned short value) {
+  return value;
+}
+
+// The first call's result lives across a call whose argument goes in i0.
+__attribute__((noinline)) unsigned short result_across_call(unsigned short v) {
+  unsigned short* pointer = storage_address();
+  unsigned short other = identity(v);
+  return *pointer + other;
 }
 
 int main(void) {
   const char value[] = {3, 4, 0};
+  if (result_across_call(2) != 42) {
+    return 6;
+  }
   if (wrapper(value) != 7) {
     return 1;
   }
@@ -65,7 +87,7 @@ int main(void) {
   if (changed_byte(6) != 7) {
     return 4;
   }
-  sink(1);
+  sink(2, 3, 6);
   if (marker != 2) {
     return 5;
   }
@@ -102,30 +124,27 @@ for target in 6502 65c02; do
     exit 1
   fi
 
-  changed_body=$(function_body changed_argument "$assembly")
-  if ! grep -Eq 'jsr[[:space:]]+callee_number' <<<"$changed_body" ||
-     grep -Eq 'jmp[[:space:]]+callee_number' <<<"$changed_body"; then
-    echo "$target: modified argument was incorrectly tail-forwarded" >&2
-    exit 1
-  fi
-  if grep -Eq 'jsr[[:space:]]+__incsp2' <<<"$changed_body"; then
-    echo "$target: fixed scalar callee retained caller cleanup" >&2
-    exit 1
-  fi
-  if ! grep -Eq 'jsr[[:space:]]+__load_result_value2' <<<"$changed_body" ||
-     grep -Eq 'jsr[[:space:]]+__load_result([[:space:]]|$)' <<<"$changed_body"; then
+  # Modified register arguments are recomputed into the argument registers,
+  # so the call can still release the frame and jump.
+  for pair in changed_argument:callee_number changed_byte:callee_byte; do
+    caller=${pair%%:*}
+    callee=${pair##*:}
+    changed_body=$(function_body "$caller" "$assembly")
+    if ! grep -Eq "jsr[[:space:]]+__leave" <<<"$changed_body" ||
+       ! grep -Eq "jmp[[:space:]]+$callee" <<<"$changed_body" ||
+       grep -Eq "jsr[[:space:]]+$callee|__load_result|__incsp" \
+         <<<"$changed_body"; then
+      echo "$target: register-argument tail call was not lowered to jmp" >&2
+      exit 1
+    fi
+  done
+
+  main_body=$(function_body main "$assembly")
+  if ! grep -Eq 'jsr[[:space:]]+__load_result_value2' <<<"$main_body" ||
+     grep -Eq 'jsr[[:space:]]+__load_result([[:space:]]|$)' <<<"$main_body"; then
     echo "$target: scalar return did not use the fused result helper" >&2
     exit 1
   fi
-
-  changed_byte_body=$(function_body changed_byte "$assembly")
-  if ! grep -Eq 'jsr[[:space:]]+__load_result_value1' \
-       <<<"$changed_byte_body"; then
-    echo "$target: byte return did not use the fused result helper" >&2
-    exit 1
-  fi
-
-  main_body=$(function_body main "$assembly")
   if ! awk '/jsr[[:space:]]+sink/ {
               getline;
               if ($0 ~ /jsr[[:space:]]+__incsp2/) found=1
@@ -194,7 +213,13 @@ for target in 6502 65c02; do
   "$DAVECC" -target "$target" -S -std=c++20 \
     "$REFERENCE_CHAIN_SOURCE" -o "$assembly"
   main_body=$(function_body main "$assembly")
-  if [[ $(grep -Ec 'jsr[[:space:]]+__pushi0' <<<"$main_body") -lt 1 ]]; then
+  # The inner call returns straight into the outer call's first argument
+  # register, so i0 is only set up once before the second call.
+  i0_stores=$(awk '/jsr[[:space:]]+_Z5write/ {calls++; if (calls == 2) exit}
+                   /sta[[:space:]]+__i0(\+1)?$/ {stores++}
+                   END {print stores + 0}' <<<"$main_body")
+  if [[ $(grep -Ec 'jsr[[:space:]]+_Z5write' <<<"$main_body") -ne 2 ||
+        "$i0_stores" -ne 2 ]]; then
     echo "$target: reference-returning call was copied before being pushed" >&2
     exit 1
   fi
@@ -223,9 +248,12 @@ SRC
 for target in 6502 65c02; do
   assembly="$WORK/${target}_address_push.s"
   "$DAVECC" -target "$target" -S "$ADDRESS_PUSH_SOURCE" -o "$assembly"
-  if ! grep -Eq 'jsr[[:space:]]+__var_addr_push_i[0-9]+' "$assembly" ||
-     ! grep -Eq 'jsr[[:space:]]+__arg_addr_push' "$assembly"; then
-    echo "$target: address materialization and push were not combined" >&2
+  # Each address is built directly in the first argument register.
+  if [[ $(grep -Ec 'jsr[[:space:]]+__var_addr_i0([[:space:]]|$)' \
+            "$assembly") -ne 2 ]] ||
+     grep -Eq 'jsr[[:space:]]+__(var|arg)_addr_push|jsr[[:space:]]+__push' \
+       "$assembly"; then
+    echo "$target: argument address was not built in its register" >&2
     exit 1
   fi
 done
@@ -241,8 +269,8 @@ struct Box {
   return result;
 }
 
-[[gnu::noinline]] Box make_box2(int first, int second) {
-  Box result = {first + second};
+[[gnu::noinline]] Box make_box2(int first, int second, int third) {
+  Box result = {first + second + third};
   return result;
 }
 
@@ -265,7 +293,7 @@ int main() {
   if (reader.read(make_box(37)) != 37) {
     return 2;
   }
-  return reader.read(make_box2(18, 24)) == 42 ? 0 : 3;
+  return reader.read(make_box2(18, 20, 4)) == 42 ? 0 : 3;
 }
 SRC
 
@@ -274,7 +302,6 @@ for target in 6502 65c02; do
   "$DAVECC" -target "$target" -S -std=c++20 \
     "$STACK_REPLACE_SOURCE" -o "$assembly"
   if ! grep -Eq 'jsr[[:space:]]+__pullreg2_drop2' "$assembly" ||
-     ! grep -Eq 'jsr[[:space:]]+__replace_top_reg2' "$assembly" ||
      ! grep -Eq 'jsr[[:space:]]+__var_addr_push_i[0-9]+' "$assembly"; then
     echo "$target: struct-result stack operations were not combined" >&2
     exit 1
@@ -287,8 +314,8 @@ for target in 6502 65c02; do
     exit 1
   fi
   stack_main=$(function_body main "$assembly")
-  if grep -Eq 'jsr[[:space:]]+__var_addr_i[0-9]+' <<<"$stack_main"; then
-    echo "$target: dead argument address was materialized before its push" >&2
+  if grep -Eq 'jsr[[:space:]]+__push(i|reg)' <<<"$stack_main"; then
+    echo "$target: argument address was materialized before its push" >&2
     exit 1
   fi
   make_box_body=$(function_body _Z8make_boxi "$assembly")

@@ -60,6 +60,9 @@ static int BytesInInstruction(W65C02Generator* g, TargetInstruction* inst) {
     case W65C02_OP(expr_addr_y):
       return 2;
 
+    case W65C02_OP(setarg):
+      return W65C02IsFirstSetArg(inst) ? W65C02ExpandSetArgs(inst, NULL) : 0;
+
     case W65C02_OP(load_indirect4):
     case W65C02_OP(load_indirect8):
     case W65C02_OP(store_indirect4):

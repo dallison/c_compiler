@@ -481,28 +481,40 @@ STA 7,X
 
 // Entry from C:
 // sp+0,1: result address
-// sp+2-9: numerator
-// sp+10-17: demoninator
+// x0: numerator
+// sp+2-9: denominator
 __cdivmod8:
   LDX #4              // Minimum frame.
   JSR __enter_leaf
   // X regs start at bit 13 in the save mask.
-  // To save x1 and x2 (the two preserved long longs):
-  // bit 14 set => count 2: 0x004000
-  .byte 0,0x40,0         // Save x1 and x2.
+  // bit 13 set => save 1 X reg: 0x002000
+  .byte 0,0x20,0         // Save x1.
 
-  LDA #__x1           // Numerator in x1.
+  LDA #__x1           // Denominator in x1.
   LDX #2
   JSR __arg_value8
 
-  LDA #__x2           // Denominator in x2.
-  LDX #10
-  JSR __arg_value8
-
-  LDA #__x0
-  LDX #__x1
-  LDY #__x2
+  LDA #__x1           // Signed quotient; overwrites the denominator.
+  LDX #__x0
+  LDY #__x1
   JSR __sdiv8
+
+  // __sdiv8 leaves the remainder of the magnitudes; it takes the sign of
+  // the numerator.  The loop counts with DEY so no compare disturbs the
+  // borrow.
+  LDA __x0+7
+  BPL cdivmod8_rem_ok
+  SEC
+  LDX #0
+  LDY #8
+cdivmod8_neg:
+  LDA #0
+  SBC remainder,X
+  STA remainder,X
+  INX
+  DEY
+  BNE cdivmod8_neg
+cdivmod8_rem_ok:
 
   LDA #__i0           // Result in i0
   LDX #0
@@ -511,7 +523,7 @@ __cdivmod8:
   // Quotient in first 8 bytes of result.
   LDY #7
 qloop:
-  LDA quotient,Y
+  LDA __x1,Y
   STA (__i0),Y
   DEY
   BPL qloop

@@ -336,6 +336,8 @@ const char* W65C02OpcodeName(int op) {
       return "bra";
     case W65C02_OP(ap):
       return "ap";
+    case W65C02_OP(setarg):
+      return "setarg";
     case W65C02_OP(ssavar):
       return "ssavar";
     case W65C02_OP(phi):
@@ -615,6 +617,7 @@ void W65C02GeneratorInit(W65C02Generator* g, Generator* gen) {
   RUNTIME_SYM(push8xy);
   RUNTIME_SYM(pulla);
   RUNTIME_SYM(pullxy);
+  RUNTIME_SYM(jmp_t0);
   RUNTIME_SYM(pull4);
   RUNTIME_SYM(pull8);
   RUNTIME_SYM(incsp);
@@ -789,6 +792,7 @@ MapKeyValue kv = {.key.p = (void*)#name, .value.p = CreatePointerIntrinsic(g, "_
   PLAIN_INTRINSIC(memcmp, Int);
 
   g->struct_return_inst = NULL;
+  g->num_reg_params = 0;
   VectorInit(&g->branches);
   InitRegVars(&g->reg_vars[0], kNumIVars, k6502RegTypeI, W65C02_OP(ivarreg));
   InitRegVars(&g->reg_vars[1], kNumBVars, k6502RegTypeB, W65C02_OP(bvarreg));
@@ -4497,6 +4501,8 @@ static TargetInstruction* LoadFromVariable(W65C02Generator* g, IRNode* load, IRN
     default:
       break;
   }
+  // Register-passed parameters are homed in the local frame.
+  is_arg = TargetOpcodeEq(inst->opcode, W65C02_OP(argument));
   AddReloadPoint(g, inst);
   TargetInstruction* result = NULL;
   int offset;
@@ -4782,6 +4788,8 @@ static TargetInstruction* StoreIntoVariable(W65C02Generator* g, IRNode* store, I
     default:
       break;
   }
+  // Register-passed parameters are homed in the local frame.
+  is_arg = TargetOpcodeEq(dest->opcode, W65C02_OP(argument));
   
   TargetInstruction* src = Materialize(g, src_node, size, true);
   int offset = (int)TargetIntValue(dest->operand[0]);
@@ -6124,7 +6132,62 @@ static TargetInstruction* CallIntrinsic(W65C02Generator* g, IRNode* node) {
 
 static bool CanForwardTailCallArguments(W65C02Generator* g, IRNode* call);
 static bool CanElideForwardingTailFrame(W65C02Generator* g);
-static bool IsForwardedTailArgumentLoad(W65C02Generator* g, IRNode* node);
+
+static W65C02ArgLocation CallArgLocation(IRNode* call, size_t index);
+
+// How a setarg reads the value `src` of register argument `arg`:
+// kAddrModeImmediate for a constant, kAddrModeSymbolAddr for the address of a
+// symbol or literal, kAddrModeAbsoluteSymbol for the value of a global and
+// kAddrModeZeroPage for anything that has to be in a zero-page register.
+static AddressingMode RegisterArgSourceMode(IRNode* arg,
+                                            TargetInstruction* src) {
+  if (src == NULL) {
+    return kAddrModeZeroPage;
+  }
+  if (TargetOpcodeEq(src->opcode, TARGET_OP(literal))) {
+    return kAddrModeSymbolAddr;
+  }
+  IRNode* value = IgnoreCasts(arg);
+  if (IRIsConst(value) && TargetIsConst(src)) {
+    return kAddrModeImmediate;
+  }
+  if (TargetOpcodeEq(src->opcode, W65C02_OP(symbol))) {
+    TargetSymbol* symbol = (TargetSymbol*)src;
+    TypeRecord* type = value->type;
+    if (type == NULL || TypeIsArray(type) || TypeIsFunction(type) ||
+        TypeIsFunction(symbol->symbol->type) || TypeIsStructOrUnion(type) ||
+        value->opcode == IR_OP(addressof)) {
+      return kAddrModeSymbolAddr;
+    }
+    return kAddrModeAbsoluteSymbol;
+  }
+  return kAddrModeZeroPage;
+}
+
+// The address of a global whose only use is a register argument is stored
+// straight into the argument register by the setarg.
+static bool IsStaticAddressRegisterArg(W65C02Generator* g, IRNode* node) {
+  if (node->opcode != IR_OP(addressof) || node->dest != NULL ||
+      node->outputs.length != 1) {
+    return false;
+  }
+  IRNode* src = node->inputs.value.p[0];
+  IRNode* push = node->outputs.value.p[0];
+  if ((src->opcode != IR_OP(externvar) && src->opcode != IR_OP(staticvar)) ||
+      push->opcode != IR_OP(pusharg) || push->outputs.length != 1) {
+    return false;
+  }
+  IRNode* call = push->outputs.value.p[0];
+  if (IsIntrinsicCall(g, call) || CanForwardTailCallArguments(g, call)) {
+    return false;
+  }
+  for (size_t i = 1; i < call->inputs.length; i++) {
+    if (call->inputs.value.p[i] == push) {
+      return CallArgLocation(call, i).in_reg;
+    }
+  }
+  return false;
+}
 
 static void LowerPushArg(W65C02Generator* g, IRNode* node) {
   IRNode* call = node->outputs.value.p[0];
@@ -6141,6 +6204,26 @@ static void LowerPushArg(W65C02Generator* g, IRNode* node) {
   }
   IRNode* arg = node->inputs.value.p[0];
   if (CanForwardTailCallArguments(g, call)) {
+    return;
+  }
+  size_t index = 1;
+  while (call->inputs.value.p[index] != node) {
+    index++;
+  }
+  if (CallArgLocation(call, index).in_reg) {
+    // Leave the value where it is.  LowerCall moves it into its argument
+    // register just before the call.
+    if (arg->opcode == IR_OP(literalref)) {
+      IRConstant* id_node = arg->inputs.value.p[0];
+      SetLoweredNode(node, Emit(g, TargetNewLiteral((int)id_node->value.ivalue)));
+    } else if (IsStaticAddressRegisterArg(g, arg)) {
+      SetLoweredNode(node, GetAddress(g, arg->inputs.value.p[0], false));
+    } else if (RegisterArgSourceMode(arg, GetLoweredNode(arg)) !=
+               kAddrModeZeroPage) {
+      SetLoweredNode(node, GetLoweredNode(arg));
+    } else {
+      SetLoweredNode(node, Materialize(g, arg, -1, true));
+    }
     return;
   }
   if (arg->type != NULL && TypeIsStructOrUnion(arg->type)) {
@@ -6166,6 +6249,123 @@ static TypeRecord* CalleeFunctionType(IRNode* callee) {
   return NULL;
 }
 
+// Argument registers of each class, indexed by W65C02RegisterType.
+static const struct {
+  int count;
+  int size;
+  int start;
+} arg_reg_classes[] = {
+    [k6502RegTypeB] = {W65C02_NUM_B_ARG_REGS, 1, W65C02_B_REG_START},
+    [k6502RegTypeI] = {W65C02_NUM_I_ARG_REGS, 2, W65C02_I_REG_START},
+    [k6502RegTypeL] = {W65C02_NUM_L_ARG_REGS, 4, W65C02_L_REG_START},
+    [k6502RegTypeX] = {W65C02_NUM_X_ARG_REGS, 8, W65C02_X_REG_START},
+    [k6502RegTypeF] = {W65C02_NUM_F_ARG_REGS, 4, W65C02_F_REG_START},
+};
+
+// The register class that an argument of `type` is passed in, or false if it
+// goes on the stack.  `promoted` is set for calls without a prototype, where
+// char and bool arguments have been promoted to int.
+static bool ArgRegisterClass(TypeRecord* type, bool promoted,
+                             W65C02RegisterType* reg_type) {
+  int size = 0;
+  if (type == NULL || TypeIsReference(type)) {
+    size = 2;
+  } else if (TypeIsStructOrUnion(type) || TypeIsVector(type) ||
+             TypeIsComplex(type) || TypeIsMemberPointerAggregate(type)) {
+    return false;
+  } else if (TypeUsesFloat32Representation(type) ||
+             TypeUsesFloat64Representation(type)) {
+    if (Sizeof(type) != 4) {
+      return false;
+    }
+    *reg_type = k6502RegTypeF;
+    return true;
+  } else if (TypeIsBitInt(type)) {
+    size = (int)type->size;
+  } else {
+    for (size_t i = 0; push_map[i].type_func != NULL; i++) {
+      if (push_map[i].type_func(type)) {
+        size = push_map[i].size;
+        break;
+      }
+    }
+  }
+  switch (size) {
+    case 1:
+      *reg_type = promoted ? k6502RegTypeI : k6502RegTypeB;
+      return true;
+    case 2:
+      *reg_type = k6502RegTypeI;
+      return true;
+    case 4:
+      *reg_type = k6502RegTypeL;
+      return true;
+    case 8:
+      *reg_type = k6502RegTypeX;
+      return true;
+    default:
+      return false;
+  }
+}
+
+// Assigns argument registers to the arguments of one call, in order.
+typedef struct {
+  bool all_stack;   // Varargs: everything goes on the stack.
+  bool promoted;    // No prototype.
+  int used[sizeof(arg_reg_classes) / sizeof(arg_reg_classes[0])];
+} ArgRegisterState;
+
+static ArgRegisterState NewArgRegisterState(TypeRecord* function_type) {
+  ArgRegisterState state = {0};
+  if (function_type == NULL) {
+    state.promoted = true;
+  } else {
+    state.all_stack = function_type->info.function.varargs;
+    state.promoted = function_type->info.function.unknown_args ||
+                     function_type->info.function.old_style;
+  }
+  return state;
+}
+
+static W65C02ArgLocation NextArgLocation(ArgRegisterState* state,
+                                         TypeRecord* type) {
+  W65C02ArgLocation loc = {.in_reg = false};
+  W65C02RegisterType reg_type;
+  if (state->all_stack ||
+      !ArgRegisterClass(type, state->promoted, &reg_type) ||
+      state->used[reg_type] >= arg_reg_classes[reg_type].count) {
+    return loc;
+  }
+  loc.in_reg = true;
+  loc.type = reg_type;
+  loc.num = state->used[reg_type]++;
+  loc.size = arg_reg_classes[reg_type].size;
+  loc.address = arg_reg_classes[reg_type].start + loc.num * loc.size;
+  return loc;
+}
+
+// Where the argument at input `index` of `call` is passed.  The hidden
+// struct-return pointer is always on the stack.
+static W65C02ArgLocation CallArgLocation(IRNode* call, size_t index) {
+  TypeRecord* function_type = CalleeFunctionType(call->inputs.value.p[0]);
+  ArgRegisterState state = NewArgRegisterState(function_type);
+  Vector* prototype = function_type != NULL &&
+                              !function_type->info.function.unknown_args
+                          ? &function_type->info.function.prototype
+                          : NULL;
+  size_t hidden = TypeIsStructOrUnion(call->type) ? 1 : 0;
+  W65C02ArgLocation loc = {.in_reg = false};
+  for (size_t i = 1 + hidden; i <= index; i++) {
+    size_t formal = i - 1 - hidden;
+    IRNode* push = call->inputs.value.p[i];
+    TypeRecord* type = prototype != NULL && formal < prototype->length
+                           ? ((Symbol*)prototype->value.p[formal])->type
+                           : ((IRNode*)push->inputs.value.p[0])->type;
+    loc = NextArgLocation(&state, type);
+  }
+  return index < 1 + hidden ? (W65C02ArgLocation){.in_reg = false} : loc;
+}
+
 static bool FunctionUsesCalleeArgCleanup(TypeRecord* function_type) {
   // Keep void functions caller-cleaned for now.  C++ constructor/destructor
   // variants can have different hidden-argument layouts at their call sites
@@ -6179,17 +6379,42 @@ static bool FunctionUsesCalleeArgCleanup(TypeRecord* function_type) {
 
 static COMPILER_UNUSED size_t FunctionArgumentStackSize(TypeRecord* function_type) {
   size_t size = 0;
+  ArgRegisterState state = NewArgRegisterState(function_type);
   Vector* prototype = &function_type->info.function.prototype;
   for (size_t i = 0; i < prototype->length; i++) {
-    size += (size_t)CalculateArgumentSize(prototype->value.p[i]);
+    Symbol* arg = prototype->value.p[i];
+    if (!NextArgLocation(&state, arg->type).in_reg) {
+      size += (size_t)CalculateArgumentSize(arg);
+    }
   }
   return size;
+}
+
+// A tail callee writes any result through the X/Y our caller passed, so it
+// must return exactly our result.  A void function's caller doesn't set X/Y.
+static bool TailCallReturnsOurResult(IRNode* call) {
+  TypeRecord* return_type = compiler->current_function->next;
+  if (TypeIsVoid(return_type) || TypeIsVoid(call->type)) {
+    return TypeIsVoid(return_type) && TypeIsVoid(call->type);
+  }
+  if (TypeIsStructOrUnion(return_type) || TypeIsStructOrUnion(call->type) ||
+      Sizeof(return_type) != Sizeof(call->type)) {
+    return false;
+  }
+  for (size_t i = 0; i < call->outputs.length; i++) {
+    IRNode* use = call->outputs.value.p[i];
+    if (use->opcode == IR_OP(resulti) || use->opcode == IR_OP(resulta) ||
+        use->opcode == IR_OP(resultf) || use->opcode == IR_OP(resultd)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 // A fixed-arity 6502 callee removes its own arguments when it finally returns.
 // A sibling tail call must therefore preserve the incoming area unchanged so
 // that only the terminal callee pops it.
-static bool CanForwardTailCallArguments(W65C02Generator* g, IRNode* call) {
+static bool IsForwardingTailCall(W65C02Generator* g, IRNode* call) {
   if ((call->flags & kIRTailCall) == 0 || call->inputs.length == 0 ||
       IsIntrinsicCall(g, call) ||
       compiler->current_function == NULL ||
@@ -6207,9 +6432,11 @@ static bool CanForwardTailCallArguments(W65C02Generator* g, IRNode* call) {
   if (!TypeIsFunction(callee_type) ||
       callee_type->info.function.varargs ||
       callee_type->info.function.unknown_args ||
+      callee_type->info.function.old_style ||
       caller_type->info.function.varargs ||
       caller_type->info.function.unknown_args ||
-      TypeIsStructOrUnion(call->type)) {
+      caller_type->info.function.old_style ||
+      !TailCallReturnsOurResult(call)) {
     return false;
   }
 
@@ -6247,24 +6474,24 @@ static bool CanForwardTailCallArguments(W65C02Generator* g, IRNode* call) {
   return true;
 }
 
-static bool IsForwardedTailArgumentLoad(W65C02Generator* g, IRNode* node) {
+static bool IsForwardingTailArgumentLoad(W65C02Generator* g, IRNode* node) {
   if (!IRIsLoad(node) || node->outputs.length != 1) {
     return false;
   }
   IRNode* push = node->outputs.value.p[0];
   return push->opcode == IR_OP(pusharg) && push->outputs.length == 1 &&
-         CanForwardTailCallArguments(g, push->outputs.value.p[0]);
+         IsForwardingTailCall(g, push->outputs.value.p[0]);
 }
 
 // A function consisting solely of an exact argument-forwarding tail call
-// needs no 6502 software-stack frame. Keeping X/Y and the incoming argument
-// area untouched makes the tail call a single jump.
+// needs no 6502 software-stack frame. Keeping X/Y, the argument registers
+// and the incoming argument area untouched makes the tail call a single jump.
 static bool CanElideForwardingTailFrame(W65C02Generator* g) {
   size_t num_tail_calls = 0;
   for (IRNode* inst = GeneratorFirstInstruction(g->gen); inst != NULL;
        inst = IRNext(inst)) {
     if (IRIsConstant(inst) || IRIsVariable(inst) ||
-        IsForwardedTailArgumentLoad(g, inst)) {
+        IsForwardingTailArgumentLoad(g, inst)) {
       continue;
     }
     switch (inst->opcode) {
@@ -6278,12 +6505,12 @@ static bool CanElideForwardingTailFrame(W65C02Generator* g) {
         break;
       case IR_OP(pusharg):
         if (inst->outputs.length != 1 ||
-            !CanForwardTailCallArguments(g, inst->outputs.value.p[0])) {
+            !IsForwardingTailCall(g, inst->outputs.value.p[0])) {
           return false;
         }
         break;
       case IR_OP(calla):
-        if (!CanForwardTailCallArguments(g, inst)) {
+        if (!IsForwardingTailCall(g, inst)) {
           return false;
         }
         num_tail_calls++;
@@ -6293,7 +6520,7 @@ static bool CanElideForwardingTailFrame(W65C02Generator* g) {
       case IR_OP(resultf):
       case IR_OP(resultd):
         if (inst->inputs.length != 1 ||
-            !CanForwardTailCallArguments(g, inst->inputs.value.p[0])) {
+            !IsForwardingTailCall(g, inst->inputs.value.p[0])) {
           return false;
         }
         break;
@@ -6302,6 +6529,109 @@ static bool CanElideForwardingTailFrame(W65C02Generator* g) {
     }
   }
   return num_tail_calls == 1;
+}
+
+// Register parameters are only still intact for the tail call when the
+// function does nothing else.
+static bool CanForwardTailCallArguments(W65C02Generator* g, IRNode* call) {
+  return IsForwardingTailCall(g, call) &&
+         (g->num_reg_params == 0 || CanElideForwardingTailFrame(g));
+}
+
+// True when the result of `call` is still needed after a later call.  The
+// callee writes it to a caller-saved register, which that later call (or the
+// setarg for one of its register arguments) can overwrite.
+static bool CallResultLiveAcrossCall(IRNode* call) {
+  for (size_t i = 0; i < call->outputs.length; i++) {
+    IRNode* use = call->outputs.value.p[i];
+    if (use->block != call->block) {
+      return true;
+    }
+    for (IRNode* p = IRNext(call); p != NULL && p != use; p = IRNext(p)) {
+      if (IRIsCall(p)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+// True when nothing can point into this function's frame, so the frame can be
+// released before a call that doesn't return here.
+static bool FrameIsPrivate(W65C02Generator* g) {
+  Generator* gen = g->gen;
+  for (size_t i = 0; i < gen->variable_pool.length; i++) {
+    PoolEntry* entry = gen->variable_pool.value.p[i];
+    IRNode* var = entry->pooled;
+    if (var->opcode != IR_OP(localvar) && var->opcode != IR_OP(argument)) {
+      continue;
+    }
+    Symbol* symbol = ((IRVariable*)var)->symbol;
+    if (symbol->flags.address_taken || TypeIsArray(symbol->type) ||
+        !TypeIsScalar(symbol->type)) {
+      return false;
+    }
+  }
+  for (IRNode* inst = GeneratorFirstInstruction(gen); inst != NULL;
+       inst = IRNext(inst)) {
+    if (inst->opcode == IR_OP(decsp)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// A direct tail call that passes every argument in registers can release
+// this frame and jump to the callee, which then returns to our caller.
+static bool IsRegisterTailCall(W65C02Generator* g, IRNode* call) {
+  if ((call->flags & kIRTailCall) == 0 || call->inputs.length == 0 ||
+      IsIntrinsicCall(g, call) || CanForwardTailCallArguments(g, call) ||
+      compiler->current_function == NULL ||
+      !TypeIsFunction(compiler->current_function) ||
+      TypeIsStructOrUnion(call->type)) {
+    return false;
+  }
+  IRNode* callee = call->inputs.value.p[0];
+  if (!IRIsStaticVariable(callee) ||
+      !TypeIsFunction(((IRVariable*)callee)->symbol->type)) {
+    return false;
+  }
+  for (size_t i = 1; i < call->inputs.length; i++) {
+    if (!CallArgLocation(call, i).in_reg) {
+      return false;
+    }
+  }
+  return TailCallReturnsOurResult(call) && FrameIsPrivate(g);
+}
+
+// Move the value `src` of argument `arg` into the register at zero-page
+// address `dest_address`.
+static void EmitSetArg(W65C02Generator* g, IRNode* arg, TargetInstruction* src,
+                       int dest_address, int dest_size) {
+  AddressingMode mode = RegisterArgSourceMode(arg, src);
+  TypeRecord* type = IgnoreCasts(arg)->type;
+  int src_size;
+  switch (mode) {
+    case kAddrModeImmediate:
+      src_size = dest_size;
+      break;
+    case kAddrModeSymbolAddr:
+      src_size = 2;
+      break;
+    case kAddrModeAbsoluteSymbol:
+      src_size = Sizeof(type);
+      break;
+    default:
+      src_size = 0;  // The size of the register it is allocated to.
+      break;
+  }
+  bool src_signed = type != NULL && TypeIsSigned(type);
+  Emit(g, NewInstruction3(
+              W65C02_OP(setarg), src, ByteConst(g, dest_address),
+              GetIntConstant(g, NULL, kTargetType16Bit,
+                             W65C02_SETARG_INFO(dest_size, src_size,
+                                                src_signed)),
+              mode));
 }
 
 // First push all the args onto the stack right to left.
@@ -6327,9 +6657,14 @@ static void LowerCall(W65C02Generator* g, IRNode* node) {
   }
   
   size_t args_size = 0;
+  bool has_reg_args = false;
   for (size_t i = 1; i < node->inputs.length;  i++) {
     IRNode* arg_node = node->inputs.value.p[i];
-    args_size += GetPushedSize(arg_node);
+    if (CallArgLocation(node, i).in_reg) {
+      has_reg_args = true;
+    } else {
+      args_size += GetPushedSize(arg_node);
+    }
   }
   bool callee_pops_args =
       FunctionUsesCalleeArgCleanup(CalleeFunctionType(callee));
@@ -6363,7 +6698,29 @@ static void LowerCall(W65C02Generator* g, IRNode* node) {
     return;
   }
 
-  
+  bool tail_call = IsRegisterTailCall(g, node);
+
+  // Get the address to call before setting up X,Y.
+  TargetInstruction* addr = Materialize(g, callee, 2, false);
+  bool direct_call = TargetOpcodeEq(addr->opcode, W65C02_OP(symbol)) &&
+                     TypeIsFunction(callee->type);
+  assert(direct_call || !tail_call);
+  if (!direct_call) {
+    addr = Materialize(g, node->inputs.value.p[0], -1, true);
+  }
+  if (has_reg_args) {
+    // Any spilled argument is reloaded here, before X,Y are loaded and the
+    // argument registers start being overwritten.
+    for (size_t i = 1; i < node->inputs.length; i++) {
+      if (CallArgLocation(node, i).in_reg) {
+        AddReloadPoint(g, GetLoweredNode(node->inputs.value.p[i]));
+      }
+    }
+    if (!direct_call) {
+      AddReloadPoint(g, addr);
+    }
+  }
+
   TargetInstruction* result = NULL;
   // When the result destination is a zero-page register we don't let the
   // callee write into it directly: it returns the value through a temp buffer
@@ -6375,7 +6732,9 @@ static void LowerCall(W65C02Generator* g, IRNode* node) {
   int result_size = 0;
   // If the function returns a struct/union its result is in address specified
   // by first arg.
-  if (TypeIsStructOrUnion(node->type)) {
+  if (tail_call) {
+    // The callee gets our result address after the frame is released.
+  } else if (TypeIsStructOrUnion(node->type)) {
     IRNode* push = node->inputs.value.p[1];   // pusharg instruction.
     result = GetLoweredNode(push->inputs.value.p[0]);   // Arg value.
   } else if (!TypeIsVoid(node->type)) {
@@ -6401,18 +6760,53 @@ static void LowerCall(W65C02Generator* g, IRNode* node) {
       result_in_cell = true;
     }
   }
-  // TargetInstruction* addr = GetLoweredNode(callee);
-  TargetInstruction* addr = Materialize(g, callee, 2, false);
+  if (has_reg_args) {
+    // One parallel move into the argument registers.  The address of an
+    // indirect call joins it since it may be in an argument register.
+    for (size_t i = 1; i < node->inputs.length; i++) {
+      W65C02ArgLocation loc = CallArgLocation(node, i);
+      if (loc.in_reg) {
+        IRNode* push = node->inputs.value.p[i];
+        EmitSetArg(g, push->inputs.value.p[0], GetLoweredNode(push),
+                   loc.address, loc.size);
+      }
+    }
+    if (!direct_call) {
+      EmitSetArg(g, node->inputs.value.p[0], addr, W65C02_T0_REG, 2);
+    }
+  }
+  if (tail_call) {
+    // Releasing the frame leaves the argument registers alone.
+    Emit(g, NewInstruction(IsLeaf(g) ? W65C02_OP(leave_leaf)
+                                     : W65C02_OP(leave),
+                           kAddrModeImplied));
+    if (!TypeIsVoid(node->type)) {
+      Emit(g, NewInstruction1(W65C02_OP(ldx), ByteConst(g, W65C02_RESULT_REG),
+                              kAddrModeZeroPageAbsolute));
+      Emit(g, NewInstruction1(W65C02_OP(ldy),
+                              ByteConst(g, W65C02_RESULT_REG + 1),
+                              kAddrModeZeroPageAbsolute));
+    }
+    TargetInstruction* jump =
+        Emit(g, NewInstruction1(W65C02_OP(jmp), addr, kAddrModeAbsolute));
+    jump->flags |= k6502BlockEnd;
+    SetLoweredNode(node, jump);
+    return;
+  }
   TargetInstruction* call = NULL;
   TargetInstruction* jsr_inst = NULL;
-  if (TargetOpcodeEq(addr->opcode, W65C02_OP(symbol)) &&
-      TypeIsFunction(callee->type)) {
+  if (direct_call) {
     call = Emit(g, NewInstruction1(W65C02_OP(jsr), addr, kAddrModeAbsolute));
+    call->flags |= k6502ProcedureCall;
+    jsr_inst = call;
+  } else if (has_reg_args) {
+    // The address went into __t0 with the arguments; a trampoline in a
+    // register could be an argument register.
+    call = jsr(g, g->jmp_t0);
     call->flags |= k6502ProcedureCall;
     jsr_inst = call;
   } else {
     // Calling an expression.
-    addr = Materialize(g, node->inputs.value.p[0], -1, true);     // Address to call.
     TargetInstruction* call_label =
         NewInstruction(W65C02_OP(label), kAddrModeImplied);
     TargetInstruction* end_label =
@@ -6556,7 +6950,8 @@ static void LowerResult(W65C02Generator* g, IRNode* node) {
   int size = Sizeof(node->type);
   IRNode* result = node->inputs.value.p[0];
   if (result->opcode == IR_OP(calla) &&
-      CanForwardTailCallArguments(g, result)) {
+      (CanForwardTailCallArguments(g, result) ||
+       IsRegisterTailCall(g, result))) {
     return;
   }
   // A direct call with a scalar destination already passed X/Y to the callee;
@@ -6695,7 +7090,7 @@ static TargetInstruction* AddressOfVariable(W65C02Generator* g, IRNode* node, IR
     result = TempRegister(g, node->type, 2);
   }
   W65C02Opcode addr_op;
-  if (IRIsArgument(var)) {
+  if (TargetOpcodeEq(inst->opcode, W65C02_OP(argument))) {
       addr_op = offset >= 256 ? W65C02_OP(arg_addrb) : W65C02_OP(arg_addr);
   } else {
     addr_op = offset >= 256 ? W65C02_OP(var_addrb) : W65C02_OP(var_addr);
@@ -6764,7 +7159,9 @@ static void LowerAddressOf(W65C02Generator* g, IRNode* node) {
       break;
     case IR_OP(externvar):
     case IR_OP(staticvar):
-       AddressOfStaticVariable(g, node, src_node);
+      if (!IsStaticAddressRegisterArg(g, node)) {
+        AddressOfStaticVariable(g, node, src_node);
+      }
       break;
       
     default:
@@ -8025,13 +8422,12 @@ static void LowerIRNode(W65C02Generator* g, IRNode* node) {
         }
         Emit(g, enter_inst);
       }
-      // The hidden aggregate-result pointer is loaded by a runtime helper that
-      // uses caller-clobbered value registers. Load it before ordinary
-      // arguments are assigned to those registers.
+      // Parameters are moved out of the argument registers first.  The
+      // hidden aggregate-result pointer may then be loaded into one of them.
+      LowerVariables(g);
       if (g->gen->struct_return_value != NULL) {
         LowerStructReturn(g, g->gen->struct_return_value);
       }
-      LowerVariables(g);
       return ;
     }
     case IR_OP(leave): {
@@ -8380,8 +8776,147 @@ static void LoadArgValueIntoReg(W65C02Generator* g, PoolEntry* entry, TargetInst
 
 }
 
+static W65C02RegisterParam* FindRegisterParam(W65C02Generator* g,
+                                              Symbol* symbol) {
+  for (int i = 0; i < g->num_reg_params; i++) {
+    if (g->reg_params[i].symbol == symbol) {
+      return &g->reg_params[i];
+    }
+  }
+  return NULL;
+}
+
+// Give a parameter that arrives in a register its home for the function: a
+// register variable or a slot in the local frame.  This
+// happens before anything else can overwrite the argument registers.
+static void AssignRegisterParam(W65C02Generator* g, PoolEntry* entry,
+                                const W65C02RegisterParam* param,
+                                Vector* frame_params) {
+  Symbol* symbol = entry->value.symbol;
+  TypeRecord* type = symbol->type;
+  const W65C02ArgLocation* loc = &param->loc;
+  int size = Sizeof(type);
+  assert(size <= loc->size);
+
+  RegisterVariableSet* varset = MaybeUseRegister(g, entry);
+  if (varset != NULL) {
+    TargetInstruction* reg = CreateVariableRegister(g, varset, NULL, symbol);
+    for (int i = 0; i < size; i++) {
+      Emit(g, NewInstruction1(W65C02_OP(lda), ByteConst(g, loc->address + i),
+                              kAddrModeZeroPageAbsolute));
+      sta(g, reg, i);
+    }
+    AddSpillPoint(g, reg);
+    entry->pooled->data.ptr = reg;
+    return;
+  }
+
+  VectorAppend(frame_params, entry);
+}
+
+static int CompareRegisterParamAddress(const void* a, const void* b) {
+  const W65C02RegisterParam* pa = *(const W65C02RegisterParam* const*)a;
+  const W65C02RegisterParam* pb = *(const W65C02RegisterParam* const*)b;
+  return pb->loc.address - pa->loc.address;
+}
+
+// lda #reg ; ldx #offset lo ; [ldy #offset hi] ; jsr __set_var_value
+static void StoreRegistersToFrame(W65C02Generator* g, int address, int offset,
+                                  int size) {
+  bool highzero = offset < 256;
+  Symbol* func;
+  switch (size) {
+    case 1:
+      func = highzero ? g->set_var_value1 : g->set_var_value1b;
+      break;
+    case 2:
+      func = highzero ? g->set_var_value2 : g->set_var_value2b;
+      break;
+    case 4:
+      func = highzero ? g->set_var_value4 : g->set_var_value4b;
+      break;
+    case 8:
+      func = highzero ? g->set_var_value8 : g->set_var_value8b;
+      break;
+    default:
+      abort();
+  }
+  ldai(g, address);
+  ldxi(g, offset & 0xff);
+  if (!highzero) {
+    ldyi(g, (offset >> 8) & 0xff);
+  }
+  jsr(g, func);
+}
+
+// Give the register parameters in `frame_params` slots in the local frame and
+// store them there.  The slots are laid out in the same order as the
+// registers, so parameters in adjacent registers are stored together.
+static void HomeRegisterParamsInFrame(W65C02Generator* g, Vector* frame_params,
+                                      int* var_offset) {
+  size_t n = frame_params->length;
+  if (n == 0) {
+    return;
+  }
+  const W65C02RegisterParam** params = malloc(n * sizeof(*params));
+  for (size_t i = 0; i < n; i++) {
+    PoolEntry* entry = frame_params->value.p[i];
+    params[i] = FindRegisterParam(g, entry->value.symbol);
+  }
+  qsort(params, n, sizeof(*params), CompareRegisterParamAddress);
+
+  // Highest register first: frame offsets grow downwards in memory.
+  int* offsets = malloc(n * sizeof(int));
+  for (size_t i = 0; i < n; i++) {
+    TypeRecord* type = params[i]->symbol->type;
+    TypeRecordCalculateSize(type);
+    *var_offset += TypeIsReference(type) ? Sizeof(type) : (int)type->size;
+    offsets[i] = *var_offset;
+    for (size_t j = 0; j < n; j++) {
+      PoolEntry* entry = frame_params->value.p[j];
+      if (entry->value.symbol != params[i]->symbol) {
+        continue;
+      }
+      TargetInstruction* slot = NewTargetSymbol(params[i]->symbol);
+      slot->operand[0] = GetIntConstant(g, entry->pooled, kTargetTypeAddress,
+                                        *var_offset);
+      slot->opcode = (TargetOpcode)W65C02_OP(localvar);
+      SetAddrMode(slot, kAddrModeImplied);
+      Emit(g, slot);
+      entry->pooled->data.ptr = slot;
+    }
+  }
+
+  // Walk from the lowest register, storing runs of adjacent registers whose
+  // slots are adjacent too.
+  size_t i = n;
+  while (i > 0) {
+    size_t cur = --i;
+    int address = params[cur]->loc.address;
+    int offset = offsets[cur];
+    int size = Sizeof(params[cur]->symbol->type);
+    while (i > 0 &&
+           Sizeof(params[cur]->symbol->type) == params[cur]->loc.size &&
+           params[cur]->loc.address + params[cur]->loc.size ==
+               params[i - 1]->loc.address) {
+      cur = --i;
+      size += Sizeof(params[cur]->symbol->type);
+    }
+    // Copies of 3, 5, 6 or 7 bytes are split.
+    for (int done = 0; done < size;) {
+      int chunk = size - done >= 8 ? 8 : size - done >= 4 ? 4
+                  : size - done >= 2 ? 2 : 1;
+      StoreRegistersToFrame(g, address + done, offset - done, chunk);
+      done += chunk;
+    }
+  }
+  free(offsets);
+  free(params);
+}
+
 static void AssignRegisterOrOffset(W65C02Generator* g, PoolEntry* entry,
-                                   Vector* args, int* var_offset) {
+                                   Vector* args, int* var_offset,
+                                   Vector* frame_params) {
   TargetInstruction* inst;
   RegisterVariableSet* varset;
   if (entry->pooled->opcode == IR_OP(localvar) ||
@@ -8428,6 +8963,11 @@ static void AssignRegisterOrOffset(W65C02Generator* g, PoolEntry* entry,
     }
   } else if (entry->pooled->opcode == IR_OP(argument)) {
     IRVariable* var = (IRVariable*)entry->pooled;
+    const W65C02RegisterParam* param = FindRegisterParam(g, var->symbol);
+    if (param != NULL && !CanElideForwardingTailFrame(g)) {
+      AssignRegisterParam(g, entry, param, frame_params);
+      return;
+    }
     inst = NewTargetSymbol(var->symbol);
     inst->operand[0] = GetIntConstant(g, entry->pooled, kTargetTypeAddress,
                                       var->symbol->stack_offset);
@@ -8477,10 +9017,13 @@ static void AssignRegisterVars(W65C02Generator* g, Generator* gen, Vector* vars,
 
   int32_t var_offset = 3;       // 3 bytes for reg save mask.
 
+  Vector frame_params = {0};
   for (size_t i = 0; i < vars->length; i++) {
     PoolEntry* entry = vars->value.p[i];
-    AssignRegisterOrOffset(g, entry, args, &var_offset);
+    AssignRegisterOrOffset(g, entry, args, &var_offset, &frame_params);
   }
+  HomeRegisterParamsInFrame(g, &frame_params, &var_offset);
+  VectorDestruct(&frame_params);
 
   AssignAnonymousUnionMemberOffsets(gen);
   
@@ -8536,11 +9079,20 @@ void W65C02Lower(W65C02Generator* g, Generator* gen) {
     arg_offset = 2;
   }
 
-  // Calculate the offset on the stack for all the arguments.  Store this offset
-  // in the stack_offset field of the Symbol.
+  // Calculate the offset on the stack for the arguments that are not passed
+  // in registers.  Store this offset in the stack_offset field of the Symbol.
   Vector* prototype = &compiler->current_function->info.function.prototype;
+  ArgRegisterState arg_regs = NewArgRegisterState(compiler->current_function);
+  g->num_reg_params = 0;
   for (size_t i = 0; i < prototype->length; i++) {
     Symbol* arg = prototype->value.p[i];
+    W65C02ArgLocation loc = NextArgLocation(&arg_regs, arg->type);
+    if (loc.in_reg) {
+      g->reg_params[g->num_reg_params++] =
+          (W65C02RegisterParam){.symbol = arg, .loc = loc};
+      arg->stack_offset = 0;
+      continue;
+    }
     arg->stack_offset = arg_offset;
     int64_t size = CalculateArgumentSize(arg);
     arg_offset += size;

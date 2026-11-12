@@ -46,6 +46,14 @@
 #define W65C02_NUM_PRESERVED_F_REGS 3
 #define W65C02_NUM_F_REGS (W65C02_NUM_TEMP_F_REGS + W65C02_NUM_PRESERVED_F_REGS)
 
+// Argument registers.  The first scalar arguments of each class are passed
+// in the lowest temp registers of that class: b0-b1, i0-i1, l0-l1, x0, f0.
+#define W65C02_NUM_B_ARG_REGS 2
+#define W65C02_NUM_I_ARG_REGS 2
+#define W65C02_NUM_L_ARG_REGS 2
+#define W65C02_NUM_X_ARG_REGS 1
+#define W65C02_NUM_F_ARG_REGS 0
+
 #define W65C02_B_REG_START 0
 #define W65C02_I_REG_START (W65C02_B_REG_START + W65C02_NUM_B_REGS)
 #define W65C02_L_REG_START (W65C02_I_REG_START + W65C02_NUM_I_REGS*2)

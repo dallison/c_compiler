@@ -4,8 +4,10 @@
 // mailbox owned by bbc_syscall.s. bbc_os_call enters MOS with A, X, and Y.
 // MOS does not use the language zero page, so these calls leave it in place.
 //
-// A struct os_regs result is returned through the pointer at (__sp).
-// Void calls leave argument cleanup to the caller.
+// Arguments arrive in b0/b1 (unsigned char) and i0 (pointers); see
+// docs/6502.md.  A struct os_regs result is returned through the pointer at
+// (__sp).  Every wrapper either returns void or a struct, so the caller
+// cleans up any stack arguments.
 
 .set OSRDSC 0xffb9
 .set OSEVEN 0xffbf
@@ -56,17 +58,15 @@ bbc_store_regs:
   STA (__t2), Y
   RTS
 
-// sret at 0, then A, X, Y as 2-byte stack slots.
+// A in b0, X in b1, then sret at 0 and Y as a 2-byte stack slot.
 .section ".text.bbc_load_axy", "ax", @progbits
 .global bbc_load_axy
 bbc_load_axy:
-  LDY #2
-  LDA (__sp), Y
+  LDA __b0
   STA os_a
-  LDY #4
-  LDA (__sp), Y
+  LDA __b1
   STA os_x
-  LDY #6
+  LDY #2
   LDA (__sp), Y
   STA os_y
   RTS
@@ -107,14 +107,11 @@ osfsc:
 .section ".text.osword", "ax", @progbits
 .global osword
 osword:
-  LDY #0
-  LDA (__sp), Y
+  LDA __b0
   STA os_a
-  LDY #2
-  LDA (__sp), Y
+  LDA __i0
   STA os_x
-  INY
-  LDA (__sp), Y
+  LDA __i0+1
   STA os_y
   LDA #%lo(OSWORD)
   STA os_target
@@ -125,8 +122,7 @@ osword:
 .section ".text.oswrch", "ax", @progbits
 .global oswrch
 oswrch:
-  LDY #0
-  LDA (__sp), Y
+  LDA __b0
   STA os_a
   STZ os_x
   STZ os_y
@@ -139,8 +135,7 @@ oswrch:
 .section ".text.osasci", "ax", @progbits
 .global osasci
 osasci:
-  LDY #0
-  LDA (__sp), Y
+  LDA __b0
   STA os_a
   STZ os_x
   STZ os_y
@@ -153,8 +148,7 @@ osasci:
 .section ".text.nvwrch", "ax", @progbits
 .global nvwrch
 nvwrch:
-  LDY #0
-  LDA (__sp), Y
+  LDA __b0
   STA os_a
   STZ os_x
   STZ os_y
@@ -218,11 +212,9 @@ nvrdch:
 .global oscli
 oscli:
   STZ os_a
-  LDY #0
-  LDA (__sp), Y
+  LDA __i0
   STA os_x
-  INY
-  LDA (__sp), Y
+  LDA __i0+1
   STA os_y
   LDA #%lo(OSCLI)
   STA os_target
@@ -233,14 +225,11 @@ oscli:
 .section ".text.osfile", "ax", @progbits
 .global osfile
 osfile:
-  LDY #2
-  LDA (__sp), Y
+  LDA __b0
   STA os_a
-  LDY #4
-  LDA (__sp), Y
+  LDA __i0
   STA os_x
-  INY
-  LDA (__sp), Y
+  LDA __i0+1
   STA os_y
   LDA #%lo(OSFILE)
   STA os_target
@@ -252,14 +241,11 @@ osfile:
 .section ".text.osgbpb", "ax", @progbits
 .global osgbpb
 osgbpb:
-  LDY #2
-  LDA (__sp), Y
+  LDA __b0
   STA os_a
-  LDY #4
-  LDA (__sp), Y
+  LDA __i0
   STA os_x
-  INY
-  LDA (__sp), Y
+  LDA __i0+1
   STA os_y
   LDA #%lo(OSGBPB)
   STA os_target
@@ -273,8 +259,7 @@ osgbpb:
 osbget:
   STZ os_a
   STZ os_x
-  LDY #2
-  LDA (__sp), Y
+  LDA __b0
   STA os_y
   LDA #%lo(OSBGET)
   STA os_target
@@ -286,12 +271,10 @@ osbget:
 .section ".text.osbput", "ax", @progbits
 .global osbput
 osbput:
-  LDY #0
-  LDA (__sp), Y
+  LDA __b0
   STA os_a
   STZ os_x
-  LDY #2
-  LDA (__sp), Y
+  LDA __b1
   STA os_y
   LDA #%lo(OSBPUT)
   STA os_target
@@ -303,21 +286,17 @@ osbput:
 .section ".text.osfind", "ax", @progbits
 .global osfind
 osfind:
-  LDY #2
-  LDA (__sp), Y
+  LDA __b0
   STA os_a
   BNE osfind_open
   STZ os_x
-  LDY #4
-  LDA (__sp), Y
+  LDA __b1
   STA os_y
   JMP osfind_go
 osfind_open:
-  LDY #6
-  LDA (__sp), Y
+  LDA __i0
   STA os_x
-  INY
-  LDA (__sp), Y
+  LDA __i0+1
   STA os_y
 osfind_go:
   LDA #%lo(OSFIND)
@@ -332,16 +311,13 @@ osfind_go:
 .section ".text.gsinit", "ax", @progbits
 .global gsinit
 gsinit:
-  LDY #2
-  LDA (__sp), Y
+  LDA __b0
   STA os_a
   STZ os_x
   STZ os_y
-  LDY #4
-  LDA (__sp), Y
+  LDA __i0
   STA GSPTR
-  INY
-  LDA (__sp), Y
+  LDA __i0+1
   STA GSPTR+1
   LDA #%lo(GSINIT)
   STA os_target
@@ -355,8 +331,7 @@ gsinit:
 gsread:
   STZ os_a
   STZ os_x
-  LDY #2
-  LDA (__sp), Y
+  LDA __b0
   STA os_y
   LDA #%lo(GSREAD)
   STA os_target
@@ -369,11 +344,9 @@ gsread:
 .global osrdsc
 osrdsc:
   STZ os_a
-  LDY #2
-  LDA (__sp), Y
+  LDA __b0
   STA os_x
-  LDY #4
-  LDA (__sp), Y
+  LDA __b1
   STA os_y
   LDA #%lo(OSRDSC)
   STA os_target
@@ -387,17 +360,13 @@ osrdsc:
 .section ".text.osargs", "ax", @progbits
 .global osargs
 osargs:
-  LDY #2
-  LDA (__sp), Y
+  LDA __b0
   STA os_a
-  LDY #4
-  LDA (__sp), Y
+  LDA __b1
   STA os_y
-  LDY #6
-  LDA (__sp), Y
+  LDA __i0
   STA bbc_blk
-  INY
-  LDA (__sp), Y
+  LDA __i0+1
   STA bbc_blk+1
   LDA bbc_blk
   STA __t2

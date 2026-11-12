@@ -68,7 +68,7 @@ reg_sizes:
   .byte 4*1, 4*2, 2*4, 2*8, 3*4
 
 // Entry:
-// sp,sp+1: address of jmp_buf
+// i0: address of jmp_buf
 // X,Y: address for result.
 setjmp:
   STX __result
@@ -78,21 +78,10 @@ setjmp:
   LDA #0
   STA __b0    // Register set index.
 
-  // Get jmp_buf from stack and store in __t0,__t1,
-#ifdef __65c02__
-  LDA (__sp)
-#else
-  STY __nmos_tmp
-  LDY #0
-  LDA (__sp),Y
-  PHA
-  LDA __nmos_tmp
-  TAY
-  PLA
-#endif
+  // Store jmp_buf in __t0,__t1.
+  LDA __i0
   STA __t0
-  LDY #1
-  LDA (__sp),Y
+  LDA __i0+1
   STA __t1
 setjmploop:
   LDX __b0
@@ -176,11 +165,11 @@ setjmploop:
 #endif
   LDY #1
   STA (__result),Y
-  JMP __incsp2
+  RTS
 
 // Entry:
-// sp,sp+1: address of jmp_buf
-// sp+2,sp+3: value to return from function.
+// i0: address of jmp_buf
+// i1: value to return from function.
 longjmp:
   STX __result
   STY __result+1
@@ -189,21 +178,10 @@ longjmp:
   LDA #0
   STA __b0    // Register set index.
 
-  // Get jmp_buf from stack and store in __t0,__t1,
-#ifdef __65c02__
-  LDA (__sp)
-#else
-  STY __nmos_tmp
-  LDY #0
-  LDA (__sp),Y
-  PHA
-  LDA __nmos_tmp
-  TAY
-  PLA
-#endif
+  // Store jmp_buf in __t0,__t1.
+  LDA __i0
   STA __t0
-  LDY #1
-  LDA (__sp),Y
+  LDA __i0+1
   STA __t1
 longjmploop:
   LDX __b0
@@ -245,21 +223,11 @@ longjmploop:
   STA __result+1
 
   // Copy return value to result.
-  LDY #2
-  LDA (__sp),Y
-#ifdef __65c02__
-  STA (__result)
-#else
-  PHP
-  STY __nmos_tmp
   LDY #0
+  LDA __i1
   STA (__result),Y
-  LDY __nmos_tmp
-  PLP
-#endif
   INY
-  LDA (__sp), Y
-  LDY #1
+  LDA __i1+1
   STA (__result),Y
 
   // Check for zero and return 1 if so.
@@ -299,4 +267,4 @@ result_not0:
   STA 0x102,X
 
   // Return from setjmp.
-  JMP __incsp2
+  RTS

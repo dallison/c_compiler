@@ -58,11 +58,14 @@ for target in 6502 65c02; do
          /^\.func_end__Z21push_symbol_addressesv:$/{inside=0} \
          inside' "$assembly"
   )
-  symbol_push_count=$(
-    grep -Ec 'jsr[[:space:]]+__pushxy([[:space:]]|$)' <<<"$symbol_push_body"
+  # Register arguments: each address is stored straight into its register.
+  symbol_store_count=$(
+    grep -Ec 'sta[[:space:]]+__i[01](\+1)?([[:space:]]|$)' \
+      <<<"$symbol_push_body" || true
   )
-  if [[ "$symbol_push_count" -ne 2 ]] ||
-     grep -Eq 'sta[[:space:]]+__i[0-9]+' <<<"$symbol_push_body"; then
+  if [[ "$symbol_store_count" -ne 4 ]] ||
+     ! grep -Eq 'lda[[:space:]]+#%lo\(first_symbol\)' <<<"$symbol_push_body" ||
+     grep -Eq 'pha|pla|lda[[:space:]]+__i' <<<"$symbol_push_body"; then
     echo "$target: symbolic addresses were copied through zero page" >&2
     exit 1
   fi

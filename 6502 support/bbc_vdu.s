@@ -2,7 +2,9 @@
 
 // BASIC-shaped wrappers around the VDU driver. OSWRCH, OSBYTE, and OSWORD
 // leave the language zero page alone, so these call the entry points directly.
-// Void functions leave the software-stack arguments for the caller to drop.
+// Arguments arrive in b0/b1 (unsigned char) and i0/i1 (int and pointers);
+// any further ones are on the software stack.  Void functions leave the
+// software-stack arguments for the caller to drop.
 
 .set VDU_OSWRCH 0xffee
 .set VDU_OSWORD 0xfff1
@@ -35,7 +37,18 @@ bbc_vdu_pair:
   LDA (__sp), Y
   JMP bbc_vdu
 
-// A is the PLOT code. x is at (__sp), y is at (__sp)+2.
+// X is the zero page address of a 16-bit value. Sends it little-endian.
+.section ".text.bbc_vdu_zp", "ax", @progbits
+.global bbc_vdu_zp
+bbc_vdu_zp:
+  LDA 1, X
+  PHA
+  LDA 0, X
+  JSR bbc_vdu
+  PLA
+  JMP bbc_vdu
+
+// A is the PLOT code. x is in i0, y is in i1.
 .section ".text.bbc_plot_xy", "ax", @progbits
 .global bbc_plot_xy
 bbc_plot_xy:
@@ -44,10 +57,11 @@ bbc_plot_xy:
   JSR bbc_vdu
   PLA
   JSR bbc_vdu
-  LDY #0
-  JSR bbc_vdu_pair
-  LDY #2
-  JMP bbc_vdu_pair
+bbc_vdu_i0_i1:
+  LDX #__i0
+  JSR bbc_vdu_zp
+  LDX #__i1
+  JMP bbc_vdu_zp
 
 // A is a byte. __t2 points at the int result. The high byte is zero.
 .section ".text.bbc_u8_result", "ax", @progbits
@@ -65,23 +79,17 @@ bbc_u8_result:
 mode:
   LDA #22
   JSR bbc_vdu
-  LDY #0
-  LDA (__sp), Y
+  LDA __b0
   JSR bbc_vdu
   ; The new screen may cover the old software stack. OSBYTE &84 returns
-  ; HIMEM in X and Y. The caller still pops this 2-byte argument, so park
-  ; two bytes below HIMEM and that pop lands the stack on HIMEM.
+  ; HIMEM in X and Y. The argument came in b0, so there is nothing on the
+  ; stack for the caller to pop: move the stack to HIMEM.
   LDA #0x84
   LDX #0
   LDY #0
   JSR VDU_OSBYTE
-  TXA
-  SEC
-  SBC #2
-  STA __sp
-  TYA
-  SBC #0
-  STA __sp+1
+  STX __sp
+  STY __sp+1
   ; Clear graphics after HIMEM is valid and the stack is clear of the frame buffer.
   LDA #16
   JSR bbc_vdu
@@ -94,8 +102,7 @@ colour:
 color:
   LDA #17
   JSR bbc_vdu
-  LDY #0
-  LDA (__sp), Y
+  LDA __b0
   JMP bbc_vdu
 
 .section ".text.gcol", "ax", @progbits
@@ -103,11 +110,9 @@ color:
 gcol:
   LDA #18
   JSR bbc_vdu
-  LDY #0
-  LDA (__sp), Y
+  LDA __b0
   JSR bbc_vdu
-  LDY #2
-  LDA (__sp), Y
+  LDA __b1
   JMP bbc_vdu
 
 .section ".text.palette", "ax", @progbits
@@ -115,11 +120,9 @@ gcol:
 palette:
   LDA #19
   JSR bbc_vdu
-  LDY #0
-  LDA (__sp), Y
+  LDA __b0
   JSR bbc_vdu
-  LDY #2
-  LDA (__sp), Y
+  LDA __b1
   JSR bbc_vdu
   LDA #0
   JSR bbc_vdu
@@ -129,15 +132,8 @@ palette:
 .section ".text.plot", "ax", @progbits
 .global plot
 plot:
-  LDA #25
-  JSR bbc_vdu
-  LDY #0
-  LDA (__sp), Y
-  JSR bbc_vdu
-  LDY #2
-  JSR bbc_vdu_pair
-  LDY #4
-  JMP bbc_vdu_pair
+  LDA __b0
+  JMP bbc_plot_xy
 
 .section ".text.move", "ax", @progbits
 .global move
@@ -168,17 +164,13 @@ triangle:
 point:
   STX __t2
   STY __t2+1
-  LDY #0
-  LDA (__sp), Y
+  LDA __i0
   STA bbc_point
-  INY
-  LDA (__sp), Y
+  LDA __i0+1
   STA bbc_point+1
-  LDY #2
-  LDA (__sp), Y
+  LDA __i1
   STA bbc_point+2
-  INY
-  LDA (__sp), Y
+  LDA __i1+1
   STA bbc_point+3
   LDA #9
   LDX #%lo(bbc_point)
@@ -192,18 +184,9 @@ point:
   STA (__t2), Y
   INY
   STA (__t2), Y
-  JMP point_pop
-point_colour:
-  JSR bbc_u8_result
-point_pop:
-  CLC
-  LDA __sp
-  ADC #4
-  STA __sp
-  LDA __sp+1
-  ADC #0
-  STA __sp+1
   RTS
+point_colour:
+  JMP bbc_u8_result
 
 .section ".text.cls", "ax", @progbits
 .global cls
@@ -222,40 +205,34 @@ clg:
 origin:
   LDA #29
   JSR bbc_vdu
-  LDY #0
-  JSR bbc_vdu_pair
-  LDY #2
-  JMP bbc_vdu_pair
+  JMP bbc_vdu_i0_i1
 
 .section ".text.graphics_window", "ax", @progbits
 .global graphics_window
+// left and bottom in i0 and i1, right and top on the stack.
 graphics_window:
   LDA #24
   JSR bbc_vdu
+  JSR bbc_vdu_i0_i1
   LDY #0
   JSR bbc_vdu_pair
   LDY #2
-  JSR bbc_vdu_pair
-  LDY #4
-  JSR bbc_vdu_pair
-  LDY #6
   JMP bbc_vdu_pair
 
 .section ".text.text_window", "ax", @progbits
 .global text_window
+// left and bottom in b0 and b1, right and top on the stack.
 text_window:
   LDA #28
+  JSR bbc_vdu
+  LDA __b0
+  JSR bbc_vdu
+  LDA __b1
   JSR bbc_vdu
   LDY #0
   LDA (__sp), Y
   JSR bbc_vdu
   LDY #2
-  LDA (__sp), Y
-  JSR bbc_vdu
-  LDY #4
-  LDA (__sp), Y
-  JSR bbc_vdu
-  LDY #6
   LDA (__sp), Y
   JMP bbc_vdu
 
@@ -264,11 +241,9 @@ text_window:
 tab:
   LDA #31
   JSR bbc_vdu
-  LDY #0
-  LDA (__sp), Y
+  LDA __b0
   JSR bbc_vdu
-  LDY #2
-  LDA (__sp), Y
+  LDA __b1
   JMP bbc_vdu
 
 .section ".text.home", "ax", @progbits
@@ -304,8 +279,7 @@ cursor:
   JSR bbc_vdu
   LDA #1
   JSR bbc_vdu
-  LDY #0
-  LDA (__sp), Y
+  LDA __b0
   JSR bbc_vdu
   ; VDU 23 takes nine parameter bytes: 1, on/off, then seven zeros.
   LDX #7
@@ -331,16 +305,13 @@ graphics_text:
 .section ".text.defchar", "ax", @progbits
 .global defchar
 defchar:
-  LDY #2
-  LDA (__sp), Y
+  LDA __i0
   STA __t2
-  INY
-  LDA (__sp), Y
+  LDA __i0+1
   STA __t2+1
   LDA #23
   JSR bbc_vdu
-  LDY #0
-  LDA (__sp), Y
+  LDA __b0
   JSR bbc_vdu
   LDY #0
 defchar_row:
@@ -362,24 +333,19 @@ defchar_row:
 .section ".text.vdu", "ax", @progbits
 .global vdu
 vdu:
-  LDY #0
-  LDA (__sp), Y
+  LDA __b0
   JMP bbc_vdu
 
 .section ".text.vdus", "ax", @progbits
 .global vdus
 vdus:
-  LDY #0
-  LDA (__sp), Y
+  LDA __i0
   STA __t2
-  INY
-  LDA (__sp), Y
+  LDA __i0+1
   STA __t2+1
-  LDY #2
-  LDA (__sp), Y
+  LDA __i1
   STA bbc_vlen
-  INY
-  LDA (__sp), Y
+  LDA __i1+1
   STA bbc_vlen+1
 vdus_loop:
   LDA bbc_vlen
@@ -410,8 +376,7 @@ beep:
 .section ".text.paged", "ax", @progbits
 .global paged
 paged:
-  LDY #0
-  LDA (__sp), Y
+  LDA __b0
   BEQ paged_off
   LDA #14
   JMP bbc_vdu

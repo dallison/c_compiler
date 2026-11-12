@@ -8,7 +8,8 @@
 
 #include <stddef.h>
 
-char* strrchr(const char* s, char c) {
+char* strrchr(const char* s, int ch) {
+  char c = (char)ch;
   const char* start = s;
   while (*s != '\0') {
     s++;

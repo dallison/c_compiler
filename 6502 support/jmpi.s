@@ -52,3 +52,10 @@ __jmp_i6:
 .section ".text.__jmp_i7", "ax", @progbits
 __jmp_i7:
   JMP (__i7)
+
+// Calls through a pointer with arguments in registers move the address to
+// __t0 so that it cannot collide with an argument register.
+.global __jmp_t0
+.section ".text.__jmp_t0", "ax", @progbits
+__jmp_t0:
+  JMP (__t0)

@@ -438,6 +438,11 @@ static const char* ZeroPageLocation(int offset) {
       return zero_page_locations[i].name;
     }
   }
+  if (offset < W65C02_SP_REG) {
+    // The argument registers.
+    static char name[32];
+    return W65C02ZeroPageName(offset, name, sizeof(name));
+  }
   abort();
 }
 
@@ -695,6 +700,419 @@ static void PrintExtendedAsm(FILE* fp, W65C02AsmInstruction* inst,
   }
 }
 
+// One byte of a setarg parallel move.
+typedef enum {
+  kSetArgZeroPage,    // lda zp
+  kSetArgImmediate,   // lda #value
+  kSetArgSymbolLo,    // lda #%lo(symbol)
+  kSetArgSymbolHi,    // lda #%hi(symbol)
+  kSetArgAbsolute,    // lda symbol+offset
+  kSetArgSign,        // Sign extension of the byte at zp.
+  kSetArgSignAbs,     // Sign extension of the byte at symbol+offset.
+  kSetArgPulled,      // pla: the byte saved to break a cycle.
+} SetArgSourceKind;
+
+typedef struct {
+  int dest;
+  SetArgSourceKind kind;
+  int zp;                     // kSetArgZeroPage, kSetArgSign.
+  int value;                  // kSetArgImmediate.
+  TargetInstruction* symbol;  // Symbol or literal.
+  int offset;                 // kSetArgAbsolute, kSetArgSignAbs.
+  int group;                  // Index of the setarg the byte belongs to.
+} SetArgByte;
+
+#define MAX_SETARG_BYTES 64
+
+static bool IsSetArg(TargetInstruction* inst) {
+  return TargetOpcodeEq(inst->opcode, W65C02_OP(setarg));
+}
+
+// Skip instructions that print nothing.
+static bool IsSilent(TargetInstruction* inst) {
+  return (inst->flags & k6502DontEmit) != 0 ||
+         (!IsPrintable(inst) && !TargetOpcodeEq(inst->opcode, W65C02_OP(label)) &&
+          !TargetOpcodeEq(inst->opcode, W65C02_OP(named_label)));
+}
+
+bool W65C02IsFirstSetArg(TargetInstruction* inst) {
+  if (!IsSetArg(inst)) {
+    return false;
+  }
+  TargetInstruction* prev = TargetPrev(inst);
+  while (prev != NULL && IsSilent(prev)) {
+    prev = TargetPrev(prev);
+  }
+  return prev == NULL || !IsSetArg(prev);
+}
+
+static int RegisterAddress(W65C02Register* reg) {
+  switch (reg->type) {
+    case k6502RegTypeB:
+      return W65C02_B_REG_START + reg->base.num;
+    case k6502RegTypeI:
+      // __sp and __fp are numbered by their address.
+      return reg->base.num >= W65C02_NUM_I_REGS
+                 ? reg->base.num
+                 : W65C02_I_REG_START + 2 * reg->base.num;
+    case k6502RegTypeL:
+      return W65C02_L_REG_START + 4 * reg->base.num;
+    case k6502RegTypeX:
+      return W65C02_X_REG_START + 8 * reg->base.num;
+    case k6502RegTypeF:
+      return W65C02_F_REG_START + 4 * reg->base.num;
+  }
+  abort();
+}
+
+static int64_t ConstantBits(TargetInstruction* inst) {
+  TargetConstant* c = (TargetConstant*)inst;
+  if (c->type == kTargetTypeFloat || c->type == kTargetTypeDouble) {
+    float f = (float)c->value.dvalue;
+    int32_t bits;
+    memcpy(&bits, &f, sizeof(bits));
+    return bits;
+  }
+  return c->value.ivalue;
+}
+
+// Break one setarg into byte moves.  Returns false if its source has not
+// been allocated a register yet.
+static bool SetArgBytes(TargetInstruction* inst, int group, SetArgByte* bytes,
+                        int* num_bytes) {
+  TargetInstruction* src = inst->operand[0];
+  int dest = (int)TargetIntValue(inst->operand[1]);
+  int info = (int)TargetIntValue(inst->operand[2]);
+  int dest_size = W65C02_SETARG_DEST_SIZE(info);
+  int src_size = W65C02_SETARG_SRC_SIZE(info);
+  bool src_signed = W65C02_SETARG_SRC_SIGNED(info);
+  AddressingMode mode = (AddressingMode)((inst->flags >> 16) & 0x1f);
+  SetArgSourceKind kind;
+  int zp = 0;
+  if (TargetIsConst(src)) {
+    kind = kSetArgImmediate;
+    src_size = dest_size;
+  } else if (TargetOpcodeEq(src->opcode, W65C02_OP(literal)) ||
+             (TargetOpcodeEq(src->opcode, W65C02_OP(symbol)) &&
+              mode == kAddrModeSymbolAddr)) {
+    kind = kSetArgSymbolLo;
+    src_size = 2;
+  } else if (TargetOpcodeEq(src->opcode, W65C02_OP(symbol))) {
+    kind = kSetArgAbsolute;
+  } else if (src->reg != NULL) {
+    kind = kSetArgZeroPage;
+    zp = RegisterAddress((W65C02Register*)src->reg);
+    src_size = RegisterSize((W65C02Register*)src->reg);
+  } else {
+    return false;
+  }
+  for (int i = 0; i < dest_size; i++) {
+    assert(*num_bytes < MAX_SETARG_BYTES);
+    SetArgByte* b = &bytes[(*num_bytes)++];
+    *b = (SetArgByte){
+        .dest = dest + i, .kind = kind, .symbol = src, .group = group};
+    switch (kind) {
+      case kSetArgImmediate:
+        b->value = (int)((ConstantBits(src) >> (i * 8)) & 0xff);
+        break;
+      case kSetArgSymbolLo:
+        if (i == 1) {
+          b->kind = kSetArgSymbolHi;
+        } else if (i > 1) {
+          b->kind = kSetArgImmediate;
+          b->value = 0;
+        }
+        break;
+      case kSetArgAbsolute:
+        b->offset = i < src_size ? i : src_size - 1;
+        if (i >= src_size) {
+          b->kind = src_signed ? kSetArgSignAbs : kSetArgImmediate;
+          b->value = 0;
+        }
+        break;
+      case kSetArgZeroPage:
+        b->zp = zp + (i < src_size ? i : src_size - 1);
+        if (i >= src_size) {
+          b->kind = src_signed ? kSetArgSign : kSetArgImmediate;
+          b->value = 0;
+        }
+        break;
+      default:
+        abort();
+    }
+  }
+  return true;
+}
+
+// The zero-page byte that a move reads, or -1.
+static int SetArgReads(const SetArgByte* b) {
+  return b->kind == kSetArgZeroPage || b->kind == kSetArgSign ? b->zp : -1;
+}
+
+static bool SameSetArgSource(const SetArgByte* a, const SetArgByte* b) {
+  if (a == NULL || a->kind != b->kind) {
+    return false;
+  }
+  switch (a->kind) {
+    case kSetArgZeroPage:
+      return a->zp == b->zp;
+    case kSetArgImmediate:
+      return a->value == b->value;
+    case kSetArgSymbolLo:
+    case kSetArgSymbolHi:
+      return a->symbol == b->symbol;
+    case kSetArgAbsolute:
+      return a->symbol == b->symbol && a->offset == b->offset;
+    default:
+      return false;
+  }
+}
+
+static const char* SetArgSymbolName(TargetInstruction* symbol, char* buf,
+                                    size_t len) {
+  if (TargetOpcodeEq(symbol->opcode, W65C02_OP(literal))) {
+    snprintf(buf, len, ".str.%d", ((TargetLiteral*)symbol)->literal_id);
+    return buf;
+  }
+  return TargetSymbolName(((TargetSymbol*)symbol)->symbol, buf, len);
+}
+
+// A runtime routine that copies a whole register setarg, bytes[start..end),
+// in 5 bytes of code, or NULL.  It is only worth it when the inline copy is
+// longer.
+static const char* SetArgCopyHelper(const SetArgByte* bytes, int start,
+                                    int end) {
+  int n = end - start;
+  int dest = bytes[start].dest;
+  int src = bytes[start].zp;
+  for (int i = start; i < end; i++) {
+    if (bytes[i].kind != kSetArgZeroPage || bytes[i].zp != src + i - start ||
+        bytes[i].dest != dest + i - start) {
+      return NULL;
+    }
+  }
+  if (src < dest + n && dest < src + n) {
+    return NULL;
+  }
+  if (n == 2 && dest == W65C02_I_REG_START) {
+    return "__setarg_i0";
+  }
+  if (n == 2 && dest == W65C02_I_REG_START + 2) {
+    return "__setarg_i1";
+  }
+  if (n == 4 && dest == W65C02_L_REG_START) {
+    return "__setarg_l0";
+  }
+  if (n == 4 && dest == W65C02_L_REG_START + 4) {
+    return "__setarg_l1";
+  }
+  return NULL;
+}
+
+// Emit one byte move.  Returns its size in bytes.  `in_a` tracks the source
+// currently in A.
+static int EmitSetArgByte(const SetArgByte* b, const SetArgByte** in_a,
+                          FILE* fp) {
+  char name[1024];
+  char dest[32];
+  int size = 0;
+  W65C02ZeroPageName(b->dest, dest, sizeof(dest));
+  if (b->kind == kSetArgImmediate && b->value == 0 && Is65c02() &&
+      !SameSetArgSource(*in_a, b)) {
+    if (fp != NULL) {
+      fprintf(fp, "\t%-12s %s\n", "stz", dest);
+    }
+    return 2;
+  }
+  if (!SameSetArgSource(*in_a, b)) {
+    switch (b->kind) {
+      case kSetArgZeroPage:
+        if (fp != NULL) {
+          fprintf(fp, "\t%-12s %s\n", "lda",
+                  W65C02ZeroPageName(b->zp, name, sizeof(name)));
+        }
+        size += 2;
+        break;
+      case kSetArgImmediate:
+        if (fp != NULL) {
+          fprintf(fp, "\t%-12s #%d\n", "lda", b->value);
+        }
+        size += 2;
+        break;
+      case kSetArgSymbolLo:
+      case kSetArgSymbolHi:
+        if (fp != NULL) {
+          fprintf(fp, "\t%-12s #%%%s(%s)\n", "lda",
+                  b->kind == kSetArgSymbolLo ? "lo" : "hi",
+                  SetArgSymbolName(b->symbol, name, sizeof(name)));
+        }
+        size += 2;
+        break;
+      case kSetArgAbsolute:
+      case kSetArgSignAbs:
+        if (fp != NULL) {
+          fprintf(fp, "\t%-12s %s+%d\n", "lda",
+                  SetArgSymbolName(b->symbol, name, sizeof(name)), b->offset);
+        }
+        size += 3;
+        break;
+      case kSetArgSign:
+        if (fp != NULL) {
+          fprintf(fp, "\t%-12s %s\n", "lda",
+                  W65C02ZeroPageName(b->zp, name, sizeof(name)));
+        }
+        size += 2;
+        break;
+      case kSetArgPulled:
+        if (fp != NULL) {
+          fprintf(fp, "\tpla\n");
+        }
+        size += 1;
+        break;
+    }
+    if (b->kind == kSetArgSign || b->kind == kSetArgSignAbs) {
+      // A = top bit of A ? 0xff : 0.
+      if (fp != NULL) {
+        fprintf(fp, "\tasl         A\n");
+        fprintf(fp, "\t%-12s #0\n", "lda");
+        fprintf(fp, "\t%-12s #255\n", "adc");
+        fprintf(fp, "\t%-12s #255\n", "eor");
+      }
+      size += 7;
+    }
+    *in_a = b;
+  }
+  if (fp != NULL) {
+    fprintf(fp, "\t%-12s %s\n", "sta", dest);
+  }
+  return size + 2;
+}
+
+// The setargs are a parallel move: every source is read before any argument
+// register it overlaps is written.  Only A (and one byte of hardware stack
+// to break a cycle) is used, so X and Y keep the result address.
+int W65C02ExpandSetArgs(TargetInstruction* first, FILE* fp) {
+  SetArgByte bytes[MAX_SETARG_BYTES];
+  int num_bytes = 0;
+  int num_groups = 0;
+  bool allocated = true;
+  int estimate = 0;
+  for (TargetInstruction* inst = first; inst != NULL; inst = TargetNext(inst)) {
+    if (IsSilent(inst)) {
+      continue;
+    }
+    if (!IsSetArg(inst)) {
+      break;
+    }
+    int info = (int)TargetIntValue(inst->operand[2]);
+    estimate += 4 * W65C02_SETARG_DEST_SIZE(info);
+    if (allocated && !SetArgBytes(inst, num_groups, bytes, &num_bytes)) {
+      allocated = false;
+    }
+    num_groups++;
+  }
+  if (!allocated) {
+    // Before register allocation.
+    assert(fp == NULL);
+    return estimate;
+  }
+
+  // Moves into the register they come from need no code.
+  int n = 0;
+  for (int i = 0; i < num_bytes; i++) {
+    if (!(bytes[i].kind == kSetArgZeroPage && bytes[i].zp == bytes[i].dest)) {
+      bytes[n++] = bytes[i];
+    }
+  }
+  num_bytes = n;
+
+  bool done[MAX_SETARG_BYTES] = {false};
+  const SetArgByte* in_a = NULL;
+  int size = 0;
+  int remaining = num_bytes;
+  for (int start = 0; start < num_bytes;) {
+    int end = start + 1;
+    while (end < num_bytes && bytes[end].group == bytes[start].group) {
+      end++;
+    }
+    const char* helper = SetArgCopyHelper(bytes, start, end);
+    if (helper != NULL) {
+      bool blocked = false;
+      for (int j = 0; j < num_bytes && !blocked; j++) {
+        int reads = SetArgReads(&bytes[j]);
+        blocked = !done[j] && (j < start || j >= end) &&
+                  reads >= bytes[start].dest &&
+                  reads < bytes[start].dest + (end - start);
+      }
+      if (!blocked) {
+        char name[32];
+        if (fp != NULL) {
+          fprintf(fp, "\t%-12s #%s\n", "lda",
+                  W65C02ZeroPageName(bytes[start].zp, name, sizeof(name)));
+          fprintf(fp, "\t%-12s %s\n", "jsr", helper);
+        }
+        size += 5;
+        for (int j = start; j < end; j++) {
+          done[j] = true;
+        }
+        remaining -= end - start;
+      }
+    }
+    start = end;
+  }
+  for (; remaining > 0; remaining--) {
+    // Find a move whose destination no other pending move still reads,
+    // preferring one whose source is already in A.
+    int ready = -1;
+    for (int i = 0; i < num_bytes; i++) {
+      if (done[i]) {
+        continue;
+      }
+      bool blocked = false;
+      for (int j = 0; j < num_bytes && !blocked; j++) {
+        blocked = j != i && !done[j] && SetArgReads(&bytes[j]) == bytes[i].dest;
+      }
+      if (!blocked && (ready < 0 || SameSetArgSource(in_a, &bytes[i]))) {
+        ready = i;
+      }
+    }
+    if (ready < 0) {
+      // Only disjoint cycles are left, so every pending destination has
+      // exactly one pending reader.  Save a destination whose reader is a
+      // plain copy and let that reader pull it back.  The cycle then
+      // completes before another is broken, so only one byte is ever on the
+      // stack.
+      for (int i = 0; i < num_bytes && ready < 0; i++) {
+        for (int j = 0; j < num_bytes && !done[i]; j++) {
+          if (!done[j] && bytes[j].kind == kSetArgZeroPage &&
+              bytes[j].zp == bytes[i].dest) {
+            ready = i;
+            break;
+          }
+        }
+      }
+      assert(ready >= 0);
+      int saved = bytes[ready].dest;
+      char name[32];
+      if (fp != NULL) {
+        fprintf(fp, "\t%-12s %s\n", "lda",
+                W65C02ZeroPageName(saved, name, sizeof(name)));
+        fprintf(fp, "\tpha\n");
+      }
+      size += 3;
+      in_a = NULL;
+      for (int j = 0; j < num_bytes; j++) {
+        if (!done[j] && SetArgReads(&bytes[j]) == saved) {
+          bytes[j].kind = kSetArgPulled;
+        }
+      }
+    }
+    size += EmitSetArgByte(&bytes[ready], &in_a, fp);
+    done[ready] = true;
+  }
+  return size;
+}
+
 // Main instruction printer.
 static void PrintInstruction(W65C02Emitter* emitter, TargetInstruction* inst,
                              const char* func_name, FILE* fp) {
@@ -750,6 +1168,14 @@ static void PrintInstruction(W65C02Emitter* emitter, TargetInstruction* inst,
       EmitIndirectCallTrampoline(emitter, inst, fp)) {
     return;
   }
+
+  if (IsSetArg(inst)) {
+    if (W65C02IsFirstSetArg(inst)) {
+      W65C02ExpandSetArgs(inst, fp);
+    }
+    return;
+  }
+
   W65C02Opcode opcode = (W65C02Opcode)inst->opcode;
   PullRegisterMatch pulled;
   bool has_pulled = FindPullRegisterMatch(emitter, inst, &pulled);
@@ -1432,25 +1858,42 @@ void W65C02PrintCXXAdjustorThunks(FILE* fp) {
     fprintf(fp, "\t.weak %s\n", thunk_name);
     fprintf(fp, "\t.type %s, @function\n", thunk_name);
     fprintf(fp, "%s:\n", thunk_name);
-    // The first software-stack argument is `this`. Preserve X/Y because they
-    // carry the result destination through the tail call.
-    fprintf(fp, "\ttxa\n");
-    fprintf(fp, "\tpha\n");
-    fprintf(fp, "\ttya\n");
-    fprintf(fp, "\tpha\n");
-    fprintf(fp, "\tclc\n");
-    fprintf(fp, "\tlda (__sp)\n");
-    fprintf(fp, "\tadc #0x%02x\n", adjustment & 0xff);
-    fprintf(fp, "\tsta (__sp)\n");
-    fprintf(fp, "\tldy #1\n");
-    fprintf(fp, "\tlda (__sp), y\n");
-    fprintf(fp, "\tadc #0x%02x\n", adjustment >> 8);
-    fprintf(fp, "\tsta (__sp), y\n");
-    fprintf(fp, "\tpla\n");
-    fprintf(fp, "\ttay\n");
-    fprintf(fp, "\tpla\n");
-    fprintf(fp, "\ttax\n");
-    fprintf(fp, "\tjmp %s\n", target_name);
+    TypeRecord* target_type = thunk->target->type;
+    if (target_type == NULL || !TypeIsFunction(target_type) ||
+        !target_type->info.function.varargs) {
+      // `this` is the first register argument.
+      fprintf(fp, "\tclc\n");
+      fprintf(fp, "\tlda __i0\n");
+      fprintf(fp, "\tadc #0x%02x\n", adjustment & 0xff);
+      fprintf(fp, "\tsta __i0\n");
+      fprintf(fp, "\tlda __i0+1\n");
+      fprintf(fp, "\tadc #0x%02x\n", adjustment >> 8);
+      fprintf(fp, "\tsta __i0+1\n");
+      fprintf(fp, "\tjmp %s\n", target_name);
+    } else {
+      // Varargs: `this` is on the stack, after any struct-return pointer.
+      // Preserve X/Y because they carry the result destination through the
+      // tail call.
+      int offset = TypeIsStructOrUnion(target_type->next) ? 2 : 0;
+      fprintf(fp, "\ttxa\n");
+      fprintf(fp, "\tpha\n");
+      fprintf(fp, "\ttya\n");
+      fprintf(fp, "\tpha\n");
+      fprintf(fp, "\tclc\n");
+      fprintf(fp, "\tldy #%d\n", offset);
+      fprintf(fp, "\tlda (__sp), y\n");
+      fprintf(fp, "\tadc #0x%02x\n", adjustment & 0xff);
+      fprintf(fp, "\tsta (__sp), y\n");
+      fprintf(fp, "\tiny\n");
+      fprintf(fp, "\tlda (__sp), y\n");
+      fprintf(fp, "\tadc #0x%02x\n", adjustment >> 8);
+      fprintf(fp, "\tsta (__sp), y\n");
+      fprintf(fp, "\tpla\n");
+      fprintf(fp, "\ttay\n");
+      fprintf(fp, "\tpla\n");
+      fprintf(fp, "\ttax\n");
+      fprintf(fp, "\tjmp %s\n", target_name);
+    }
     fprintf(fp, ".func_end_%s:\n", thunk_name);
     fprintf(fp, "\t.size %s, .func_end_%s-%s\n\n", thunk_name, thunk_name,
             thunk_name);

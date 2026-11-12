@@ -42,37 +42,21 @@ __fassemble:
   RTS
 
 // Entry:
-// sp+0: sign
-// sp+2: exponent
-// sp+4: mantissa (8 bytes).  Take top 3 bytes at offset sp+9
+// i0: sign
+// i1: exponent
+// x0: mantissa (8 bytes).  Take the top 3 bytes.
 // X: offset into zero page for result
-// Pops its 12 argument bytes: callers expect that of any fixed-arity
-// function returning a scalar.
 .section ".text.__packIEEE754", "ax", @progbits
 __packIEEE754:
-#ifdef __65c02__
-  LDA (__sp)
-#else
-  STY __nmos_tmp
-  LDY #0
-  LDA (__sp),Y
-  PHA
-  LDA __nmos_tmp
-  TAY
-  PLA
-#endif
+  LDA __i0
   STA fsign
-  LDY #2
-  LDA (__sp),Y
+  LDA __i1
   STA fexp
-  LDY #9
-  LDA (__sp),Y
+  LDA __x0+5
   STA fmantissa+1
-  INY
-  LDA (__sp),Y
+  LDA __x0+6
   STA fmantissa+2
-  INY
-  LDA (__sp),Y
+  LDA __x0+7
   STA fmantissa+3
 
   // Shift mantissa right by 1 to make room for bottom bit of exponent.
@@ -80,7 +64,7 @@ __packIEEE754:
   ROR fmantissa+2
   ROR fmantissa+1
   JSR __fassemble
-  JMP __incsp12
+  RTS
   
 .section ".text.__fzero", "ax", @progbits
 __fzero:
@@ -571,8 +555,8 @@ fisinfB_no:
   RTS
 
 // Entry:
-// sp+0: address of IEE754 single precision number
-// sp+2: address of stuct with the following fields:
+// i0: address of IEE754 single precision number
+// i1: address of stuct with the following fields:
 // uint8_t sign;
 // uint8_t exp;
 // uint32_t mantissa;
@@ -580,32 +564,19 @@ fisinfB_no:
 .section ".text.__unpackIEEE754", "ax", @progbits
 __unpackIEEE754:
   // Load fp address into t0,t1
-#ifdef __65c02__
-  LDA (__sp)
-#else
-  STY __nmos_tmp
-  LDY #0
-  LDA (__sp),Y
-  PHA
-  LDA __nmos_tmp
-  TAY
-  PLA
-#endif
+  LDA __i0
   STA __t0
-  LDY #1
-  LDA (__sp),Y
+  LDA __i0+1
   STA __t1
-  INY
 
   // Load dest address into t2,t3
-  LDA (__sp), Y
+  LDA __i1
   STA __t2
-  INY
-  LDA (__sp),Y
+  LDA __i1+1
   STA __t3
 
   // Load sign and part of exponent.
-  // Y is 3.
+  LDY #3
   LDA (__t0), Y
   STA fexpA
   AND #128

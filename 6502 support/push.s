@@ -522,3 +522,58 @@ __restoresp:
 __pushx2:
 LDX #__x2
 JMP __pushreg8
+
+// Copy a register into an argument register: A holds the zero-page address
+// of the source.  X and Y hold the caller's result address and are preserved.
+.global __setarg_i0
+.global __setarg_i1
+.global __setarg_l0
+.global __setarg_l1
+.section ".text.__setarg_i0", "ax", @progbits
+__setarg_i0:
+  STX __t3
+  TAX
+  LDA 0,X
+  STA __i0
+  LDA 1,X
+  STA __i0+1
+  LDX __t3
+  RTS
+.section ".text.__setarg_i1", "ax", @progbits
+__setarg_i1:
+  STX __t3
+  TAX
+  LDA 0,X
+  STA __i1
+  LDA 1,X
+  STA __i1+1
+  LDX __t3
+  RTS
+.section ".text.__setarg_l0", "ax", @progbits
+__setarg_l0:
+  STX __t3
+  TAX
+  LDA 0,X
+  STA __l0
+  LDA 1,X
+  STA __l0+1
+  LDA 2,X
+  STA __l0+2
+  LDA 3,X
+  STA __l0+3
+  LDX __t3
+  RTS
+.section ".text.__setarg_l1", "ax", @progbits
+__setarg_l1:
+  STX __t3
+  TAX
+  LDA 0,X
+  STA __l1
+  LDA 1,X
+  STA __l1+1
+  LDA 2,X
+  STA __l1+2
+  LDA 3,X
+  STA __l1+3
+  LDX __t3
+  RTS

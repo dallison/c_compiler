@@ -3,8 +3,9 @@
 
 // 6502 printf/scanf for the BBC sideways image.
 //
-// The caller has pushed arguments right to left, so the first argument is at
-// __sp. X/Y is the address of the int result. This file does not use
+// The variadic entries have all their arguments on the stack, the first at
+// __sp. The others get their first two in i0 and i1 and push them, so every
+// entry sees the same layout. X/Y is the address of the int result. This file does not use
 // __enter: the software stack and __fp are restored around every C call,
 // and the callee-saved zero-page registers are copied into the top of the
 // frame. NMOS opcodes only.
@@ -252,6 +253,43 @@ __pf_abi_lf:
   INX
   CPX #12
   BNE __pf_abi_lf
+  RTS
+
+// Push i1 then i0, so i0 is at __sp as if the caller had pushed both.
+// X and __t0 are preserved.
+__pf_push_args:
+  JSR __pf_push_i1
+// Push i0. X and __t0 are preserved.
+__pf_push_i0:
+  SEC
+  LDA __sp
+  SBC #2
+  STA __sp
+  BCS __pf_push_i0_st
+  DEC __sp+1
+__pf_push_i0_st:
+  LDY #0
+  LDA __i0
+  STA (__sp),Y
+  INY
+  LDA __i0+1
+  STA (__sp),Y
+  RTS
+
+__pf_push_i1:
+  SEC
+  LDA __sp
+  SBC #2
+  STA __sp
+  BCS __pf_push_i1_st
+  DEC __sp+1
+__pf_push_i1_st:
+  LDY #0
+  LDA __i1
+  STA (__sp),Y
+  INY
+  LDA __i1+1
+  STA (__sp),Y
   RTS
 
 // X = frame size.
@@ -551,15 +589,17 @@ __pf_emit_go:
   BNE __pf_emit_str
   LDY #F_PTR
   JSR __pf_ldw
-  LDX __t0
-  LDY __t0+1
-  JSR __pushxy
-  LDX __t2
-  LDY #0
-  JSR __pushxy
+  LDA __t0
+  STA __i1
+  LDA __t0+1
+  STA __i1+1
+  LDA __t2
+  STA __i0
+  LDA #0
+  STA __i0+1
   CLC
   LDA __sp
-  ADC #4+F_TMP
+  ADC #F_TMP
   TAX
   LDA __sp+1
   ADC #0
@@ -1613,43 +1653,51 @@ __pf_float:
   LDA #0
   STA __pf_repn+1
 __pf_float_push:
+  // pf_fixed(f, precision, buf, size) and friends: precision in i0, buf in
+  // i1, and f then size on the stack. pf_hex(f, precision, upper, alternate,
+  // buf, size) has upper in i1 and f, alternate, buf and size on the stack.
+  // The flags are read before the pushes move __sp off the frame.
+  LDY #F_FL
+  LDA (__sp),Y
+  STA __pf_ch
   LDA #0
   STA __pf_fbuf
   LDX #48
   LDY #0
   JSR __pushxy
+  LDA __pf_i
+  CMP #3
+  BNE __pf_float_buf
   LDX #%lo(__pf_fbuf)
   LDY #%hi(__pf_fbuf)
   JSR __pushxy
-  LDA __pf_i
-  CMP #3
-  BNE __pf_float_prec
-  LDY #F_FL
-  LDA (__sp),Y
-  AND #PF_ALT
-  BEQ __pf_float_alt0
-  LDX #1
-  JMP __pf_float_alt
-__pf_float_alt0:
   LDX #0
+  LDA __pf_ch
+  AND #PF_ALT
+  BEQ __pf_float_alt
+  INX
 __pf_float_alt:
   LDY #0
   JSR __pushxy
-  LDY #F_FL
-  LDA (__sp),Y
+  LDA #0
+  STA __i1+1
+  LDA __pf_ch
   AND #PF_UPPER
   BEQ __pf_float_up0
-  LDX #1
-  JMP __pf_float_up
+  LDA #1
 __pf_float_up0:
-  LDX #0
-__pf_float_up:
-  LDY #0
-  JSR __pushxy
+  STA __i1
+  JMP __pf_float_prec
+__pf_float_buf:
+  LDA #%lo(__pf_fbuf)
+  STA __i1
+  LDA #%hi(__pf_fbuf)
+  STA __i1+1
 __pf_float_prec:
-  LDX __pf_repn
-  LDY __pf_repn+1
-  JSR __pushxy
+  LDA __pf_repn
+  STA __i0
+  LDA __pf_repn+1
+  STA __i0+1
   JSR __decsp4
   LDY #0
 __pf_float_cp:
@@ -1663,7 +1711,7 @@ __pf_float_cp:
   CPX #3
   BNE __pf_float_off10
   CLC
-  ADC #14+F_TMP
+  ADC #10+F_TMP
   TAX
   LDA __sp+1
   ADC #0
@@ -1672,7 +1720,7 @@ __pf_float_cp:
   JMP __pf_float_out
 __pf_float_off10:
   CLC
-  ADC #10+F_TMP
+  ADC #6+F_TMP
   TAX
   LDA __sp+1
   ADC #0
@@ -1830,12 +1878,13 @@ __sc_getc:
   BNE __sc_getc_str
   LDY #S_PTR
   JSR __pf_ldw
-  LDX __t0
-  LDY __t0+1
-  JSR __pushxy
+  LDA __t0
+  STA __i0
+  LDA __t0+1
+  STA __i0+1
   CLC
   LDA __sp
-  ADC #2+F_TMP
+  ADC #F_TMP
   TAX
   LDA __sp+1
   ADC #0
@@ -1880,17 +1929,18 @@ __sc_unget:
   LDA (__sp),Y
   BNE __sc_unget_str
   PLA
-  TAX
-  LDY #0
-  JSR __pushxy
+  STA __i0
+  LDA #0
+  STA __i0+1
   LDY #S_PTR
   JSR __pf_ldw
-  LDX __t0
-  LDY __t0+1
-  JSR __pushxy
+  LDA __t0
+  STA __i1
+  LDA __t0+1
+  STA __i1+1
   CLC
   LDA __sp
-  ADC #4+F_TMP
+  ADC #F_TMP
   TAX
   LDA __sp+1
   ADC #0
@@ -2581,12 +2631,13 @@ __sc_float_call2:
   LDY #S_SUP
   LDA (__sp),Y
   STA __pf_ch
-  LDX #0
-  LDY #0
-  JSR __pushxy
-  LDX #%lo(__pf_fbuf)
-  LDY #%hi(__pf_fbuf)
-  JSR __pushxy
+  LDA #%lo(__pf_fbuf)
+  STA __i0
+  LDA #%hi(__pf_fbuf)
+  STA __i0+1
+  LDA #0
+  STA __i1
+  STA __i1+1
   LDX __pf_ptr
   LDY __pf_ptr+1
   JSR pf_strtod
@@ -3141,6 +3192,7 @@ getc:
   CLD
   STX __t0
   STY __t0+1
+  JSR __pf_push_i0
   LDX #8
   JSR __pf_alloc
   // Arguments sit just above this 8-byte frame, not FRAME bytes up.
@@ -3346,23 +3398,24 @@ __gc_read1_fail:
 // and subtracts it from __pf_len, advancing __pf_ptr. Carry set if no
 // byte was read.
 __gc_read_n:
+  // read(fd, buf, len): fd in i0, buf in i1, len on the stack.
   JSR __gc_file
   LDY #FD_OFF
   LDA (__t0),Y
-  TAX
+  STA __i0
   INY
   LDA (__t0),Y
-  TAY
-  JSR __pushxy
-  LDX __pf_ptr
-  LDY __pf_ptr+1
-  JSR __pushxy
+  STA __i0+1
+  LDA __pf_ptr
+  STA __i1
+  LDA __pf_ptr+1
+  STA __i1+1
   LDX __pf_len
   LDY __pf_len+1
   JSR __pushxy
   CLC
   LDA __sp
-  ADC #6+4
+  ADC #2+4
   TAX
   LDA __sp+1
   ADC #0
@@ -3575,7 +3628,8 @@ __sn_nospace:
   JMP __sn_store
 
 // The va_list entries have fixed arguments, so unlike the variadic ones they
-// pop them on return, as a compiled C callee would.
+// pop them on return, as a compiled C callee would. That includes the two
+// they pushed from i0 and i1.
 .section ".text.vprintf", "ax", @progbits
 .global vprintf
 .type vprintf, @function
@@ -3583,6 +3637,7 @@ vprintf:
   CLD
   STX __t0
   STY __t0+1
+  JSR __pf_push_args
   LDX #FRAME
   JSR __pf_alloc
   LDA #KIND_FILE
@@ -3607,6 +3662,7 @@ vfprintf:
   CLD
   STX __t0
   STY __t0+1
+  JSR __pf_push_args
   LDX #FRAME
   JSR __pf_alloc
   LDX #0
@@ -3625,6 +3681,7 @@ vsprintf:
   CLD
   STX __t0
   STY __t0+1
+  JSR __pf_push_args
   LDX #FRAME
   JSR __pf_alloc
   LDA #KIND_STR
@@ -3654,6 +3711,7 @@ vsnprintf:
   CLD
   STX __t0
   STY __t0+1
+  JSR __pf_push_args
   LDX #FRAME
   JSR __pf_alloc
   LDA #KIND_STR
@@ -3753,6 +3811,7 @@ vscanf:
   CLD
   STX __t0
   STY __t0+1
+  JSR __pf_push_args
   LDX #FRAME
   JSR __pf_alloc
   LDA #KIND_FILE
@@ -3777,6 +3836,7 @@ vfscanf:
   CLD
   STX __t0
   STY __t0+1
+  JSR __pf_push_args
   LDX #FRAME
   JSR __pf_alloc
   LDX #0
@@ -3795,6 +3855,7 @@ vsscanf:
   CLD
   STX __t0
   STY __t0+1
+  JSR __pf_push_args
   LDX #FRAME
   JSR __pf_alloc
   LDA #KIND_STR
@@ -3823,10 +3884,9 @@ getchar:
   STX __t0
   STY __t0+1
   LDA PAGED_STDIN_PTR
-  TAX
+  STA __i0
   LDA PAGED_STDIN_PTR+1
-  TAY
-  JSR __pushxy
+  STA __i0+1
   LDX __t0
   LDY __t0+1
   JSR getc
@@ -3839,6 +3899,7 @@ ungetc:
   CLD
   STX __t0
   STY __t0+1
+  JSR __pf_push_args
   LDX #FRAME
   JSR __pf_alloc
   LDX #0
