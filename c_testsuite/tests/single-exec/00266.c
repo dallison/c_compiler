@@ -18,7 +18,9 @@ int main(void) {
   signed short negative = NarrowUnsigned(0xE10E);
   if (sum != 0xE10E) return 1;
   if (WidenUnsigned(sum) != 0xE10E) return 2;
-  if ((int)(unsigned short)(int)-2 != 65534) return 3;
+  // int is 16 bits on some targets, so 65534 does not fit.  Widening the
+  // unsigned short to long is what shows the zero-extension.
+  if ((long)(unsigned short)(int)-2 != 65534L) return 3;
   if (negative != (signed short)0xE10E) return 4;
   if (negative >= 0) return 5;
   printf("ok\n");

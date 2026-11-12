@@ -167,7 +167,7 @@ CHAR_TRAITS_SOURCE="$WORK/char_traits.cc"
 cat >"$CHAR_TRAITS_SOURCE" <<'SRC'
 #include <__char_traits>
 
-using LengthFunction = unsigned short (*)(const char*);
+using LengthFunction = decltype(&std::char_traits<char>::length);
 LengthFunction length_function = &std::char_traits<char>::length;
 
 int main() {

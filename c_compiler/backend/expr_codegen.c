@@ -2368,11 +2368,10 @@ static IRNode* CalculateNewBitfieldValue(Generator* gen, IRNode* load,
   if (member == NULL) {
     return value;
   }
-  IRNode* bitstore = InsertBitfieldValue(gen, load, value, member);
-  if (bitstore->opcode == IR_OP(setbit)) {
-    CheckForVarDef(bitstore, &member_ref_node->base);
-  }
-  return bitstore;
+  // setbit only builds the updated word in a register.  The store that writes
+  // that word back is the variable definition; marking setbit itself makes
+  // SSA renaming assert, because a definition has to be a store.
+  return InsertBitfieldValue(gen, load, value, member);
 }
 
 static IRNode* GenerateVariableReference(Generator* gen,
