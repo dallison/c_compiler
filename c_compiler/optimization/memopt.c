@@ -7,6 +7,8 @@
 #include "basic_block.h"
 #include "bitset.h"
 #include "codegen.h"
+#include "compiler.h"
+#include "dstring.h"
 #include "hashmap.h"
 #include "ir.h"
 #include "type_compare.h"
@@ -800,9 +802,23 @@ static void CrossBlockLoadCSE(Generator* gen) {
   VectorDestructWithContents(&loads, NULL, /*free_element=*/true);
 }
 
+// Reusing a load across blocks keeps its value live in between.  The 6502
+// register allocator can't always spill such values and runs out of
+// registers (libc/long_double.c), so leave the reload there.
+static bool TargetWantsCrossBlockLoadCSE(void) {
+  if (compiler->target_name == NULL) {
+    return true;
+  }
+  return !StringEqual(compiler->target_name, "6502") &&
+         !StringEqual(compiler->target_name, "65c02") &&
+         !StringEqual(compiler->target_name, "65C02");
+}
+
 void MemoryOptimization(Generator* gen) {
   for (size_t i = 0; i < gen->basic_blocks.length; i++) {
     OptimizeBlockMemory(gen, gen->basic_blocks.value.p[i]);
   }
-  CrossBlockLoadCSE(gen);
+  if (TargetWantsCrossBlockLoadCSE()) {
+    CrossBlockLoadCSE(gen);
+  }
 }
