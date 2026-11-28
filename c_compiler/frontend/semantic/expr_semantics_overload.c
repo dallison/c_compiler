@@ -1262,25 +1262,18 @@ static Symbol* FunctionTemplateOverloadCandidate(Symbol* candidate,
   // and does not appear in f's parameter list (`IsNoThrowSwappable<hasher>()`).
   // The specialization cannot be built yet.  Keep the primary so a dependent
   // noexcept specifier is not rejected as a deduction failure.
-  if (explicit_args != NULL) {
-    bool dependent_explicit = false;
-    for (size_t i = 0; i < explicit_args->length; i++) {
-      TemplateArgument* arg = explicit_args->value.p[i];
-      if (arg != NULL && arg->type != NULL &&
-          TypeContainsTemplateParameter(arg->type)) {
-        dependent_explicit = true;
-        break;
-      }
-      if (arg != NULL && arg->dependent_expr != NULL) {
-        dependent_explicit = true;
-        break;
-      }
-    }
-    if (dependent_explicit) {
-      return ExplicitArgumentsExceedTemplateParameters(candidate, explicit_args)
-                 ? NULL
-                 : candidate;
-    }
+  //
+  // A direct non-type parameter reference (`std::get<I>(t)` with `I` an NTTP)
+  // stores only `template_parameter_index` — its type is a concrete `int` and
+  // there is no `dependent_expr`.  `TemplateArgumentVectorContainsTemplateParameter`
+  // sees that index; checking only `arg->type` / `dependent_expr` missed it and
+  // made every `get` candidate fail while cloning a member template that still
+  // owns `I`.
+  if (explicit_args != NULL &&
+      TemplateArgumentVectorContainsTemplateParameter(explicit_args)) {
+    return ExplicitArgumentsExceedTemplateParameters(candidate, explicit_args)
+               ? NULL
+               : candidate;
   }
   // A braced-init-list has no type and therefore cannot deduce an ordinary
   // template parameter such as `T&&`. Reject this before the enclosing-class
@@ -2979,6 +2972,13 @@ void ResolveOverloadedFunctionCall(VectorASTNode* node) {
     return;
   }
   IdentifierASTNode* id = (IdentifierASTNode*)node->left;
+  // `std::get<I>(t)` inside a member template still names the member's NTTP.
+  // Instantiating every `get` overload against that unbound index yields no
+  // viable candidate and would diagnose here; leave the call dependent until
+  // `I` is concrete (see FunctionCallResolveCalleeAndTemplates).
+  if (TemplateArgumentVectorContainsTemplateParameter(id->template_arguments)) {
+    return;
+  }
   if (TryReuseSelectedFunctionTemplateCallee(node, id)) {
     return;
   }

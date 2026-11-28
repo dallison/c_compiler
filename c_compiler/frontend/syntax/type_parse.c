@@ -4512,8 +4512,39 @@ static PrototypeStyle ParseFunctionParameter(TypeParser* proto_parser,
       }
       *seen_default_argument = true;
     } else if (*seen_default_argument && !formal->flags.is_parameter_pack) {
-      SyntaxError(proto_parser->syntax,
-                  "parameter after default argument must have a default argument");
+      // C++ allows splitting defaults across the in-class declaration and the
+      // out-of-line definition (`f(int a, int b = 1);` / `f(int a = 0, int b)`).
+      // If this parameter already has a default on the prior declaration, the
+      // combined signature still has trailing defaults.
+      bool prior_declares_default = false;
+      if (CompilerIsCXX() && proto_parser->cxx_member_definition != NULL &&
+          proto_parser->cxx_member_definition->symbol != NULL &&
+          TypeIsFunction(
+              proto_parser->cxx_member_definition->symbol->type)) {
+        Vector* prior_formals =
+            &proto_parser->cxx_member_definition->symbol->type->info.function
+                 .prototype;
+        size_t prior_index = (size_t)arg_number;
+        // In-class non-static members already have an implicit `this` at
+        // index 0; the out-of-line declarator's parameter list does not
+        // include it yet (it is added after the prototype is parsed).
+        if (FunctionHasImplicitThisParameter(
+                proto_parser->cxx_member_definition->symbol->type) &&
+            !FunctionHasImplicitThisParameter(func)) {
+          prior_index += 1;
+        }
+        if (prior_index < prior_formals->length) {
+          Symbol* prior_formal = prior_formals->value.p[prior_index];
+          prior_declares_default =
+              prior_formal != NULL &&
+              SymbolExtraOf(prior_formal)->default_argument != NULL;
+        }
+      }
+      if (!prior_declares_default) {
+        SyntaxError(
+            proto_parser->syntax,
+            "parameter after default argument must have a default argument");
+      }
     }
   } else {
     // Possible old-style function decl, identifiers only.
@@ -4759,6 +4790,11 @@ static void ParseFunctionDecl(TypeParser* parser) {
   // currently being defined, including via its own template-id (e.g. a member
   // or friend declared as 'f(const Box<T>&)' inside 'template<class T> Box').
   proto_parser.cxx_member_owner = parser->cxx_member_owner;
+  // Out-of-line `T Class::f(...)` resolves the in-class member before the
+  // parameter list is parsed.  Propagate it so default-argument checks can
+  // see defaults already declared on that member ([dcl.fct.default]/
+  // defaults may be added across declarations).
+  proto_parser.cxx_member_definition = parser->cxx_member_definition;
   TypeRecord* func = NewFunctionTypeRecord();
   func->info.function.is_inline =
       parser->is_inline ||
