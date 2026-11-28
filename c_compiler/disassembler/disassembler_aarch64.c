@@ -677,6 +677,19 @@ bool DAsmDisassembleAArch64(const void* bytes, size_t length, uint64_t address,
     if (op == 9) name = "lsrv";
     if (op == 10) name = "asrv";
     if (op == 11) name = "rorv";
+    if (op >= 16 && op <= 23) {
+      /* CRC32 / CRC32C: Rd/Rn are W; Rm is X iff sz==3; sf must match. */
+      int sz = op & 3;
+      if ((sz == 3) == sf) {
+        static const char* const crc_names[] = {
+            "crc32b",  "crc32h",  "crc32w",  "crc32x",
+            "crc32cb", "crc32ch", "crc32cw", "crc32cx"};
+        DAsmFormat(out, "%s %s, %s, %s", crc_names[op - 16],
+                   XReg(rd, false, false), XReg(rn, false, false),
+                   XReg(rm, sz == 3, false));
+        return true;
+      }
+    }
     if (name != NULL) {
       DAsmFormat(out, "%s %s, %s, %s", name, XReg(rd, sf, false),
                  XReg(rn, sf, false), XReg(rm, sf, false));

@@ -63,6 +63,14 @@ DECLARE_INST_FUNC(bfi);
 DECLARE_INST_FUNC(bfxil);
 DECLARE_INST_FUNC(cls);
 DECLARE_INST_FUNC(clz);
+DECLARE_INST_FUNC(crc32b);
+DECLARE_INST_FUNC(crc32h);
+DECLARE_INST_FUNC(crc32w);
+DECLARE_INST_FUNC(crc32x);
+DECLARE_INST_FUNC(crc32cb);
+DECLARE_INST_FUNC(crc32ch);
+DECLARE_INST_FUNC(crc32cw);
+DECLARE_INST_FUNC(crc32cx);
 DECLARE_INST_FUNC(extr);
 DECLARE_INST_FUNC(rbit);
 DECLARE_INST_FUNC(rev);
@@ -320,6 +328,14 @@ static void InitializeInstructions(Map* instructions) {
   INST(bfxil);
   INST(cls);
   INST(clz);
+  INST(crc32b);
+  INST(crc32h);
+  INST(crc32w);
+  INST(crc32x);
+  INST(crc32cb);
+  INST(crc32ch);
+  INST(crc32cw);
+  INST(crc32cx);
   INST(extr);
   INST(rbit);
   INST(rev);
@@ -1849,6 +1865,60 @@ static void Assemble_clz(AARCH64Assembler* assembler) {
 
 static void Assemble_cls(AARCH64Assembler* assembler) {
   AssembleDataProcessing1Source(assembler, 5);
+}
+
+// Data-processing (2 source) CRC32 / CRC32C.
+// Encoding: sf=1 iff sz==X; Rd/Rn always W; Rm is X for *X, else W.
+// opcode[15:10] = 010 | C | sz  (C=0 CRC32, C=1 CRC32C; sz=00/01/10/11).
+static void AssembleCrc32(AARCH64Assembler* assembler, int sz, int crc32c) {
+  Register rd = GetRegister(assembler);
+  NeedComma(assembler);
+  Register rn = GetRegister(assembler);
+  NeedComma(assembler);
+  Register rm = GetRegister(assembler);
+  if (rd.kind != kW || rn.kind != kW) {
+    AssemblerError(&ASM, "CRC32 accumulator registers must be W registers");
+    return;
+  }
+  if (sz == 3) {
+    if (rm.kind != kX) {
+      AssemblerError(&ASM, "CRC32X data register must be an X register");
+      return;
+    }
+  } else if (rm.kind != kW) {
+    AssemblerError(&ASM, "CRC32 data register must be a W register");
+    return;
+  }
+  int opcode = 0x10 | (crc32c << 2) | sz;
+  int sf = sz == 3 ? 1 : 0;
+  AssemblerEmitWord(&ASM, ASMO.current_section,
+                    (sf << 31) | (0xd6 << 21) | (rm.num << 16) |
+                        (opcode << 10) | (rn.num << 5) | rd.num);
+}
+
+static void Assemble_crc32b(AARCH64Assembler* assembler) {
+  AssembleCrc32(assembler, 0, 0);
+}
+static void Assemble_crc32h(AARCH64Assembler* assembler) {
+  AssembleCrc32(assembler, 1, 0);
+}
+static void Assemble_crc32w(AARCH64Assembler* assembler) {
+  AssembleCrc32(assembler, 2, 0);
+}
+static void Assemble_crc32x(AARCH64Assembler* assembler) {
+  AssembleCrc32(assembler, 3, 0);
+}
+static void Assemble_crc32cb(AARCH64Assembler* assembler) {
+  AssembleCrc32(assembler, 0, 1);
+}
+static void Assemble_crc32ch(AARCH64Assembler* assembler) {
+  AssembleCrc32(assembler, 1, 1);
+}
+static void Assemble_crc32cw(AARCH64Assembler* assembler) {
+  AssembleCrc32(assembler, 2, 1);
+}
+static void Assemble_crc32cx(AARCH64Assembler* assembler) {
+  AssembleCrc32(assembler, 3, 1);
 }
 
 static void Assemble_extr(AARCH64Assembler* assembler) {

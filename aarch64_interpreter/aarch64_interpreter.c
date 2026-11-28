@@ -640,6 +640,19 @@ static bool ExecuteBitfieldMove(AARCH64Interpreter* interpreter, uint32_t insn) 
 }
 
 // Data-processing (2 source): UDIV/SDIV and the variable shifts.
+// Soft CRC matching AArch64 CRC32 / CRC32C (reflected polys).
+static uint32_t SoftCrcUpdate(uint32_t crc, uint64_t data, int nbytes,
+                              uint32_t poly) {
+  for (int b = 0; b < nbytes; b++) {
+    crc ^= (uint32_t)((data >> (8 * b)) & 0xffu);
+    for (int i = 0; i < 8; i++) {
+      uint32_t mask = 0u - (crc & 1u);
+      crc = (crc >> 1) ^ (poly & mask);
+    }
+  }
+  return crc;
+}
+
 static bool ExecuteDataProc2(AARCH64Interpreter* interpreter, uint32_t insn) {
   bool sf = (insn >> 31) & 1;
   int op = (insn >> 10) & 0x3f;
@@ -679,6 +692,29 @@ static bool ExecuteDataProc2(AARCH64Interpreter* interpreter, uint32_t insn) {
     case 0x0b: {  // RORV
       int sh = (int)(m % width);
       result = (sh == 0) ? n : ((n >> sh) | (n << (width - sh)));
+      break;
+    }
+    case 0x10:  // CRC32B
+    case 0x11:  // CRC32H
+    case 0x12:  // CRC32W
+    case 0x13:  // CRC32X
+    case 0x14:  // CRC32CB
+    case 0x15:  // CRC32CH
+    case 0x16:  // CRC32CW
+    case 0x17: {  // CRC32CX
+      int sz = op & 3;
+      int crc32c = (op >> 2) & 1;
+      if ((sz == 3) != sf) {
+        return false;
+      }
+      static const int kBytes[] = {1, 2, 4, 8};
+      uint32_t poly = crc32c ? 0x82F63B78u : 0xEDB88320u;
+      uint64_t data = m;
+      if (sz < 3) {
+        data &= (sz == 0) ? 0xffu : (sz == 1) ? 0xffffu : 0xffffffffu;
+      }
+      result = SoftCrcUpdate((uint32_t)n, data, kBytes[sz], poly);
+      sf = false;  // Rd is always 32-bit.
       break;
     }
     default:
