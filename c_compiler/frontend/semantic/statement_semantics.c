@@ -2689,6 +2689,27 @@ static void AnalyzeTailRecursion(CombinedStatementASTNode* node, VectorASTNode* 
     // Don't know the arguments, no tail recursion possible.
     return;
   }
+  // The rewrite assigns each formal from a temporary, then goto the function
+  // entry.  That is only valid for a call to this exact function type (same
+  // template specialization), and only when every formal can be assigned.
+  TypeRecord* callee_type = call->left->type;
+  if (callee_type == NULL ||
+      !TypeEqual(callee_type, compiler->current_function)) {
+    return;
+  }
+  size_t num_actual_args = call->children->length;
+  Vector* prototype = &compiler->current_function->info.function.prototype;
+  if (prototype->length < num_actual_args) {
+    return;
+  }
+  for (size_t i = 0; i < num_actual_args; i++) {
+    Symbol* formal = (Symbol*)prototype->value.p[i];
+    if (formal == NULL || formal->type == NULL ||
+        TypeIsConst(formal->type) || TypeIsReference(formal->type) ||
+        TypeIsFunction(formal->type) || TypeIsArray(formal->type)) {
+      return;
+    }
+  }
   SourceLocation location = call->base.location;
   
   // Insert label as first statement in function body.
@@ -2704,15 +2725,12 @@ static void AnalyzeTailRecursion(CombinedStatementASTNode* node, VectorASTNode* 
   
   // Create assignment statements for all arguments to their formal args via
   // temporaries.
-  size_t num_actual_args = call->children->length;
-  TypeRecord* subtype = call->left->type;
-  
   // Declare temporaries for all arguments and assign them from the call's
   // actual arguments.
   Vector* decls = NewVector();
   for (size_t i = 0; i < num_actual_args; i++) {
     ASTNode* actual = ASTNodeMove((ASTNode*)call->children->value.p[i]);
-    Symbol* formal = (Symbol*)subtype->info.function.prototype.value.p[i];
+    Symbol* formal = (Symbol*)prototype->value.p[i];
     Symbol* temp = SyntaxNewTemporary(&compiler->syntax, formal->type);
   
     ASTNode* assignment = NewBinaryASTNode(AST_OP(assign),
@@ -2730,7 +2748,7 @@ static void AnalyzeTailRecursion(CombinedStatementASTNode* node, VectorASTNode* 
   for (size_t i = 0; i < num_actual_args; i++) {
     VariableDeclarationASTNode* decl = (VariableDeclarationASTNode*)decls->value.p[i];
     ASTNode* temp = NewIdentifierASTNode(decl->symbol, location);
-    Symbol* formal = (Symbol*)subtype->info.function.prototype.value.p[i];
+    Symbol* formal = (Symbol*)prototype->value.p[i];
     ASTNode* assignment = NewBinaryASTNode(AST_OP(assign),
                                            formal->type,
                                            location,
