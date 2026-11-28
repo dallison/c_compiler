@@ -66,6 +66,23 @@
 #define DAVEOS_SYS_SUBSPACE_CALL 256
 #define DAVEOS_SYS_SUBSPACE_CLOSE 257
 #define DAVEOS_SYS_SIGALTSTACK 258
+#define DAVEOS_SYS_REBOOT 259
+#define DAVEOS_SYS_MLOCK 260
+#define DAVEOS_SYS_MUNLOCK 261
+#define DAVEOS_SYS_MLOCKALL 262
+#define DAVEOS_SYS_MUNLOCKALL 263
+
+/* mlockall(2) flags — Linux values. */
+#define DAVEOS_MCL_CURRENT 1
+#define DAVEOS_MCL_FUTURE 2
+#define DAVEOS_MCL_ONFAULT 4
+
+/* reboot(2) magic / commands — Linux values. */
+#define DAVEOS_LINUX_REBOOT_MAGIC1 0xfee1dead
+#define DAVEOS_LINUX_REBOOT_MAGIC2 672274793
+#define DAVEOS_LINUX_REBOOT_CMD_RESTART 0x01234567
+#define DAVEOS_LINUX_REBOOT_CMD_HALT 0xcdef0123
+#define DAVEOS_LINUX_REBOOT_CMD_POWER_OFF 0x4321fedc
 
 #define DAVEOS_NETIF_GET 0
 #define DAVEOS_NETIF_SET 1
@@ -219,6 +236,12 @@ int daveos_statfs(const char* path, struct daveos_statfs* buf);
 int mount(const char* source, const char* target, const char* filesystemtype,
           unsigned long mountflags, const void* data);
 int umount2(const char* target, int flags);
+
+/*
+ * Linux-like reboot(2). magic1/magic2 must be DAVEOS_LINUX_REBOOT_MAGIC*;
+ * cmd is RESTART / HALT / POWER_OFF. Does not return on success. Root only.
+ */
+int reboot(int magic1, int magic2, int cmd);
 
 void* sbrk(long increment);
 

@@ -477,6 +477,10 @@ int umount2(const char* target, int flags) {
   return Fail(syscall(DAVEOS_SYS_UMOUNT, target, flags));
 }
 
+int reboot(int magic1, int magic2, int cmd) {
+  return Fail(syscall(DAVEOS_SYS_REBOOT, magic1, magic2, cmd));
+}
+
 void* sbrk(long increment) {
   long cur = syscall(DAVEOS_SYS_BRK, 0);
   if (cur < 0) {
@@ -509,6 +513,22 @@ void* mmap(void* address, size_t length, int protection, int flags, int fd,
 
 int munmap(void* address, size_t length) {
   return Fail(syscall(SYS_MUNMAP, address, length));
+}
+
+int mlock(const void* addr, size_t len) {
+  return Fail(syscall(DAVEOS_SYS_MLOCK, addr, len));
+}
+
+int munlock(const void* addr, size_t len) {
+  return Fail(syscall(DAVEOS_SYS_MUNLOCK, addr, len));
+}
+
+int mlockall(int flags) {
+  return Fail(syscall(DAVEOS_SYS_MLOCKALL, flags));
+}
+
+int munlockall(void) {
+  return Fail(syscall(DAVEOS_SYS_MUNLOCKALL));
 }
 
 int prlimit(pid_t pid, int resource, const struct rlimit* new_limit,

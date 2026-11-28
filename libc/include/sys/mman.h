@@ -42,6 +42,17 @@ typedef long off_t;
 #define MREMAP_MAYMOVE  1
 #define MREMAP_FIXED    2
 
+/* mlockall(2) flags (Linux). */
+#ifndef MCL_CURRENT
+#define MCL_CURRENT 1
+#endif
+#ifndef MCL_FUTURE
+#define MCL_FUTURE 2
+#endif
+#ifndef MCL_ONFAULT
+#define MCL_ONFAULT 4
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
