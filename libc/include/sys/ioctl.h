@@ -10,6 +10,7 @@ struct winsize {
 
 #define TIOCSCTTY 0x540E
 #define TIOCGWINSZ 0x5413
+#define TIOCSWINSZ 0x5414
 
 #ifdef __cplusplus
 extern "C" {

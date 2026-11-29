@@ -272,6 +272,21 @@ int ioctl(int fd, unsigned long request, ...) {
     return 0;
   }
 #if defined(__DAVECC_DAVEOS__)
+  if (request == TIOCSWINSZ) {
+    va_list ap;
+    va_start(ap, request);
+    struct winsize* window = va_arg(ap, struct winsize*);
+    va_end(ap);
+    if (window == NULL) {
+      errno = EFAULT;
+      return -1;
+    }
+    if (syscall(DAVEOS_SYS_IOCTL, fd, (long)TIOCSWINSZ, window) < 0) {
+      errno = ENOTTY;
+      return -1;
+    }
+    return 0;
+  }
   if (request == TIOCSCTTY) {
     long rc = syscall(DAVEOS_SYS_IOCTL, fd, (long)TIOCSCTTY, 0);
     if (rc < 0) {
