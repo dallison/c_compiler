@@ -722,6 +722,13 @@ sh_test(
     data = [":davecc"],
 )
 
+sh_test(
+    name = "pending_vptr_cross_tu_test",
+    srcs = ["tests/pending_vptr_cross_tu_test.sh"],
+    args = ["$(rootpath :davecc)"],
+    data = [":davecc"],
+)
+
 cc_library(
     name = "serialize",
     srcs = [

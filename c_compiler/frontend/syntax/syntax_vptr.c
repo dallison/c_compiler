@@ -561,3 +561,19 @@ void SyntaxFlushPendingVPtrInitializers(Struct* owner) {
   }
   pending_vptr_inits.length = out;
 }
+
+// Drops every deferred __vptr/__vbptr queue entry for the current TU.  Entries
+// hold Struct*/TypeRecord* pointers into the TU's type and AST arenas, so they
+// must not survive CompilerDestruct into the next CompileTranslationUnit —
+// otherwise a later flush compares or dereferences dangling owners and crashes
+// (mega-TU / multi-file davecc invocations).
+void SyntaxReleasePendingVPtrInitializers(void) {
+  if (!pending_vptr_inits_initialized) {
+    return;
+  }
+  for (size_t i = 0; i < pending_vptr_inits.length; i++) {
+    free(pending_vptr_inits.value.p[i]);
+  }
+  VectorDestruct(&pending_vptr_inits);
+  pending_vptr_inits_initialized = false;
+}

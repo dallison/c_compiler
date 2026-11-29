@@ -5692,6 +5692,7 @@ void CompilerDestruct(Compiler* compiler) {
   TypeReleaseLateMemberBodies();
   TypeReleaseTemplateMemos();
   TypeReleaseConstructorCaches();
+  SyntaxReleasePendingVPtrInitializers();
   TypeReleaseDependentDecltypeStack();
   ConstexprReleaseDurableBindings();
   ConceptsReleasePristineParameterPatterns();

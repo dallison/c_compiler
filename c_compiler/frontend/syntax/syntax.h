@@ -390,6 +390,10 @@ void AppendCXXBaseAssignments(Syntax* syntax, TypeRecord* func, Vector* body,
 // Emits the __vptr initializers that were deferred (see the preamble) for
 // constructors of `owner`, now that its vtables have been registered.
 void SyntaxFlushPendingVPtrInitializers(struct Struct* owner);
+// Frees any remaining deferred __vptr/__vbptr queue entries.  Call from
+// CompilerDestruct so dangling owner/func pointers cannot leak into the next
+// translation unit in a multi-file davecc process.
+void SyntaxReleasePendingVPtrInitializers(void);
 // Replaces the top-level __vptr stores in a constructor body with stores of
 // the vtables of `func`'s own class, inserted where the first old store was.
 // Returns how many stores were inserted (at `*first_out`); 0 if the body had
