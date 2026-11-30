@@ -71,6 +71,7 @@
 #define DAVEOS_SYS_MUNLOCK 261
 #define DAVEOS_SYS_MLOCKALL 262
 #define DAVEOS_SYS_MUNLOCKALL 263
+#define DAVEOS_SYS_CHOWN 264
 
 /* mlockall(2) flags — Linux values. */
 #define DAVEOS_MCL_CURRENT 1

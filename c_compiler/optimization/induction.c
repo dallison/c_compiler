@@ -320,6 +320,19 @@ static bool MatchDerivedAddress(Generator* gen, const LoopInfo* loop,
       index_load = candidate;
     }
   }
+  if (index_load != NULL && index_load->opcode == IR_OP(signextendi) &&
+      index_load->dest == NULL && index_load->outputs.length == 1 &&
+      index_load->inputs.length >= 1 && !TypeIsUnsigned(iv->symbol->type) &&
+      iv->symbol->type != NULL && index_load->type != NULL &&
+      iv->symbol->type->size > 0 &&
+      iv->symbol->type->size < index_load->type->size &&
+      (index_load->inputs.length == 1 ||
+       (index_load->inputs.length == 2 &&
+        IRIsIntConst(index_load->inputs.value.p[1]) &&
+        IRIntConstValue(index_load->inputs.value.p[1]) ==
+            (index_load->type->size - iv->symbol->type->size) * 8))) {
+    index_load = index_load->inputs.value.p[0];
+  }
   if (index_load == NULL || scale_constant == NULL ||
       IRIntConstValue(scale_constant) <= 0 || index_load->dest != NULL ||
       index_load->inputs.length != 1 || index_load->outputs.length != 1 ||

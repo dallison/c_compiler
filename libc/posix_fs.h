@@ -12,7 +12,8 @@ typedef struct {
   int64_t modification_time_ns;
   int64_t status_change_time_ns;
   uint32_t mode;
-  uint32_t reserved;
+  uint16_t uid;
+  uint16_t gid;
 } DaveWireStatus;
 
 int64_t __davecc_linux_fs_service(int operation, intptr_t first,

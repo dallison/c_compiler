@@ -665,7 +665,11 @@ static void EvaluateInstruction(SCCPContext* context, IRNode* inst) {
     }
     return;
   }
-  if (IRIsExpression(inst)) {
+  // Any remaining value-producing instruction (such as getbit, setbit, aligni,
+  // savesp, or nrvoval) is not modeled as a constant here and must drop to
+  // overdefined rather than staying at lattice top (undefined), where phis and
+  // conditional branches would ignore its runtime result.
+  if (IRIsExpression(inst) || inst->outputs.length != 0) {
     UpdateValue(context, inst, OverdefinedValue());
   }
 }

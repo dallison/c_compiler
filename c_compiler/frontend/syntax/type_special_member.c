@@ -1792,7 +1792,8 @@ static bool StructNeedsImplicitCXXDestructor(Struct* str) {
 void AddImplicitCXXDestructorIfNeeded(TypeParser* parser, Struct* str,
                                              Symbol* tag) {
   if (!CompilerIsCXX() || parser == NULL || str == NULL || tag == NULL ||
-      str->tag_name == NULL || StructHasDeclaredCXXDestructor(str) ||
+      str->tag_name == NULL || !tag->flags.is_defined ||
+      StructHasDeclaredCXXDestructor(str) ||
       !StructNeedsImplicitCXXDestructor(str)) {
     return;
   }
@@ -3136,13 +3137,18 @@ static bool CXXUnionDefaultInitializedMemberHasUnusableDestructor(
   return false;
 }
 
+// [class.dtor]/7 (P3074): a union's defaulted destructor is deleted when
+// default-initialization fails or selects a deleted or non-trivial
+// constructor.  The rule only matters when a variant member has a
+// non-trivial destructor; `union U { U() {} int x; };` stays destructible.
 static bool CXXUnionSelectedDefaultConstructorIsUnusable(Struct* str) {
+  if (!CXXStructHasNonTrivialMemberSpecialMemberKind(
+          str, kCXXSpecialMemberDestructor)) {
+    return false;
+  }
   CXXSpecialMemberInfo ctor =
       CXXFindSpecialMember(str, kCXXSpecialMemberDefaultConstructor);
-  if (!ctor.found || ctor.is_deleted || ctor.is_user_provided) {
-    return true;
-  }
-  return false;
+  return !ctor.found || ctor.is_deleted || ctor.is_user_provided;
 }
 
 static bool CXXUnionDefaultedSpecialMemberIsDeleted(
@@ -3640,6 +3646,10 @@ void AddImplicitCXXSpecialMembers(TypeParser* parser, Struct* str,
                                          Symbol* tag) {
   if (!CompilerIsCXX() || parser == NULL || str == NULL || tag == NULL ||
       str->tag_name == NULL || str->cxx_special_members_complete ||
+      // A forward declaration has no member list yet.  Synthesizing the
+      // implicit move constructor here makes the later user declaration
+      // `Value(Value&&) noexcept` a duplicate.
+      !tag->flags.is_defined ||
       tag->flags.invented ||
       strcmp(tag->name.value, "__va_list_tag") == 0 ||
       // A class template's own pattern stays unspecialized until instantiation.

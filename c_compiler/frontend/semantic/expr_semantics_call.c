@@ -3103,9 +3103,15 @@ static bool FunctionCallDeferDependentMemberTemplate(VectorASTNode* node,
   return false;
 }
 
-// Defers when an actual still carries undeduced `auto` from a surrounding declaration.
+// Defers when an actual or a non-function callee still carries undeduced `auto` from a surrounding declaration.
 static bool FunctionCallDeferUndeducedAutoActuals(VectorASTNode* node) {
-  if (CallActualsContainUndeducedAuto(node)) {
+  bool callee_is_auto_object =
+      node->left != NULL && node->left->type != NULL &&
+      !TypeIsFunction(node->left->type) &&
+      !(TypeIsPointer(node->left->type) &&
+        TypeIsFunction(node->left->type->next)) &&
+      TypeContainsAuto(node->left->type);
+  if (CallActualsContainUndeducedAuto(node) || callee_is_auto_object) {
     node->base.flags |= kASTDependentFunctorCall;
     ASTNodeSetType((ASTNode*)node,
                    NewTypeRecordWithSize(kTypeInt | kTypeUnknown, kQualPlain));

@@ -3055,7 +3055,16 @@ static void PrintInstruction(X86Emitter* emitter, TargetInstruction* inst,
         default:
           break;
       }
-      bool constant_count = TargetIsConst(inst->operand[1]);
+      if ((X86Opcode)inst->operand[0]->opcode == X86_OP(x0)) {
+        fprintf(fp, "\tmovq $0, ");
+        PrintResultRegFromInst(fp, inst, buf2, sizeof(buf2));
+        fprintf(fp, "\n");
+        break;
+      }
+      bool count_is_zero = (X86Opcode)inst->operand[1]->opcode == X86_OP(x0);
+      bool constant_count = TargetIsConst(inst->operand[1]) || count_is_zero;
+      int64_t count_imm =
+          count_is_zero ? 0 : (constant_count ? TargetIntValue(inst->operand[1]) : 0);
       if (!constant_count) {
         // Variable shifts require %cl. Use reserved scratch register %r11 for
         // the result and save %rcx around the operation. This handles every
@@ -3088,7 +3097,7 @@ static void PrintInstruction(X86Emitter* emitter, TargetInstruction* inst,
         fprintf(fp, "\tmovq ");
         PrintPercentRegFromInst(fp, inst->operand[0], buf1, sizeof(buf1));
         fprintf(fp, ", %%r11\n\t%s ", op);
-        PrintAsmImmediate(fp, TargetIntValue(inst->operand[1]));
+        PrintAsmImmediate(fp, count_imm);
         fprintf(fp, ", %%r11d\n\tmovq %%r11, ");
         PrintResultRegFromInst(fp, inst, buf2, sizeof(buf2));
         fprintf(fp, "\n");
@@ -3109,7 +3118,7 @@ static void PrintInstruction(X86Emitter* emitter, TargetInstruction* inst,
         fprintf(fp, "\n");
       }
       fprintf(fp, "\t%s ", op);
-      PrintAsmImmediate(fp, TargetIntValue(inst->operand[1]));
+      PrintAsmImmediate(fp, count_imm);
       fprintf(fp, ", ");
       if (inst->dest != NULL && inst->dest->reg != NULL) {
         PrintPercentReg(fp,
@@ -6244,7 +6253,16 @@ static void PrintInstructionI386(X86Emitter* emitter, TargetInstruction* inst,
         default:
           break;
       }
-      bool constant_count = TargetIsConst(inst->operand[1]);
+      if ((X86Opcode)inst->operand[0]->opcode == X86_OP(x0)) {
+        fprintf(fp, "\tmovl $0, ");
+        PrintResultRegFromInstI386(fp, inst, buf2, sizeof(buf2));
+        fprintf(fp, "\n");
+        break;
+      }
+      bool count_is_zero = (X86Opcode)inst->operand[1]->opcode == X86_OP(x0);
+      bool constant_count = TargetIsConst(inst->operand[1]) || count_is_zero;
+      int64_t count_imm =
+          count_is_zero ? 0 : (constant_count ? TargetIntValue(inst->operand[1]) : 0);
       if (!constant_count) {
         // Variable shifts require %cl. %ebx is allocatable, so the count may
         // already live there: spill both operands before clobbering %ebx and
@@ -6273,7 +6291,7 @@ static void PrintInstructionI386(X86Emitter* emitter, TargetInstruction* inst,
         fprintf(fp, "\tpushl %%ebx\n\tmovl ");
         PrintPercentRegFromInstI386(fp, inst->operand[0], buf1, sizeof(buf1));
         fprintf(fp, ", %%ebx\n\t%s ", op);
-        PrintAsmImmediate(fp, TargetIntValue(inst->operand[1]));
+        PrintAsmImmediate(fp, count_imm);
         fprintf(fp, ", %%ebx\n\tmovl %%ebx, ");
         PrintResultRegFromInstI386(fp, inst, buf2, sizeof(buf2));
         fprintf(fp, "\n\tpopl %%ebx\n");
@@ -6294,7 +6312,7 @@ static void PrintInstructionI386(X86Emitter* emitter, TargetInstruction* inst,
         fprintf(fp, "\n");
       }
       fprintf(fp, "\t%s ", op);
-      PrintAsmImmediate(fp, TargetIntValue(inst->operand[1]));
+      PrintAsmImmediate(fp, count_imm);
       fprintf(fp, ", ");
       if (inst->dest != NULL && inst->dest->reg != NULL) {
         PrintPercentRegI386(fp,

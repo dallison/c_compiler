@@ -942,6 +942,18 @@ void ASTNodeVisitUpwards(ASTNode* node, ASTNodeUpwardVisitor func,
   }
 }
 
+// A transformer may return a new node that wraps the one it was given (a
+// re-analyzed pointer difference comes back as `ptr_scale(minus)`).  The
+// original then lives on inside the replacement and must not be deleted.
+static bool ASTNodeIsWithin(const ASTNode* node, const ASTNode* root) {
+  for (const ASTNode* p = node; p != NULL; p = p->parent) {
+    if (p == root) {
+      return true;
+    }
+  }
+  return false;
+}
+
 static ASTNode* ASTNodeTransformCurrent(ASTNode* node, ASTNodeTransformer func,
                                         void* data) {
   ASTNodeTransformAction action = kASTTransformContinue;
@@ -981,7 +993,9 @@ ASTNode* ASTNodeVisitAndTransformUpwards(ASTNode* node,
         result = transformed;
       }
       if (parent != NULL) {
-        ASTNodeReplaceChild(parent, child_id, transformed, true);
+        ASTNodeReplaceChild(parent, child_id, transformed,
+                            transformed == NULL ||
+                                !ASTNodeIsWithin(current, transformed));
       }
     }
     if (action == kASTTransformSkipChildren) {
@@ -1058,7 +1072,9 @@ static void ASTNodeTransformChild(ASTNode* parent, int child_id,
                                   void* data) {
   ASTNode* transformed = ASTNodeVisitAndTransform(child, func, data);
   if (transformed != child) {
-    ASTNodeReplaceChild(parent, child_id, transformed, true);
+    ASTNodeReplaceChild(parent, child_id, transformed,
+                        child == NULL || transformed == NULL ||
+                            !ASTNodeIsWithin(child, transformed));
   } else {
     SetParent(child, parent, child_id);
   }
@@ -1085,9 +1101,12 @@ static void ASTNodeTransformVectorElement(ASTNode* parent, Vector* children,
     }
     return;
   }
+  bool child_survives = ASTNodeIsWithin(child, transformed);
   children->value.p[index] = transformed;
   SetParent(transformed, parent, (int)index);
-  ASTNodeDelete(child);
+  if (!child_survives) {
+    ASTNodeDelete(child);
+  }
 }
 
 bool ASTNodeIsIntConstant(ASTNode* node) {

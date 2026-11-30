@@ -91,6 +91,17 @@ String* Link(int argc, char** argv) {
         }
         VectorAppend(&linker.rpath, NewString(argv[i]));
         option_ok = true;
+      } else if (strcmp(argv[i], "-soname") == 0) {
+        i++;
+        if (i >= argc) {
+          fprintf(stderr, "-soname needs a name\n");
+          break;
+        }
+        StringSet(&linker.soname, argv[i]);
+        option_ok = true;
+      } else if (strncmp(argv[i], "-soname=", 8) == 0) {
+        StringSet(&linker.soname, argv[i] + 8);
+        option_ok = true;
         } else if (strcmp(argv[i], "-chdir") == 0) {
           i++;
           if (i >= argc) {

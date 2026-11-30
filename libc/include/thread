@@ -20,6 +20,7 @@
 #include <format>
 #include <stop_token>
 #endif
+#include <__exception_support>
 #include <exception>
 #include <functional>
 #include <new>
@@ -130,7 +131,7 @@ struct __stoppable_invocation {
 
 [[noreturn]] inline void __throw_thread_error(errc error,
                                               const char* operation) {
-  throw system_error(make_error_code(error), operation);
+  __DAVECC_THROW(system_error(make_error_code(error), operation));
 }
 
 template <class Rep, class Period>

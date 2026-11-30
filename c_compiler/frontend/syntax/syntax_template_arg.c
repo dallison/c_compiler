@@ -294,13 +294,12 @@ static void NormalizeTemplateNameArgument(Syntax* syntax, TemplateArgument* arg,
   if (!SymbolNamesTemplateArgument(bare_template)) {
     return;
   }
-  // Inside a partial or explicit specialization's body the bare template name
-  // is that specialization's injected-class-name (`is_same_v<I1, F>` within
-  // `struct I1<R(A)>`).  The type parser has already resolved it to the
-  // specialization being defined, which is not the primary's struct.
-  if (TypeIsStructOrUnion(arg->type) && bare_template->type != NULL &&
-      TypeIsStructOrUnion(bare_template->type) &&
-      arg->type->info.struct_info != bare_template->type->info.struct_info) {
+  // The injected-class-name of the class being defined (including an
+  // out-of-line member of a class template) is a type: the current
+  // instantiation.  `MakeVTable<MapField>()` takes that type.  A template
+  // template parameter still accepts the class template; that promotion
+  // happens once the parameter kind is known.
+  if (TypeIsStructOrUnion(arg->type)) {
     for (Struct* s = syntax->cxx_class_head; s != NULL; s = s->lexical_parent) {
       if (s == arg->type->info.struct_info) {
         return;

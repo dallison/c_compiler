@@ -1719,33 +1719,24 @@ static bool InitializeINode(INode* inode, ASTNode* init_expr, bool constants_onl
     case AST_OP(braced_init): {
       BracedInitializerASTNode* braced_init = (BracedInitializerASTNode*)init_expr;
       if (CompilerIsCXX() && inode->kind == kIStruct &&
+          (init_expr->flags & kASTConstexprLifetimeInitializer) == 0 &&
           inode->type->info.struct_info != NULL &&
           (inode->type->info.struct_info->tag_symbol == NULL ||
            !inode->type->info.struct_info->tag_symbol->flags.invented) &&
           !inode->type->info.struct_info->is_aggregate) {
-        Struct* struct_info = inode->type->info.struct_info;
-        bool tuple_braced_init = false;
-        if (constants_only && struct_info != NULL) {
-          if (struct_info->tag_name != NULL &&
-              StringEqual(struct_info->tag_name, "tuple")) {
-            tuple_braced_init = true;
-          } else if (struct_info->tag_symbol != NULL &&
-                     struct_info->tag_symbol->type != NULL &&
-                     struct_info->tag_symbol->type->template_origin != NULL &&
-                     StringEqual(&struct_info->tag_symbol->type->template_origin
-                                      ->name,
-                                 "tuple")) {
-            tuple_braced_init = true;
+        ASTNode* constructed =
+            LowerCXXBracedClassInitToConstructor(init_expr, inode->type);
+        if (constructed != NULL) {
+          if (constants_only) {
+            ASTNode* constant = ConstexprObjectInitializerForExpression(
+                inode->type, constructed);
+            if (constant != NULL) {
+              return InitializeINode(inode, constant, true);
+            }
           }
-        }
-        if (!constants_only || tuple_braced_init) {
-          ASTNode* constructed =
-              LowerCXXBracedClassInitToConstructor(init_expr, inode->type);
-          if (constructed != NULL) {
-            inode->num_initializers++;
-            inode->expr = ASTNodeMove(constructed);
-            return AdvanceCurrent(inode->parent);
-          }
+          inode->num_initializers++;
+          inode->expr = ASTNodeMove(constructed);
+          return AdvanceCurrent(inode->parent);
         }
       }
       ASTNode* same_class_element =

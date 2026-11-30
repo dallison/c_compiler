@@ -282,7 +282,11 @@ struct pair {
   T1 first;
   T2 second;
 
-  constexpr pair() {}
+  template <class D1 = T1, class D2 = T2,
+            enable_if_t<is_default_constructible_v<D1> &&
+                            is_default_constructible_v<D2>,
+                        int> = 0>
+  constexpr pair() : first(), second() {}
 
   constexpr pair(const T1& first_value, const T2& second_value)
       : first(first_value), second(second_value) {}

@@ -310,6 +310,14 @@ uint32_t AARCH64EncodeSvc(uint16_t immediate) {
   return 0xd4000001u | ((uint32_t)immediate << 5);
 }
 
+uint32_t AARCH64EncodeHvc(uint16_t immediate) {
+  return 0xd4000002u | ((uint32_t)immediate << 5);
+}
+
+uint32_t AARCH64EncodeSmc(uint16_t immediate) {
+  return 0xd4000003u | ((uint32_t)immediate << 5);
+}
+
 uint32_t AARCH64EncodeDataProcessing3Source(bool is_64bit, int op54, int o0,
                                             int rd, int rn, int rm, int ra) {
   return ((uint32_t)is_64bit << 31) | (0x1bu << 24) |

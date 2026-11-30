@@ -869,10 +869,8 @@ static ASTNode* ParseLocalObjectInitializer(TypeParser* parser, Symbol* sym,
       if (!CXXDeferConstexprDefaultInitialization(syntax, sym->type)) {
         initializer = SyntaxNewCXXConstexprDefaultInitializer(
             syntax, sym, /*local=*/true);
-        if (initializer == NULL) {
-          SyntaxError(syntax, sym->flags.is_constinit
-                                  ? "constinit variable requires an initializer"
-                                  : "constexpr variable requires an initializer");
+        if (initializer == NULL && sym->flags.is_constexpr) {
+          SyntaxError(syntax, "constexpr variable requires an initializer");
         }
       }
     } else if (!StorageIs(storage, STO(extern)) &&

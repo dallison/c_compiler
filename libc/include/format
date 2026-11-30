@@ -19,10 +19,16 @@
 #include <variant>
 
 #if __cplusplus >= 202302L
+#ifndef __cpp_lib_format
 #define __cpp_lib_format 202207L
+#endif
+#ifndef __cpp_lib_format_ranges
 #define __cpp_lib_format_ranges 202207L
+#endif
 #else
+#ifndef __cpp_lib_format
 #define __cpp_lib_format 201907L
+#endif
 #endif
 
 extern "C" char* __PrintFloatFormat(double, int, char*, size_t);

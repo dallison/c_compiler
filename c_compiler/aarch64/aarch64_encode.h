@@ -127,6 +127,8 @@ uint32_t AARCH64EncodeRotateRightImmediate(const AARCH64AsmRegister* rd,
                                            const AARCH64AsmRegister* rn,
                                            int64_t shift);
 uint32_t AARCH64EncodeSvc(uint16_t immediate);
+uint32_t AARCH64EncodeHvc(uint16_t immediate);
+uint32_t AARCH64EncodeSmc(uint16_t immediate);
 uint32_t AARCH64EncodeDataProcessing3Source(bool is_64bit, int op54, int o0,
                                             int rd, int rn, int rm, int ra);
 uint32_t AARCH64EncodeDivide(bool is_64bit, bool unsigned_divide, int rd,

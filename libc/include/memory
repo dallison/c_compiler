@@ -142,6 +142,9 @@ class auto_ptr {
 #include <__exception_support>
 #include <exception>
 #if __cplusplus >= 202002L
+// As in libstdc++, <memory> brings in <bit>, so `__cpp_lib_bit_cast` seen
+// after <memory> agrees with the one a later <version> defines.
+#include <bit>
 #include <compare>
 #endif
 #include <iterator>
@@ -1110,28 +1113,6 @@ struct allocator_traits {
 
   static constexpr void deallocate(Alloc& alloc, pointer ptr, size_type n) {
     alloc.deallocate(ptr, n);
-  }
-
-  static constexpr void construct(Alloc& alloc, pointer ptr) {
-    __alloc_construct_dispatch<
-        __alloc_has_construct<Alloc, value_type, __alloc_type_list<>>::value>::
-        call(alloc, ptr);
-  }
-
-  static constexpr void construct(Alloc& alloc, pointer ptr,
-                                  const value_type& value) {
-    __alloc_construct_dispatch<
-        __alloc_has_construct<Alloc, value_type,
-                              __alloc_type_list<const value_type&>>::value>::
-        call(alloc, ptr, value);
-  }
-
-  static constexpr void construct(Alloc& alloc, pointer ptr,
-                                  value_type&& value) {
-    __alloc_construct_dispatch<
-        __alloc_has_construct<
-            Alloc, value_type, __alloc_type_list<value_type&&>>::value>::
-        call(alloc, ptr, static_cast<value_type&&>(value));
   }
 
   template <class T, class... Args>

@@ -614,7 +614,8 @@ static bool ConstexprStructCopySlots(ConstEvalContext* ctx,
                                      ConstexprObject* source,
                                      ConstexprObject* dest) {
   if (source == NULL || dest == NULL ||
-      !TypeEqual(source->type, dest->type)) {
+      !TypeEqualIgnoringTopLevelQualifierMask(source->type, dest->type,
+                                             kQualConst | kQualVolatile)) {
     return false;
   }
   dest->active_union_member = source->active_union_member;
@@ -4357,6 +4358,16 @@ static ASTNode* ConstexprObjectInitializer(ConstexprObject* object,
   }
   ASTNode* result =
       NewBracedInitializerASTNode(initializers, object->type, location);
+  if (object->type != NULL && TypeIsStructOrUnion(object->type) &&
+      object->type->info.struct_info != NULL &&
+      !object->type->info.struct_info->is_aggregate) {
+    result->flags |= kASTConstexprLifetimeInitializer;
+  }
+  if (object->type != NULL && TypeIsStructOrUnion(object->type) &&
+      object->type->info.struct_info != NULL &&
+      !object->type->info.struct_info->is_aggregate) {
+    result->flags |= kASTConstexprLifetimeInitializer;
+  }
   if (has_inactive_subobjects) {
     result->flags |= kASTConstexprLifetimeInitializer;
   }
@@ -6594,6 +6605,26 @@ static bool EvaluateConstexprInitializer(ConstEvalContext* ctx,
   if (TypeIsIntegral(type) || TypeIsFloatingPoint(type) ||
       TypeIsPointer(type) || TypeIsReference(type) ||
       TypeIsReflection(type)) {
+    // A brace element of a constexpr aggregate is not analyzed with the
+    // variable (`SemanticAnalyzeVariableDefinition` leaves object
+    // initializers for this interpreter).  `offsetof` is
+    // `(size_t)(&((T*)0)->member)` and folds only after that member
+    // designator has been resolved.
+    if (initializer != NULL && (initializer->flags & kASTAnalyzed) == 0) {
+      compiler->constant_evaluation_required_depth++;
+      ASTNode* analyzed = AnalyzeExpression(initializer);
+      compiler->constant_evaluation_required_depth--;
+      if (analyzed != NULL) {
+        if (initializer->parent != NULL &&
+            initializer->parent->op == AST_OP(expr_init)) {
+          ((ExpressionInitializerASTNode*)initializer->parent)->expr =
+              analyzed;
+          analyzed->parent = initializer->parent;
+          analyzed->child_id = 0;
+        }
+        initializer = analyzed;
+      }
+    }
     // A brace element is evaluated before the initializer is analyzed, so
     // `{&Get<8, int>}` still names the primary template rather than the
     // specialization the member's function-pointer type selects.
@@ -6608,13 +6639,16 @@ static bool EvaluateConstexprInitializer(ConstEvalContext* ctx,
   if (!TypeIsFixedArray(type) && !TypeIsStructOrUnion(type)) {
     return false;
   }
-  if (TypeIsFixedArray(type) && ConstexprIsStringLiteral(initializer)) {
-    ConstexprObject* object = ConstexprStringObject(ctx, initializer, type);
-    if (object == NULL) {
-      return false;
+  if (TypeIsFixedArray(type)) {
+    ASTNode* string_init = ConstexprInitializerExpression(initializer);
+    if (ConstexprIsStringLiteral(string_init)) {
+      ConstexprObject* object = ConstexprStringObject(ctx, string_init, type);
+      if (object == NULL) {
+        return false;
+      }
+      *result = (ConstexprValue){.is_object = true, .object = object};
+      return true;
     }
-    *result = (ConstexprValue){.is_object = true, .object = object};
-    return true;
   }
   // Materializing a class prvalue can produce a compound literal whose
   // normalized braced initializer contains one designated entry initialized
@@ -6656,6 +6690,7 @@ static bool EvaluateConstexprInitializer(ConstEvalContext* ctx,
   // source, so a designated list is a member-wise constant image (a
   // materialized consteval result) and is stored as written.
   if (CompilerIsCXX() && initializer->op == AST_OP(braced_init) &&
+      (initializer->flags & kASTConstexprLifetimeInitializer) == 0 &&
       TypeIsStructOrUnion(type) && type->info.struct_info != NULL &&
       !type->info.struct_info->is_aggregate &&
       !BracedInitializerHasDesignatedEntry(

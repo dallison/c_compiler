@@ -2789,10 +2789,14 @@ genrule(
         "aarch64 support/*.s",
     ]) + [
         "libc/guest_heap.c",
+    ],
+    outs = ["libc/libcdaveos.a"],
+    # Host tools in exec cfg so a DaveOS --platforms build does not try to
+    # compile davecc itself with the DaveCC target toolchain (cycle).
+    tools = [
         ":davecc",
         ":archivist",
     ],
-    outs = ["libc/libcdaveos.a"],
     cmd = """
 set -euo pipefail
 

@@ -63,6 +63,8 @@ static void CopyStatus(struct stat* output, const DaveWireStatus* input) {
   output->st_ino = input->inode;
   output->st_mode = input->mode;
   output->st_nlink = (uint32_t)input->hard_link_count;
+  output->st_uid = input->uid;
+  output->st_gid = input->gid;
   output->st_size = (int64_t)input->size;
   output->st_blksize = 4096;
   output->st_blocks = (input->size + 511) / 512;
@@ -168,6 +170,14 @@ int remove(const char* path) {
 }
 
 int chmod(const char* path, mode_t mode) {
+  /* POSIX chmod follows a final symlink. */
+  long result =
+      FsCall(kFsSetPermissions, (intptr_t)path, (intptr_t)mode, 1);
+  return Failed(result) ? -1 : 0;
+}
+
+/* Non-standard but useful for chmod -h: operate on the symlink itself. */
+int lchmod(const char* path, mode_t mode) {
   long result =
       FsCall(kFsSetPermissions, (intptr_t)path, (intptr_t)mode, 0);
   return Failed(result) ? -1 : 0;

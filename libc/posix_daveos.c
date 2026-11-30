@@ -12,7 +12,13 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdio.h>
 #include <sys/epoll.h>
+#include <pty.h>
+#include <sched.h>
+#include <sys/prctl.h>
+#include <syslog.h>
+#include <sys/inotify.h>
 #include <sys/eventfd.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
@@ -811,6 +817,89 @@ int system(const char* command) {
     }
   }
   return status;
+}
+
+static int Unsupported(void) {
+  errno = ENOTSUP;
+  return -1;
+}
+
+int openpty(int* amaster, int* aslave, char* name, const struct termios* termp,
+            const struct winsize* winp) {
+  (void)amaster;
+  (void)aslave;
+  (void)name;
+  (void)termp;
+  (void)winp;
+  return Unsupported();
+}
+
+int prctl(int option, unsigned long arg2, unsigned long arg3,
+          unsigned long arg4, unsigned long arg5) {
+  (void)option;
+  (void)arg2;
+  (void)arg3;
+  (void)arg4;
+  (void)arg5;
+  return Unsupported();
+}
+
+int sched_setscheduler(int pid, int policy, const struct sched_param* param) {
+  (void)pid;
+  (void)policy;
+  (void)param;
+  return Unsupported();
+}
+
+int sched_setaffinity(int pid, unsigned long cpusetsize, const cpu_set_t* mask) {
+  (void)pid;
+  (void)cpusetsize;
+  (void)mask;
+  return Unsupported();
+}
+
+int sched_getaffinity(int pid, unsigned long cpusetsize, cpu_set_t* mask) {
+  (void)pid;
+  (void)cpusetsize;
+  (void)mask;
+  return Unsupported();
+}
+
+void openlog(const char* ident, int option, int facility) {
+  (void)ident;
+  (void)option;
+  (void)facility;
+}
+
+void syslog(int priority, const char* format, ...) {
+  va_list ap;
+  (void)priority;
+  va_start(ap, format);
+  vfprintf(stderr, format, ap);
+  va_end(ap);
+  fputc('\n', stderr);
+}
+
+void closelog(void) {}
+
+int inotify_init(void) { return Unsupported(); }
+
+int inotify_init1(int flags) {
+  (void)flags;
+  return Unsupported();
+}
+
+int inotify_add_watch(int fd, const char* pathname, unsigned int mask) {
+  (void)fd;
+  (void)pathname;
+  (void)mask;
+  return Unsupported();
+}
+
+int inotify_rm_watch(int fd, int wd) {
+  (void)fd;
+  (void)wd;
+  return Unsupported();
 }
 
 #endif /* __DAVECC_DAVEOS__ */

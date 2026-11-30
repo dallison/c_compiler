@@ -239,6 +239,20 @@ typedef struct {
   } a_un;
 } Elf64_auxv_t;
 
+#define NT_GNU_BUILD_ID 3
+
+typedef struct {
+  Elf32_Word n_namesz;
+  Elf32_Word n_descsz;
+  Elf32_Word n_type;
+} Elf32_Nhdr;
+
+typedef struct {
+  Elf64_Word n_namesz;
+  Elf64_Word n_descsz;
+  Elf64_Word n_type;
+} Elf64_Nhdr;
+
 #if defined(__LP64__) || defined(__p_code__)
 #define ElfW(type) Elf64_##type
 #else

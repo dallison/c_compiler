@@ -108,6 +108,9 @@ typedef struct {
   int si_pid;
   int si_uid;
   int si_status;
+  void* si_addr;
+#else
+  void* si_addr;
 #endif
 } siginfo_t;
 

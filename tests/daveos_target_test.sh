@@ -5,6 +5,7 @@ set -euo pipefail
 
 ROOT="${TEST_SRCDIR:-$(pwd)}/${TEST_WORKSPACE:-}"
 DAVECC="$ROOT/$1"
+ARCHIVIST="$ROOT/$2"
 WORK="$(mktemp -d "${TEST_TMPDIR:-/tmp}/daveos-target.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 
@@ -73,4 +74,38 @@ SRC
   "$WORK/profile.c" -o "$WORK/profile.s"
 "$DAVECC" -target aarch64-unknown-daveos-davecc -std=c11 -S \
   "$WORK/wrappers.c" -o "$WORK/wrappers.s"
+
+# Hosted DaveOS link defaults must use crt0.o, link_libc.ld, and libcdaveos.a
+# without requiring manual -nostdlib or -Wl,-T flags.
+mkdir -p "$WORK/daveos-lib"
+cat >"$WORK/crt0_stub.c" <<'SRC'
+extern int main(void);
+void _start(void) { (void)main(); }
+SRC
+"$DAVECC" -target aarch64-unknown-daveos-davecc -c \
+  "$WORK/crt0_stub.c" -o "$WORK/daveos-lib/crt0.o"
+cat >"$WORK/libc_stub.c" <<'SRC'
+int __daveos_libc_stub(void) { return 7; }
+SRC
+"$DAVECC" -target aarch64-unknown-daveos-davecc -c \
+  "$WORK/libc_stub.c" -o "$WORK/libc_stub.o"
+"$ARCHIVIST" r "$WORK/daveos-lib/libcdaveos.a" "$WORK/libc_stub.o"
+cat >"$WORK/daveos-lib/link_libc.ld" <<'LD'
+ENTRY(_start)
+SECTIONS {
+  . = 0x400000;
+  .text : { *(.text .text.*) }
+  .rodata : { *(.rodata .rodata.*) }
+  .data : { *(.data .data.*) }
+  .bss : { *(.bss .bss.* COMMON) }
+}
+LD
+cat >"$WORK/app.c" <<'SRC'
+extern int __daveos_libc_stub(void);
+int main(void) { return __daveos_libc_stub(); }
+SRC
+DAVECC_LIB_DIR="$WORK/daveos-lib" \
+  "$DAVECC" -target aarch64-unknown-daveos-davecc \
+    "$WORK/app.c" -o "$WORK/app.elf"
+test -s "$WORK/app.elf"
 echo ok

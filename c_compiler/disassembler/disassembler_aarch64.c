@@ -714,9 +714,21 @@ bool DAsmDisassembleAArch64(const void* bytes, size_t length, uint64_t address,
       return true;
     }
   }
-  if ((inst & 0xffe0001fu) == 0xd4000001u) {
-    DAsmFormat(out, "svc #%d", (inst >> 5) & 0xffff);
-    return true;
+  if ((inst & 0xffe0001cu) == 0xd4000000u) {
+    unsigned op = inst & 3u;
+    unsigned imm = (inst >> 5) & 0xffffu;
+    if (op == 1u) {
+      DAsmFormat(out, "svc #%u", imm);
+      return true;
+    }
+    if (op == 2u) {
+      DAsmFormat(out, "hvc #%u", imm);
+      return true;
+    }
+    if (op == 3u) {
+      DAsmFormat(out, "smc #%u", imm);
+      return true;
+    }
   }
   if ((inst & 0x1f000000u) == 0x1b000000u) {
     bool sf = (inst >> 31) != 0;

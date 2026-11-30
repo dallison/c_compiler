@@ -562,6 +562,33 @@ ASTNode* VarargsIntrinsic(Syntax* syntax, ASTNode* left,
       type = type_sym->type;
       TypeParserDestruct(&parser);
       SyntaxNeedBracket(syntax, TOK(comma), followers);
+      // `offsetof(Dependent, a.b)` cannot be folded while the class is still
+      // a template parameter.  Keep the usual null-pointer form so member
+      // offsets are applied when the template is instantiated.
+      if (type != NULL && TypeContainsTemplateParameter(type)) {
+        // TypeRecordCopy starts at zero refs.  NewPointerTo and NewCastASTNode
+        // take the references; deleting them here frees the type the cast
+        // still names.
+        TypeRecord* pointee = TypeRecordCopy(type);
+        TypeRecord* pointer = NewPointerTo(kQualPlain, pointee);
+        TypeRecord* int_type = NewTypeRecordWithSize(kTypeInt, kQualPlain);
+        ASTNode* zero = NewIntConstantASTNode(0, int_type, location);
+        ASTNode* null_ptr = NewCastASTNode(pointer, location, zero);
+        ASTNode* access =
+            ParseStructMember(null_ptr, AST_OP(arrow), syntax, followers);
+        while (LexMatch(syntax->lex, TOK(dot))) {
+          access = ParseStructMember(access, AST_OP(dot), syntax, followers);
+        }
+        ASTNode* addr =
+            NewUnaryASTNode(AST_OP(address), NULL, location, access);
+        TypeRecord* size_type =
+            NewTypeRecordWithSize(kTypeLong | kTypeUnsigned, kQualPlain);
+        ASTNode* result = NewCastASTNode(size_type, location, addr);
+        SyntaxNeedBracket(syntax, TOK(rparen), followers);
+        SymbolDelete(type_sym);
+        ASTNodeDelete(left);
+        return result;
+      }
       int64_t offset = 0;
       if (!ResolveOffsetofDesignator(syntax, type, &offset)) {
         SyntaxError(syntax, "Invalid member designator in __builtin_offsetof");

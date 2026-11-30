@@ -4655,13 +4655,25 @@ ASTNode* TypeSubstituteMemberTemplateExpressionAndRebase(
   clone.substitution_source =
       from_owner != NULL && to_owner != NULL
           ? from_owner
-          : parser.template_substitution_source;
+          : syntax->template_substitution_source;
   clone.substitution_target =
       from_owner != NULL && to_owner != NULL
           ? to_owner
-          : parser.template_substitution_target;
+          : syntax->template_substitution_target;
+  // Member alias templates (`Bound<init_type>`) are instantiated through a
+  // parser that only sees `template_substitution_*`.  The clone's owners are
+  // not enough: without them on the parser, the alias pattern is substituted
+  // with its own arguments alone and `::value` stays the primary template's.
+  parser.template_substitution_source = clone.substitution_source;
+  parser.template_substitution_target = clone.substitution_target;
+  Struct* saved_syntax_source = syntax->template_substitution_source;
+  Struct* saved_syntax_target = syntax->template_substitution_target;
+  syntax->template_substitution_source = clone.substitution_source;
+  syntax->template_substitution_target = clone.substitution_target;
   ASTNode* cloned = ASTNodeClone(expr, CloneTemplateFunctionBodyNode,
                                  &clone, NULL);
+  syntax->template_substitution_source = saved_syntax_source;
+  syntax->template_substitution_target = saved_syntax_target;
   MapDestructWithContents(&clone.pack_symbol_map, DeleteMappedVector);
   MapDestruct(&clone.symbol_map);
   TypeParserDestruct(&parser);

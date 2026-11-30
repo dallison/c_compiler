@@ -5,7 +5,9 @@
 #include "type_compare.h"
 
 static bool IsDeadExpression(IRNode* inst) {
-  if (!IRIsExpression(inst) || IRIsConstant(inst) || IRIsVariable(inst) ||
+  if ((!IRIsExpression(inst) && inst->opcode != IR_OP(getbit) &&
+       inst->opcode != IR_OP(setbit) && inst->opcode != IR_OP(aligni)) ||
+      IRIsConstant(inst) || IRIsVariable(inst) ||
       inst->opcode == IR_OP(tmp)) {
     return false;
   }

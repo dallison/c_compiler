@@ -4526,6 +4526,7 @@ static TargetInstruction* LoadFromVariable(W65C02Generator* g, IRNode* load, IRN
     if (TypeIsStructOrUnion(load->type) && !holds_reference) {
       // Address.
       op = offset >= 256 ? W65C02_OP(arg_addrb) : W65C02_OP(arg_addr);
+      mode = kAddrModeImplied;
     } else {
       op = ArgValueFunction(size, highzero);
     }
@@ -4535,7 +4536,7 @@ static TargetInstruction* LoadFromVariable(W65C02Generator* g, IRNode* load, IRN
         !holds_reference) {
       // Address.
       op = offset >= 256 ? W65C02_OP(var_addrb) : W65C02_OP(var_addr);
-      mode = kAddrModeIndirect;
+      mode = kAddrModeImplied;
     } else {
       op = VarValueFunction(size, highzero);
     }

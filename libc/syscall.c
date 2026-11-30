@@ -13,7 +13,8 @@
 #include <syscall.h>
 #include <time.h>
 
-#if defined(__DAVECC_INTERPRETER_ABI__) && defined(__linux__)
+#if (defined(__DAVECC_INTERPRETER_ABI__) || defined(__DAVECC_DAVEOS__)) && \
+    defined(__linux__)
 #undef syscall
 
 struct DaveccLinuxMmapRequest {
@@ -39,7 +40,7 @@ long __davecc_linux_syscall(long number, ...) {
   if (number == SYS_mprotect) {
     return syscall(SYS_MPROTECT, arg[0], arg[1], arg[2]);
   }
-  if (number == SYS_getpid) return syscall(SYS_GETPID);
+  if (number == SYS_getpid || number == SYS_gettid) return syscall(SYS_GETPID);
   if (number == SYS_mmap || number == SYS_mmap2) {
     struct DaveccLinuxMmapRequest request;
     request.address = (uint64_t)arg[0];

@@ -763,6 +763,19 @@ void PreprocessorDefineArchitectureMacros(Preprocessor* p) {
     // Real aarch64 kernel ABI: Dave guest syscall numbers over svc #0.
     DefineLinuxUserspaceMacros(p);
     PreprocessorDefineMacro(p, "__DAVECC_DAVEOS__", "1");
+    String frame_raw;
+    StringInitImmutable(&frame_raw, "((void*)0)");
+    String frame_tokens;
+    Tokenize(p, &frame_raw, &frame_tokens, 0, true, false, false);
+    Vector frame_args;
+    VectorInit(&frame_args);
+    VectorAppend(&frame_args, NewString("n"));
+    Macro* frame_macro =
+        NewMacro("__builtin_frame_address", true, false, &frame_args,
+                 &frame_tokens, SOURCE_LOCATION_COMMAND_LINE);
+    HashTableInsert(&p->macros, frame_macro);
+    VectorDestruct(&frame_args);
+    StringDestruct(&frame_tokens);
   } else {
     PreprocessorDefineMacro(p, "__DAVECC_INTERPRETER_ABI__", "1");
     // ELF interpreter guests are a Linux userspace on the DaveCC syscall ABI.

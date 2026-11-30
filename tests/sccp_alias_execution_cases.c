@@ -1,6 +1,55 @@
+#include <stdbool.h>
+
 static int alias_read = 7;
 static int alias_write;
 static int sccp_global;
+
+struct SccpBitType {
+  int declarator;
+  struct {
+    bool a : 1;
+    bool b : 1;
+    bool definition : 1;
+  } fn;
+};
+
+struct SccpBitSym {
+  struct SccpBitType* type;
+  struct {
+    bool x : 1;
+    bool is_inline_defn : 1;
+  } flags;
+};
+
+static inline bool sccp_type_is_fn(struct SccpBitType* t) {
+  if (!t) return false;
+  return t->declarator == 6;
+}
+
+static inline bool sccp_type_is_fn_def(struct SccpBitType* t) {
+  if (!sccp_type_is_fn(t)) return false;
+  return t->fn.definition;
+}
+
+__attribute__((noinline)) bool sccp_bitfield_short_circuit(
+    struct SccpBitSym* sym) {
+  return sccp_type_is_fn_def(sym->type) ||
+         (sccp_type_is_fn(sym->type) && sym->flags.is_inline_defn);
+}
+
+struct SccpPackedBits {
+  unsigned int low : 3;
+  unsigned int mid : 5;
+};
+
+__attribute__((noinline)) unsigned int sccp_setbit_phi(int branch,
+                                                       unsigned int v) {
+  struct SccpPackedBits p = {0, 0};
+  if (branch) {
+    p.mid = v;
+  }
+  return p.mid;
+}
 
 __attribute__((noinline)) int sccp_executable_phi(void) {
   int selector = 6;
@@ -73,6 +122,23 @@ int main(void) {
   if (alias_distinct_globals(4) != 31 ||
       alias_distinct_globals(0) != 0) {
     result |= 2;
+  }
+  struct SccpBitType fn_def = {6, {false, false, true}};
+  struct SccpBitType fn_decl = {6, {false, false, false}};
+  struct SccpBitType var_t = {1, {true, true, true}};
+  struct SccpBitSym sym_def = {&fn_def, {false, false}};
+  struct SccpBitSym sym_inline = {&fn_decl, {false, true}};
+  struct SccpBitSym sym_decl = {&fn_decl, {true, false}};
+  struct SccpBitSym sym_var = {&var_t, {true, true}};
+  struct SccpBitSym sym_null = {0, {true, true}};
+  if (!sccp_bitfield_short_circuit(&sym_def) ||
+      !sccp_bitfield_short_circuit(&sym_inline) ||
+      sccp_bitfield_short_circuit(&sym_decl) ||
+      sccp_bitfield_short_circuit(&sym_var) ||
+      sccp_bitfield_short_circuit(&sym_null) ||
+      sccp_setbit_phi(1, 19) != 19 ||
+      sccp_setbit_phi(0, 19) != 0) {
+    result |= 4;
   }
   return result;
 }

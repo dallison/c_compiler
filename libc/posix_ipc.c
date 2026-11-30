@@ -722,6 +722,22 @@ int setegid(gid_t gid) {
 int setgroups(int size, const gid_t* list) {
   return Fail(syscall(DAVEOS_SYS_SETGROUPS, (long)size, list));
 }
+
+int chown(const char* path, uid_t owner, gid_t group) {
+  if (path == NULL) {
+    errno = EINVAL;
+    return -1;
+  }
+  return Fail(syscall(DAVEOS_SYS_CHOWN, path, (long)owner, (long)group, 1));
+}
+
+int lchown(const char* path, uid_t owner, gid_t group) {
+  if (path == NULL) {
+    errno = EINVAL;
+    return -1;
+  }
+  return Fail(syscall(DAVEOS_SYS_CHOWN, path, (long)owner, (long)group, 0));
+}
 #else
 uid_t getuid(void) { return 0; }
 
@@ -776,7 +792,6 @@ int setgroups(int size, const gid_t* list) {
   errno = ENOSYS;
   return -1;
 }
-#endif
 
 int chown(const char* path, uid_t owner, gid_t group) {
   (void)path;
@@ -785,6 +800,15 @@ int chown(const char* path, uid_t owner, gid_t group) {
   errno = ENOSYS;
   return -1;
 }
+
+int lchown(const char* path, uid_t owner, gid_t group) {
+  (void)path;
+  (void)owner;
+  (void)group;
+  errno = ENOSYS;
+  return -1;
+}
+#endif
 
 int rename(const char* from, const char* to) {
   if (from == NULL || to == NULL) {

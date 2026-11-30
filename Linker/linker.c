@@ -114,6 +114,7 @@ void LinkerInitConfigLayout(Linker* linker,
 
 void LinkerInit(Linker* linker) {
   StringInit(&linker->output_filename, "a.out");
+  StringInit(&linker->soname, "");
   VectorInit(&linker->files);
   VectorInit(&linker->architectures);
   HashTableInit(&linker->global_symbol_table, "global-symbol-table", 1009,
@@ -191,6 +192,7 @@ void LinkerInitDynamic(Linker* linker) {
 
 void LinkerDestruct(Linker* linker) {
   StringDestruct(&linker->output_filename);
+  StringDestruct(&linker->soname);
   StringDestruct(&linker->entry_symbol);
   VectorDestructWithContents(&linker->files, (VectorElementDestructor)ObjectFileDestruct, /*free_element=*/true);
   VectorDestructWithContents(&linker->architectures, NULL, /*free_element=*/true);

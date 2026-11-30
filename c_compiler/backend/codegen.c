@@ -2703,11 +2703,8 @@ void OptimizeFunctionIR(Generator* gen) {
     TailCallOptimization(gen);
   }
 
-  if (compiler->print_back_end) {
-    fprintf(compiler->ir_output_file, "After SSA has been removed\n");
-  }
-
   if (compiler->print_back_end || compiler->ir_output_file != stdout) {
+    fprintf(compiler->ir_output_file, "After SSA has been removed\n");
     PrintBasicBlocks(gen, compiler->ir_output_file);
   }
 

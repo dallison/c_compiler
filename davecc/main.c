@@ -356,10 +356,11 @@ static const TargetRuntime target_runtimes[] = {
      "riscv32_linux_start.o", "//:riscv32_linux_start", NULL, false, true},
     {"aarch64", kTargetOSDarwin, "libcaarch64_darwin.a",
      "//:libc_aarch64_darwin", NULL, NULL, NULL, true, true},
-    // DaveOS: guest libc; svc is handled by the DaveOS kernel.
-    // Not static_only: allow DT_NEEDED / -dynamic (kernel is ld.so).
-    {"aarch64", kTargetOSDaveOS, "libcdaveos.a", "//:libc_daveos", NULL, NULL,
-     "//:libc_daveos_shared", true, false},
+    // DaveOS: guest libc + /lib/crt0.o; svc is handled by the DaveOS kernel.
+    // Not static_only: allow DT_NEEDED / -dynamic (userland ld-daveos.so).
+    {"aarch64", kTargetOSDaveOS, "libcdaveos.a", "//:libc_daveos", "crt0.o",
+     "//user/aarch64:crt0", "//:libc_daveos_shared", false, false, NULL,
+     "link_libc.ld"},
 };
 
 static const struct {
@@ -700,7 +701,8 @@ static bool DriverWantsNative(Vector* compiler_options) {
   if (runtime != NULL && runtime->os == kTargetOSDarwin) {
     return true;
   }
-  return driver_target_was_omitted && RuntimeIsHostNative(runtime);
+  return driver_target_was_omitted && RuntimeIsHostNative(runtime) &&
+         HostRuntimeIsNativeCapable(runtime);
 }
 
 static const TargetRuntime* FindDriverRuntime(Vector* compiler_options) {
@@ -855,6 +857,20 @@ static void EnsureDaveOsInterpreter(Vector* linker_args) {
   VectorAppend(linker_args, (void*)"-I/lib/ld-daveos.so");
 }
 
+static bool LinkerArgsContainSharedObject(Vector* linker_args) {
+  for (size_t i = 1; i < linker_args->length; i++) {
+    const char* arg = linker_args->value.p[i];
+    if (arg[0] == '-') {
+      continue;
+    }
+    size_t n = strlen(arg);
+    if (n >= 3 && strcmp(arg + n - 3, ".so") == 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
 static void AddDefaultRuntime(Vector* linker_args, Vector* owned_paths,
                               Vector* compiler_options,
                               DriverResources* resources) {
@@ -869,12 +885,26 @@ static void AddDefaultRuntime(Vector* linker_args, Vector* owned_paths,
     return;
   }
 
-  /* PT_INTERP even with -nostdlib (e.g. static libc + DT_NEEDED .so). */
+  bool nostdlib =
+      OptionBoolValue(kOptionNoStandardLibraries, compiler_options, false);
+
+  /*
+   * DaveOS:
+   *  - With -nostdlib (e.g. dyn_exec: static libc + DT_NEEDED .so), emit
+   *    PT_INTERP unless -static was explicitly requested.
+   *  - With default runtime, link static crt0 + libcdaveos.a unless -dynamic
+   *    or a .so input was supplied.
+   */
   if (runtime->os == kTargetOSDaveOS) {
-    EnsureDaveOsInterpreter(linker_args);
+    if (nostdlib || VectorContainsCString(linker_args, "-dynamic") ||
+        LinkerArgsContainSharedObject(linker_args)) {
+      EnsureDaveOsInterpreter(linker_args);
+    } else if (!VectorContainsCString(linker_args, "-static")) {
+      VectorAppend(linker_args, (void*)"-static");
+    }
   }
 
-  if (OptionBoolValue(kOptionNoStandardLibraries, compiler_options, false)) {
+  if (nostdlib) {
     return;
   }
 
@@ -1915,6 +1945,7 @@ static int ParseArg(int i, int argc, char** argv,
     } else {
       // Unknown extension, add to linker args.
       VectorAppend(linker_args, argv[i]);
+      (*num_inputs)++;
     }
     StringDestruct(&arg);
   }
@@ -2655,6 +2686,11 @@ int main(int argc, char * argv[]) {
   }
   if (load_module != NULL) {
     exit(LoadModule(load_module->value, &compiler_options) ? 0 : 1);
+  }
+
+  if (num_inputs == 0 && linker_args.length == 1) {
+    fprintf(stderr, "davecc: error: no input files\n");
+    exit(1);
   }
 
   // Public coordinated mode.  The module and object paths compile the

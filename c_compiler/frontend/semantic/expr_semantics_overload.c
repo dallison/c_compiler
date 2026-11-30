@@ -104,7 +104,7 @@ static void RankNonTemplateMemberCandidates(
     int* best_score, bool* ambiguous, bool* receiver_const_rejected);
 static void ApplyMemberNonTemplateEqualScoreTie(
     StructMember* candidate, StructMember** best, bool* ambiguous,
-    BinaryASTNode* member_access);
+    VectorASTNode* node, BinaryASTNode* member_access);
 static void RankMemberTemplateCandidates(
     StructMember* first, VectorASTNode* node, BinaryASTNode* member_access,
     Vector* explicit_args, bool only_initializer_list_constructors,
@@ -114,6 +114,7 @@ static void ApplyMemberTemplateEqualScoreTie(StructMember* effective,
                                              StructMember** best,
                                              bool* ambiguous, int score,
                                              int best_score,
+                                             VectorASTNode* node,
                                              BinaryASTNode* member_access);
 static StructMember* DiagnoseFailedMemberOverload(
     StructMember* first, VectorASTNode* node, BinaryASTNode* member_access,
@@ -1822,20 +1823,46 @@ static bool MemberFunctionConstraintsSatisfied(StructMember* candidate,
   ConstraintExpr* constraint =
       FunctionExtraOf(&candidate->symbol->type->info.function)
           ->associated_constraint;
-  Vector* class_args = ClassTemplateArgumentsFromMemberAccess(member_access);
+  // The constraint is written against the class that declares the function.
+  // `using Base::insert` is called on the derived object, whose template
+  // arguments are a different list from `IsLifetimeBoundAssignmentFrom`'s
+  // enclosing class.
+  Struct* owner = candidate->symbol->type->info.function.cxx_member_owner;
+  Vector* class_args = NULL;
+  if (owner != NULL && owner->tag_symbol != NULL &&
+      owner->tag_symbol->type != NULL &&
+      owner->tag_symbol->type->template_origin != NULL) {
+    class_args = owner->tag_symbol->type->template_arguments;
+  }
   if (class_args == NULL) {
-    Struct* owner =
-        candidate->symbol->type->info.function.cxx_member_owner;
-    if (owner != NULL && owner->tag_symbol != NULL &&
-        owner->tag_symbol->type != NULL) {
-      class_args = owner->tag_symbol->type->template_arguments;
-    }
+    class_args = ClassTemplateArgumentsFromMemberAccess(member_access);
   }
   if (class_args == NULL &&
       ConceptsConstraintContainsTemplateParameter(constraint)) {
     return true;
   }
-  return ConceptsConstraintSatisfied(constraint, class_args);
+  // Instantiating a member alias named by the constraint
+  // (`Bound<init_type>`, whose pattern still mentions the class's own
+  // typedefs) needs that class on the substitution stack.  The check runs
+  // from the caller, so `current_function` is not the constrained member.
+  Syntax* syntax = &compiler->syntax;
+  Struct* saved_source = syntax->template_substitution_source;
+  Struct* saved_target = syntax->template_substitution_target;
+  if (owner != NULL && owner->tag_symbol != NULL &&
+      owner->tag_symbol->type != NULL &&
+      owner->tag_symbol->type->template_origin != NULL) {
+    syntax->template_substitution_target = owner;
+    syntax->template_substitution_source = NULL;
+    if (owner->tag_symbol->type->template_origin->type != NULL &&
+        TypeIsStructOrUnion(owner->tag_symbol->type->template_origin->type)) {
+      syntax->template_substitution_source =
+          owner->tag_symbol->type->template_origin->type->info.struct_info;
+    }
+  }
+  bool satisfied = ConceptsConstraintSatisfied(constraint, class_args);
+  syntax->template_substitution_source = saved_source;
+  syntax->template_substitution_target = saved_target;
+  return satisfied;
 }
 
 // Contract: First actual for explicit-object member calls. Returns `left` for `.`;
@@ -2326,6 +2353,58 @@ static bool MemberCallOnlyInitializerListConstructors(
   return false;
 }
 
+static int CompareEqualScoreMemberConversionSequences(
+    StructMember* left, StructMember* right, VectorASTNode* call) {
+  if (left == NULL || right == NULL || left->symbol == NULL ||
+      right->symbol == NULL || left->symbol->type == NULL ||
+      right->symbol->type == NULL || !TypeIsFunction(left->symbol->type) ||
+      !TypeIsFunction(right->symbol->type) || call == NULL ||
+      call->children == NULL ||
+      FunctionHasExplicitObjectParameter(left->symbol->type) ||
+      FunctionHasExplicitObjectParameter(right->symbol->type)) {
+    return 0;
+  }
+  size_t left_first = left->is_static ? 0 : 1;
+  size_t right_first = right->is_static ? 0 : 1;
+  Vector* left_params = &left->symbol->type->info.function.prototype;
+  Vector* right_params = &right->symbol->type->info.function.prototype;
+  if (left_first > left_params->length || right_first > right_params->length ||
+      call->children->length > left_params->length - left_first ||
+      call->children->length > right_params->length - right_first) {
+    return 0;
+  }
+  int preference = 0;
+  for (size_t i = 0; i < call->children->length; i++) {
+    ASTNode* actual = call->children->value.p[i];
+    Symbol* left_param = left_params->value.p[i + left_first];
+    Symbol* right_param = right_params->value.p[i + right_first];
+    if (actual == NULL || left_param == NULL || right_param == NULL ||
+        left_param->type == NULL || right_param->type == NULL) {
+      return 0;
+    }
+    int left_rank = OverloadConversionRank(actual, left_param->type);
+    int right_rank = OverloadConversionRank(actual, right_param->type);
+    if (left_rank < 0 || right_rank < 0) {
+      return 0;
+    }
+    int argument_preference =
+        left_rank < right_rank
+            ? 1
+            : (right_rank < left_rank
+                   ? -1
+                   : CompareDerivedPointerTargets(actual, left_param->type,
+                                                  right_param->type));
+    if (argument_preference != 0 && preference != 0 &&
+        argument_preference != preference) {
+      return 0;
+    }
+    if (argument_preference != 0) {
+      preference = argument_preference;
+    }
+  }
+  return preference;
+}
+
 /* Contract: skips template symbols; updates ranking state and tracks const
  * receiver rejections for later diagnostics. */
 static void RankNonTemplateMemberCandidates(
@@ -2362,8 +2441,63 @@ static void RankNonTemplateMemberCandidates(
       *best_score = score;
       *ambiguous = false;
     } else if (score == *best_score) {
-      ApplyMemberNonTemplateEqualScoreTie(candidate, best, ambiguous,
+      ApplyMemberNonTemplateEqualScoreTie(candidate, best, ambiguous, node,
                                           member_access);
+    }
+  }
+  if (*best == NULL || !*ambiguous) {
+    return;
+  }
+  for (StructMember* candidate = first; candidate != NULL;
+       candidate = candidate->overload_next) {
+    if (candidate->symbol != NULL &&
+        (candidate->symbol->flags.is_template ||
+         (candidate->symbol->type != NULL &&
+          TypeIsFunction(candidate->symbol->type) &&
+          candidate->symbol->type->info.function.template_origin != NULL))) {
+      continue;
+    }
+    if ((only_initializer_list_constructors &&
+         !CandidateIsInitializerListConstructor(candidate)) ||
+        InheritedConstructorExcludedForSingleArgument(candidate, node) ||
+        MemberOverloadCallScore(candidate, node, member_access, true) !=
+            *best_score) {
+      continue;
+    }
+    bool dominates = true;
+    for (StructMember* peer = first; peer != NULL; peer = peer->overload_next) {
+      if (peer == candidate ||
+          (peer->symbol != NULL &&
+           (peer->symbol->flags.is_template ||
+            (peer->symbol->type != NULL &&
+             TypeIsFunction(peer->symbol->type) &&
+             peer->symbol->type->info.function.template_origin != NULL))) ||
+          (only_initializer_list_constructors &&
+           !CandidateIsInitializerListConstructor(peer)) ||
+          InheritedConstructorExcludedForSingleArgument(peer, node) ||
+          MemberOverloadCallScore(peer, node, member_access, true) !=
+              *best_score ||
+          (candidate->symbol != NULL && peer->symbol != NULL &&
+           SameFunctionSignature(candidate->symbol, peer->symbol))) {
+        continue;
+      }
+      int cv_diff = MemberCvTiePenalty(peer, member_access) -
+                    MemberCvTiePenalty(candidate, member_access);
+      int seq_diff =
+          CompareEqualScoreMemberConversionSequences(candidate, peer, node);
+      bool candidate_better =
+          (cv_diff > 0 && seq_diff >= 0) || (cv_diff >= 0 && seq_diff > 0) ||
+          (cv_diff == 0 && seq_diff == 0 &&
+           DerivedConstructorHidesInherited(candidate, peer));
+      if (!candidate_better) {
+        dominates = false;
+        break;
+      }
+    }
+    if (dominates) {
+      *best = candidate;
+      *ambiguous = false;
+      return;
     }
   }
 }
@@ -2372,14 +2506,20 @@ static void RankNonTemplateMemberCandidates(
  * derived constructor hiding, duplicate signatures). */
 static void ApplyMemberNonTemplateEqualScoreTie(
     StructMember* candidate, StructMember** best, bool* ambiguous,
-    BinaryASTNode* member_access) {
+    VectorASTNode* node, BinaryASTNode* member_access) {
   int best_penalty = MemberCvTiePenalty(*best, member_access);
   int penalty = MemberCvTiePenalty(candidate, member_access);
-  if (penalty < best_penalty) {
+  int seq_order =
+      CompareEqualScoreMemberConversionSequences(candidate, *best, node);
+  if ((penalty < best_penalty && seq_order >= 0) ||
+      (penalty == best_penalty && seq_order > 0)) {
     *best = candidate;
     *ambiguous = false;
-  } else if (penalty > best_penalty) {
-    // The non-const (or less cv-qualified) overload stays preferred.
+  } else if ((penalty > best_penalty && seq_order <= 0) ||
+             (penalty == best_penalty && seq_order < 0)) {
+    // The existing best overload stays preferred.
+  } else if (penalty != best_penalty) {
+    *ambiguous = true;
   } else if (DerivedConstructorHidesInherited(*best, candidate)) {
     // The derived constructor hides this inherited one.
   } else if (DerivedConstructorHidesInherited(candidate, *best)) {
@@ -2396,19 +2536,26 @@ static void ApplyMemberTemplateEqualScoreTie(StructMember* effective,
                                              StructMember** best,
                                              bool* ambiguous, int score,
                                              int best_score,
+                                             VectorASTNode* node,
                                              BinaryASTNode* member_access) {
   if (score != best_score) {
     return;
   }
-  if (MemberCvTiePenalty(effective, member_access) <
-      MemberCvTiePenalty(*best, member_access)) {
+  int cv_diff = MemberCvTiePenalty(*best, member_access) -
+                MemberCvTiePenalty(effective, member_access);
+  int seq_order =
+      CompareEqualScoreMemberConversionSequences(effective, *best, node);
+  if ((cv_diff > 0 && seq_order >= 0) || (cv_diff == 0 && seq_order > 0)) {
     *best = effective;
     *ambiguous = false;
     return;
   }
-  if (MemberCvTiePenalty(effective, member_access) >
-      MemberCvTiePenalty(*best, member_access)) {
-    // The less cv-qualified overload stays preferred.
+  if ((cv_diff < 0 && seq_order <= 0) || (cv_diff == 0 && seq_order < 0)) {
+    // The existing best overload stays preferred.
+    return;
+  }
+  if (cv_diff != 0) {
+    *ambiguous = true;
     return;
   }
   if (DerivedConstructorHidesInherited(*best, effective)) {
@@ -2491,7 +2638,7 @@ static void RankMemberTemplateCandidates(
       *ambiguous = false;
     } else {
       ApplyMemberTemplateEqualScoreTie(effective, best, ambiguous, score,
-                                       *best_score, member_access);
+                                       *best_score, node, member_access);
     }
   }
 }

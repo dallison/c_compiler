@@ -133,3 +133,14 @@ if "$DAVECC" -target aarch64 -nostdinc -S hello.cc \
   echo "-nostdinc unexpectedly found <iostream>" >&2
   exit 1
 fi
+
+# Bare invocation with no input files must diagnose missing inputs rather than
+# attempting an empty link.
+if "$DAVECC" >noinput.out 2>&1; then
+  echo "bare davecc unexpectedly succeeded with no inputs" >&2
+  exit 1
+fi
+if [[ "$(cat noinput.out)" != *"no input files"* ]]; then
+  echo "unexpected diagnostic for bare davecc: $(cat noinput.out)" >&2
+  exit 1
+fi

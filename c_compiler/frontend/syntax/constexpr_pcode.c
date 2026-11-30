@@ -22,6 +22,7 @@
 #include "symbol.h"
 #include "p_code_vm.h"
 #include "type.h"
+#include "type_internal.h"
 
 typedef struct {
   const char* reason;
@@ -2867,6 +2868,7 @@ static bool StoreConstexprPCodeObjectPointer(ConstEvalContext* ctx,
   }
   TypeRecord* store_type = object_type;
   size_t pointer_offset = 0;
+  bool binds_temporary = false;
   if (object != NULL && object->type != NULL &&
       TypeIsStructOrUnion(object->type) && TypeIsStructOrUnion(object_type) &&
       !TypeEqualIgnoringTopLevelQualifierMask(object->type, object_type,
@@ -2910,6 +2912,7 @@ static bool StoreConstexprPCodeObjectPointer(ConstEvalContext* ctx,
           ((CompoundLiteralASTNode*)arg)->initializer);
       if (value != NULL) {
         arg = value;
+        binds_temporary = true;
       }
     }
     if (TypeIsFloatingPoint(object_type)) {
@@ -2986,6 +2989,20 @@ static bool StoreConstexprPCodeObjectPointer(ConstEvalContext* ctx,
         !ConstexprStaticAddressTarget(&address, &region->static_symbol,
                                       &region->static_offset)) {
       region->static_symbol = NULL;
+    }
+    // A reference bound to a static object (`Make(k)` for `const int&`)
+    // designates that object: `&a` in the callee is `&k`, not this copy.
+    if (ctx != NULL && TypeIsReference(type) && arg != NULL &&
+        !binds_temporary && arg->op != AST_OP(compound_literal) &&
+        region->static_symbol == NULL) {
+      ConstexprValue bound = {0};
+      if (!ConstexprEvaluateReferenceBinding(ctx, arg, type, &bound) ||
+          ConstexprAddressIsFunction(&bound) ||
+          !ConstexprStaticAddressTarget(&bound, &region->static_symbol,
+                                        &region->static_offset)) {
+        region->static_symbol = NULL;
+        region->static_offset = 0;
+      }
     }
     VectorAppend(address_regions, region);
   }
@@ -3715,7 +3732,23 @@ static void PCodeMapPointeeAddresses(PCodeVM* vm, TypeRecord* type,
     return;
   }
   Struct* str = TypeIsStructOrUnion(type) ? type->info.struct_info : NULL;
-  if (str == NULL || str->is_union || str->virtual_bases.length != 0) {
+  if (str == NULL || str->virtual_bases.length != 0) {
+    return;
+  }
+  if (str->is_union) {
+    StructMember* member = object->active_union_member;
+    if (member == NULL || !PCodeDataMember(member)) {
+      return;
+    }
+    ConstexprValue* slot = PCodeConstexprObjectSlot(
+        object, PCodeConstexprMemberSlotIndex(str, member));
+    if (slot != NULL && slot->is_object) {
+      PCodeMapPointeeAddresses(vm, member->symbol->type, slot->object,
+                               regions, narrow, result);
+    } else {
+      PCodeMapPointeeAddress(vm, member->symbol->type, slot, regions, narrow,
+                             result);
+    }
     return;
   }
   for (size_t i = 0; i < str->bases.length; i++) {
@@ -8192,6 +8225,32 @@ static bool PCodeStoreElidedInitializer(ConstEvalContext* ctx,
                                         TypeRecord* type, Vector* entries,
                                         size_t* next, ConstexprValue* slot);
 
+// A braced list for a non-aggregate class names constructor arguments, not
+// member values; only a designated list (a materialized constant image) or
+// a lifetime image built by the evaluator is stored member-wise.
+static bool PCodeBracedInitNeedsConstructor(TypeRecord* type,
+                                            ASTNode* initializer) {
+  if (type == NULL || !TypeIsStructOrUnion(type) ||
+      type->info.struct_info == NULL || initializer == NULL ||
+      initializer->op != AST_OP(braced_init) ||
+      (initializer->flags & kASTConstexprLifetimeInitializer) != 0) {
+    return false;
+  }
+  Struct* str = type->info.struct_info;
+  BracedInitializerASTNode* braced = (BracedInitializerASTNode*)initializer;
+  if (str->is_aggregate || str->is_union || braced->initializers == NULL ||
+      braced->initializers->length == 0) {
+    return false;
+  }
+  for (size_t i = 0; i < braced->initializers->length; i++) {
+    ASTNode* entry = braced->initializers->value.p[i];
+    if (entry != NULL && entry->op == AST_OP(designated_init)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 static bool BuildPCodeStructObject(ConstEvalContext* ctx, TypeRecord* type,
                                    ASTNode* initializer,
                                    ConstexprObject* object) {
@@ -8202,6 +8261,9 @@ static bool BuildPCodeStructObject(ConstEvalContext* ctx, TypeRecord* type,
   }
   BracedInitializerASTNode* braced = (BracedInitializerASTNode*)initializer;
   Struct* str = type->info.struct_info;
+  if (CompilerIsCXX() && PCodeBracedInitNeedsConstructor(type, initializer)) {
+    return false;
+  }
   if (str->is_union) {
     if (braced->initializers->length == 0) {
       return true;
@@ -8370,6 +8432,80 @@ static bool BuildPCodeConstexprObject(ConstEvalContext* ctx, TypeRecord* type,
     return false;
   }
   bool ok = false;
+  ASTNode* single = NULL;
+  if (TypeIsStructOrUnion(type) && initializer->op == AST_OP(braced_init)) {
+    Vector* entries = ((BracedInitializerASTNode*)initializer)->initializers;
+    if (entries != NULL && entries->length == 1 &&
+        entries->value.p[0] != NULL &&
+        ((ASTNode*)entries->value.p[0])->op != AST_OP(designated_init) &&
+        ((ASTNode*)entries->value.p[0])->op != AST_OP(braced_init)) {
+      single = ConstexprInitializerExpression(entries->value.p[0]);
+    }
+  }
+  TypeRecord* single_type = single != NULL ? single->type : NULL;
+  if (single != NULL && single->op == AST_OP(call)) {
+    ASTNode* callee = ((VectorASTNode*)single)->left;
+    TypeRecord* callee_type = callee != NULL ? callee->type : NULL;
+    if (callee_type != NULL && TypeIsPointer(callee_type)) {
+      callee_type = callee_type->next;
+    }
+    if (callee_type != NULL && TypeIsFunction(callee_type)) {
+      if (callee_type->info.function.is_constructor) {
+        // `T{args}` lowered to a constructor call is built by the
+        // constructor path, not copied from a T-valued expression.
+        single_type = NULL;
+      } else if (single_type == NULL) {
+        single_type = callee_type->next;
+      }
+    }
+  }
+  if (single_type != NULL && TypeIsStructOrUnion(single_type) &&
+      TypeEqualIgnoringTopLevelQualifierMask(single_type, type,
+                                             kQualConst | kQualVolatile)) {
+    // [dcl.init.list]/3.2: `T{e}` with `e` of type T initializes from `e`
+    // rather than aggregate-initializing T's first member with it.
+    DeletePCodeConstexprObject(object);
+    ConstexprValue slot = {0};
+    if (!PCodeStoreInitializer(ctx, type, single, &slot) || !slot.is_object) {
+      return false;
+    }
+    *result = slot.object;
+    return true;
+  }
+  if (CompilerIsCXX() && PCodeBracedInitNeedsConstructor(type, initializer)) {
+    // [dcl.init.list]/3.7: a non-aggregate class is initialized by the
+    // constructor overload resolution selects for the list elements.
+    // Lowering consumes the list, so lower a clone of the live AST.
+    static int brace_ctor_depth = 0;
+    DeletePCodeConstexprObject(object);
+    if (brace_ctor_depth >= 8) {
+      return false;
+    }
+    brace_ctor_depth++;
+    ASTNode* source = ASTNodeClone(initializer, IdentityCloneNode, NULL, NULL);
+    ASTNode* constructed = LowerCXXBracedClassInitToConstructor(source, type);
+    if (source != NULL && source->parent == NULL && source != constructed) {
+      ASTNodeDelete(source);
+    }
+    if (constructed != NULL && constructed->op == AST_OP(comma)) {
+      // `(T(&tmp, args), tmp)`: the constructor call builds the object.
+      BinaryASTNode* comma = (BinaryASTNode*)constructed;
+      constructed = comma->left != NULL && comma->left->op == AST_OP(call)
+                        ? comma->left
+                        : comma->right;
+    }
+    ConstexprObject* built = NULL;
+    ok = constructed != NULL && constructed->op == AST_OP(call) &&
+         (ConstexprPCodeEvaluateCallObjectResult(ctx, constructed, &built) ||
+          ConstexprPCodeEvaluateConstructorObject(ctx, type, constructed,
+                                                  &built));
+    brace_ctor_depth--;
+    if (!ok) {
+      return false;
+    }
+    *result = built;
+    return true;
+  }
   if (TypeIsFixedArray(type)) {
     ok = BuildPCodeArrayObject(ctx, type, initializer, object);
   } else if (TypeIsStructOrUnion(type)) {

@@ -1490,10 +1490,11 @@ static void InsertDynamicStrings(Linker* linker, ELFWriterSection* strtab,
                                  ELFWriterSectionContents* strtab_contents) {
   // Write so_name as the second entry in the dynstr.
   linker->so_name = (int)strtab->contents->data.buffered.length;
-  char* basename = Basename(&linker->output_filename);
-  BufferAppend(&strtab_contents->data.buffered,
-               basename,
-               strlen(basename)+1);
+  const char* soname = linker->soname.length > 0
+                           ? linker->soname.value
+                           : Basename(&linker->output_filename);
+  BufferAppend(&strtab_contents->data.buffered, (char*)soname,
+               strlen(soname) + 1);
   
   // We always need libc.so, so add that now.
 #if 0

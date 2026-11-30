@@ -1041,7 +1041,8 @@ static int OverloadConversionRankValueFallback(ASTNode* actual,
   // ([conv.ptr]).  An enumerator is not an integer literal, even when its
   // value is zero and it has been folded to a constant node.
   if (IsNullPointerConstant(actual) &&
-      (TypeIsPointer(target) || TypeIsMemberPointer(target)) &&
+      (TypeIsPointer(target) || TypeIsMemberPointer(target) ||
+       TypeIsNullPointer(target)) &&
       !(CompilerIsCXX() && actual->type != NULL && TypeIsEnum(actual->type))) {
     // Worse than an integral conversion (rank 25).  A zero integer that is
     // also a character or a promoted literal then prefers `find(CharT)` over

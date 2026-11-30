@@ -260,6 +260,8 @@ DECLARE_INST_FUNC(scvtf);
 DECLARE_INST_FUNC(ucvtf);
 DECLARE_INST_FUNC(fneg);
 DECLARE_INST_FUNC(svc);
+DECLARE_INST_FUNC(hvc);
+DECLARE_INST_FUNC(smc);
 DECLARE_INST_FUNC(ret);
 DECLARE_INST_FUNC(sbfm);
 DECLARE_INST_FUNC(bfm);
@@ -527,6 +529,8 @@ static void InitializeInstructions(Map* instructions) {
   INST(ucvtf);
   INST(fneg);
   INST(svc);
+  INST(hvc);
+  INST(smc);
   INST(ret);
 }
 
@@ -2246,15 +2250,29 @@ static void Assemble_ret(AARCH64Assembler* assembler) {
   AARCH64EmitReturn(&ASMO, reg);
 }
 
-static void Assemble_svc(AARCH64Assembler* assembler) {
+static void AssembleExceptionImmediate(AARCH64Assembler* assembler,
+                                       const char* name,
+                                       uint32_t (*encode)(uint16_t)) {
   (void)assembler;
   LexMatch(&ASM.lex, TOK(hash));
   int64_t immediate = AssemblerEvaluateExpression(&ASM);
   if (immediate < 0 || immediate > 0xffff) {
-    AssemblerError(&ASM, "SVC immediate must be in the range 0..65535");
+    AssemblerError(&ASM, "%s immediate must be in the range 0..65535", name);
     return;
   }
-  AARCH64EmitInstruction(&ASMO, AARCH64EncodeSvc((uint16_t)immediate));
+  AARCH64EmitInstruction(&ASMO, encode((uint16_t)immediate));
+}
+
+static void Assemble_svc(AARCH64Assembler* assembler) {
+  AssembleExceptionImmediate(assembler, "SVC", AARCH64EncodeSvc);
+}
+
+static void Assemble_hvc(AARCH64Assembler* assembler) {
+  AssembleExceptionImmediate(assembler, "HVC", AARCH64EncodeHvc);
+}
+
+static void Assemble_smc(AARCH64Assembler* assembler) {
+  AssembleExceptionImmediate(assembler, "SMC", AARCH64EncodeSmc);
 }
 
 

@@ -1,7 +1,7 @@
 #ifndef davecc_asm_unistd_h
 #define davecc_asm_unistd_h
 
-#if defined(__DAVECC_INTERPRETER_ABI__)
+#if defined(__DAVECC_INTERPRETER_ABI__) || defined(__DAVECC_DAVEOS__)
 #include <syscall.h>
 #elif !defined(__DAVECC_NATIVE_LINUX__)
 #error "<asm/unistd.h> is only available for Linux targets"

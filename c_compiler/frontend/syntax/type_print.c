@@ -838,9 +838,28 @@ void TypeRecordToTemplateKeyString(TypeRecord* type, String* result) {
           }
         }
       } else if (TypeIsEnum(type)) {
+        // The tag name alone is not an identity.  `atomic<PerThreadSynch::State>`
+        // and `atomic<MapFieldBase::State>` must not share an instantiation.
         Enum* e = type->info.enum_info;
         if (e != NULL && e->tag_name != NULL) {
+          if (e->tag_symbol != NULL && e->tag_symbol->namespace_ != NULL &&
+              e->tag_symbol->namespace_ != compiler->global_namespace) {
+            StringAppendString(result,
+                               &e->tag_symbol->namespace_->qualified_name);
+            StringAppend(result, "::");
+          }
           StringAppendString(result, e->tag_name);
+          StringAppendChar(result, '{');
+          for (size_t i = 0; i < e->constants.length; i++) {
+            Symbol* constant = e->constants.value.p[i];
+            if (i != 0) {
+              StringAppendChar(result, ',');
+            }
+            if (constant != NULL && constant->name.value != NULL) {
+              StringAppendString(result, &constant->name);
+            }
+          }
+          StringAppendChar(result, '}');
         }
       }
       break;

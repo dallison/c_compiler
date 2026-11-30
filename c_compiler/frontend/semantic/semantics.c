@@ -21,6 +21,7 @@
 #include "lex.h"
 #include "reflection_semantics.h"
 #include "statement_semantics.h"
+#include "type_special_member.h"
 #include "var_analysis.h"
 
 static int semantic_catch_depth = 0;
@@ -2614,7 +2615,10 @@ void SemanticConvertType(ASTNode* from, TypeRecord* to, ConversionContext ctx) {
       }
 
       // Allow the number 0 (explicitly) to be converted to a pointer.
-      if (NodeIsNullPointerConstant(from) && TypeIsPointer(to)) {
+      // [conv.ptr]: a null pointer constant also converts to std::nullptr_t,
+      // so `unique_ptr == NULL` selects `operator==(unique_ptr, nullptr_t)`.
+      if (NodeIsNullPointerConstant(from) &&
+          (TypeIsPointer(to) || TypeIsNullPointer(to))) {
         RetypeNullPointerLiteral(from, to);
         return;
       }
@@ -2656,6 +2660,37 @@ void SemanticConvertType(ASTNode* from, TypeRecord* to, ConversionContext ctx) {
   }
 }
 
+// `T x{e}` / `T x(e)` with `e` a T initializes x from e ([dcl.init.list]/3.2,
+// [dcl.init.general]/16.6.2), not T's first member.  For a trivially copyable
+// T that is the plain copy `T x = e`, which constant evaluation understands.
+static ASTNode* SingleSameClassCopyInitializer(TypeRecord* type,
+                                               ASTNode* initializer) {
+  if (!CompilerIsCXX() || type == NULL || initializer == NULL ||
+      initializer->op != AST_OP(braced_init) || !TypeIsStructOrUnion(type) ||
+      !CXXTypeIsTriviallyCopyable(type)) {
+    return NULL;
+  }
+  Vector* entries = ((BracedInitializerASTNode*)initializer)->initializers;
+  if (entries == NULL || entries->length != 1) {
+    return NULL;
+  }
+  ASTNode* entry = entries->value.p[0];
+  if (entry == NULL || entry->op != AST_OP(expr_init)) {
+    return NULL;
+  }
+  ASTNode* expr = ((ExpressionInitializerASTNode*)entry)->expr;
+  TypeRecord* source = expr != NULL ? expr->type : NULL;
+  while (source != NULL && TypeIsReference(source)) {
+    source = source->next;
+  }
+  if (source == NULL || !TypeIsStructOrUnion(source) ||
+      !TypeEqualIgnoringTopLevelQualifierMask(source, type,
+                                             kQualConst | kQualVolatile)) {
+    return NULL;
+  }
+  return entry;
+}
+
 void SemanticAnalyzeVariableDefinition(Syntax* syntax,
                                        VariableDeclarationASTNode* node) {
   if (TypeIsVoid(node->symbol->type)) {
@@ -2666,6 +2701,14 @@ void SemanticAnalyzeVariableDefinition(Syntax* syntax,
   }
   bool must_be_constant = node->symbol->flags.is_constexpr ||
                           node->symbol->flags.is_constinit;
+  if (must_be_constant) {
+    ASTNode* copy =
+        SingleSameClassCopyInitializer(node->symbol->type, node->initializer);
+    if (copy != NULL) {
+      ASTNodeMove(copy);
+      ASTNodeReplaceChild((ASTNode*)node, 1, copy, true);
+    }
+  }
   if (compiler->current_function == NULL &&
       TypeIsArray(node->symbol->type) &&
       node->symbol->type->info.array.is_flexible) {

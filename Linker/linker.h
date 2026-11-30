@@ -183,6 +183,7 @@ SegmentMemoryRegion* SegmentDefaultRegion(Segment* segment);
 
 typedef struct Linker {
   String output_filename;     // Output filename.
+  String soname;              // DT_SONAME override (-soname); empty → basename.
   Vector files;               // All object files.
   Vector architectures;       // Vector of LinkerArchitecture*.
   struct LinkerArchitecture* arch;     // Current architecture.

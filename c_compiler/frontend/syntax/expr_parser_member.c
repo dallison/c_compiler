@@ -264,20 +264,12 @@ ASTNode* NewQualifiedBaseMemberAccessFromThis(
     return NULL;
   }
   // A qualified-id is dependent only when its nested-name-specifier depends on
-  // a template parameter.  Class-template bases stay unresolved inside a
-  // template definition so a later instantiation can still see the derived
-  // class's hidden overloads (basic_ostream).  A non-template base is not
-  // dependent: `UnorderedElementsAreMatcherImplBase::DescribeToImpl` must bind
-  // while the member body is parsed.
+  // a template parameter.  That case already returned above.  A concrete
+  // specialization (`Base<int>::apply` inside a function template, or
+  // `Hash<string_view>::operator()`) is not dependent and must bind here.
+  // Deferring it used to fall through to an unknown-symbol error because the
+  // dependent-name builders had already rejected the non-dependent arguments.
   Struct* owner_struct = owner_type->info.struct_info;
-  if (syntax->current_template_parameter_count > 0 &&
-      (owner_struct->is_template || owner_type->template_origin != NULL ||
-       owner_struct->template_parameter_count > 0)) {
-    if (own_materialized) {
-      TypeRecordDelete(materialized);
-    }
-    return NULL;
-  }
   TypeRecord* receiver_type = this_symbol->type->next;
   if (receiver_type->info.struct_info != owner_struct &&
       !StructIsDerivedFrom(receiver_type->info.struct_info, owner_struct,
