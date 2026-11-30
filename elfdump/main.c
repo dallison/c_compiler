@@ -122,18 +122,21 @@ static void PrintHeader(ELFReaderFile* elf) {
   }
   printf("Type:\t%s\n", type);
   
-  String section_names = {0};
+  String section_names;
+  StringInit(&section_names, "");
   for (size_t si = 0; si < elf->sections.length; si++) {
     ELFReaderSection* section = elf->sections.value.p[si];
     StringPrintf(&section_names, "  %zd: %s\n", si, section->name.value);
   }
   printf("Sections: %d\n%s\n", (int)header->shnum, section_names.value);
   StringDestruct(&section_names);
- 
-  String segment_types = {0};
+
+  String segment_types;
+  StringInit(&segment_types, "");
   for (size_t si = 0; si < elf->segments.length; si++) {
     ELFProgramHeader* segment = elf->segments.value.p[si];
-    StringPrintf(&segment_types, "  %zd: %s\n", si, ProgramHeaderType(segment->type));
+    StringPrintf(&segment_types, "  %zd: %s\n", si,
+                 ProgramHeaderType(segment->type));
   }
 
   printf("Segments: %d\n%s\n", (int)header->phnum, segment_types.value);
@@ -227,14 +230,17 @@ static void PrintSegments(ELFReaderFile* elf) {
   for (size_t i = 0; i < elf->segments.length; i++) {
     ELFProgramHeader* segment = elf->segments.value.p[i];
     const char* type = ProgramHeaderType(segment->type);
- 
-    String flags = {0};
+
+    /* Zero-init leaves .value NULL; printf %s would strlen(NULL). */
+    String flags;
+    StringInit(&flags, "");
 
     AddFlag(segment->flags, PF(w), "w", &flags);
     AddFlag(segment->flags, PF(r), "r", &flags);
     AddFlag(segment->flags, PF(x), "x", &flags);
-    
-    String info = {0};
+
+    String info;
+    StringInit(&info, "");
     
     switch (segment->type) {
       case PT(load): {

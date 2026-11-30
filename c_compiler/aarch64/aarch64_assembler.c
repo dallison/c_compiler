@@ -220,6 +220,8 @@ DECLARE_INST_FUNC(dsb);
 DECLARE_INST_FUNC(isb);
 DECLARE_INST_FUNC(tlbi);
 DECLARE_INST_FUNC(ic);
+DECLARE_INST_FUNC(dc);
+DECLARE_INST_FUNC(sys);
 DECLARE_INST_FUNC(nop);
 DECLARE_INST_FUNC(yield);
 DECLARE_INST_FUNC(wfe);
@@ -489,6 +491,8 @@ static void InitializeInstructions(Map* instructions) {
   INST(isb);
   INST(tlbi);
   INST(ic);
+  INST(dc);
+  INST(sys);
   INST(nop);
   INST(yield);
   INST(wfe);
@@ -3190,6 +3194,95 @@ static void Assemble_ic(AARCH64Assembler* assembler) {
       {"ivau", 3, 7, 5, 1, true},
   };
   AssembleSysOp(assembler, "ic", kOps, sizeof(kOps) / sizeof(kOps[0]));
+}
+
+static void Assemble_dc(AARCH64Assembler* assembler) {
+  // Data-cache maintenance aliases of SYS (GNU as names).
+  static const A64SysOp kOps[] = {
+      {"zva", 3, 7, 4, 1, true},      /* DC ZVA, Xt */
+      {"ivac", 0, 7, 6, 1, true},     /* DC IVAC, Xt */
+      {"isw", 0, 7, 6, 2, true},      /* DC ISW, Xt */
+      {"cvac", 3, 7, 10, 1, true},    /* DC CVAC, Xt */
+      {"csw", 0, 7, 10, 2, true},     /* DC CSW, Xt */
+      {"cvau", 3, 7, 11, 1, true},    /* DC CVAU, Xt */
+      {"cvap", 3, 7, 12, 1, true},    /* DC CVAP, Xt */
+      {"cvadp", 3, 7, 13, 1, true},   /* DC CVADP, Xt */
+      {"civac", 3, 7, 14, 1, true},   /* DC CIVAC, Xt */
+      {"cisw", 0, 7, 14, 2, true},    /* DC CISW, Xt */
+  };
+  AssembleSysOp(assembler, "dc", kOps, sizeof(kOps) / sizeof(kOps[0]));
+}
+
+// Parse Cn / Cm: identifier "c7" / "C14", or #imm.
+static bool ParseSysCReg(AARCH64Assembler* assembler, const char* which,
+                         int* out) {
+  if (LexLookingAt(&ASM.lex, TOK(identifier))) {
+    const char* s = ASM.lex.spelling.value;
+    if ((s[0] == 'c' || s[0] == 'C') && s[1] != '\0') {
+      char* end = NULL;
+      long v = strtol(s + 1, &end, 10);
+      if (end != s + 1 && *end == '\0' && v >= 0 && v <= 15) {
+        *out = (int)v;
+        LexNextToken(&ASM.lex);
+        return true;
+      }
+    }
+    AssemblerError(&ASM, "Expected %s as C<n> (0..15)", which);
+    return false;
+  }
+  LexMatch(&ASM.lex, TOK(hash));
+  int64_t v = AssemblerEvaluateExpression(&ASM);
+  if (v < 0 || v > 15) {
+    AssemblerError(&ASM, "%s must be in the range 0..15", which);
+    return false;
+  }
+  *out = (int)v;
+  return true;
+}
+
+// SYS #<op1>, Cn, Cm, #<op2>{, Xt}
+static void Assemble_sys(AARCH64Assembler* assembler) {
+  LexMatch(&ASM.lex, TOK(hash));
+  int64_t op1 = AssemblerEvaluateExpression(&ASM);
+  if (op1 < 0 || op1 > 7) {
+    AssemblerError(&ASM, "SYS op1 must be in the range 0..7");
+    return;
+  }
+  if (!NeedComma(assembler)) {
+    return;
+  }
+  int crn = 0;
+  if (!ParseSysCReg(assembler, "CRn", &crn)) {
+    return;
+  }
+  if (!NeedComma(assembler)) {
+    return;
+  }
+  int crm = 0;
+  if (!ParseSysCReg(assembler, "CRm", &crm)) {
+    return;
+  }
+  if (!NeedComma(assembler)) {
+    return;
+  }
+  LexMatch(&ASM.lex, TOK(hash));
+  int64_t op2 = AssemblerEvaluateExpression(&ASM);
+  if (op2 < 0 || op2 > 7) {
+    AssemblerError(&ASM, "SYS op2 must be in the range 0..7");
+    return;
+  }
+  int rt = 31;
+  if (LexLookingAt(&ASM.lex, TOK(comma))) {
+    LexNextToken(&ASM.lex);
+    Register xt = GetRegister(assembler);
+    if (xt.kind != kX || xt.is_sp) {
+      AssemblerError(&ASM, "SYS optional operand must be an X register");
+      return;
+    }
+    rt = xt.num;
+  }
+  AssemblerEmitWord(&ASM, ASMO.current_section,
+                    A64_SYS(op1, crn, crm, op2, rt));
 }
 
 static void AssembleHint(AARCH64Assembler* assembler, int imm) {

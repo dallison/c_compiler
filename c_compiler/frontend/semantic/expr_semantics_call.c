@@ -893,6 +893,52 @@ static void MemberCallLowerDiagnoseMemberCall(
 // offset-0 derived-to-base conversion is, so constant evaluation keeps binding
 // `this` to the complete object that a CRTP `static_cast<D&>(*this)` returns
 // to.  `function_type` is the member function whose `this` is the target.
+// When a member was bound on a class-template pattern (CRTP `Base` while the
+// receiver is `Derived : Base<Derived<T>>`), `this` still names the pattern.
+// Prefer the specialization that is an actual base of the receiver so the
+// derived-to-base conversion is well-formed.  Init-captures of class-template
+// members keep that pattern binding across instantiation.
+static Struct* ReceiverBaseMatchingTemplatePattern(Struct* from, Struct* pattern) {
+  if (from == NULL || pattern == NULL || pattern->tag_symbol == NULL) {
+    return NULL;
+  }
+  for (size_t i = 0; i < from->bases.length; i++) {
+    CXXBaseSpecifier* base = from->bases.value.p[i];
+    if (base->type == NULL || !TypeIsStructOrUnion(base->type) ||
+        base->type->info.struct_info == NULL) {
+      continue;
+    }
+    Struct* candidate = base->type->info.struct_info;
+    if (candidate == pattern) {
+      return candidate;
+    }
+    Symbol* origin = candidate->tag_symbol != NULL
+                         ? candidate->tag_symbol->type != NULL
+                               ? candidate->tag_symbol->type->template_origin
+                               : NULL
+                         : NULL;
+    if (origin != NULL && origin->type != NULL &&
+        TypeIsStructOrUnion(origin->type) &&
+        origin->type->info.struct_info == pattern) {
+      return candidate;
+    }
+    if (candidate->tag_symbol != NULL &&
+        pattern->tag_symbol != NULL &&
+        StringEqualString(&candidate->tag_symbol->name,
+                          &pattern->tag_symbol->name) &&
+        candidate->tag_symbol->type != NULL &&
+        candidate->tag_symbol->type->template_arguments != NULL) {
+      return candidate;
+    }
+    Struct* nested =
+        ReceiverBaseMatchingTemplatePattern(candidate, pattern);
+    if (nested != NULL) {
+      return nested;
+    }
+  }
+  return NULL;
+}
+
 static ASTNode* ConvertReceiverToFunctionBase(ASTNode* receiver,
                                               TypeRecord* function_type) {
   if (function_type->info.function.prototype.length == 0 ||
@@ -906,8 +952,22 @@ static ASTNode* ConvertReceiverToFunctionBase(ASTNode* receiver,
   }
   Struct* from = receiver->type->next->info.struct_info;
   Struct* base = this_arg->type->next->info.struct_info;
-  if (from == NULL || base == NULL || from == base ||
+  if (from == NULL || base == NULL) {
+    return receiver;
+  }
+  if (from != base &&
       !StructIsDerivedFrom(from, base, /*public_only=*/false)) {
+    Struct* specialized = ReceiverBaseMatchingTemplatePattern(from, base);
+    if (specialized != NULL) {
+      base = specialized;
+    } else {
+      return receiver;
+    }
+  }
+  if (from == base) {
+    return receiver;
+  }
+  if (!StructIsDerivedFrom(from, base, /*public_only=*/false)) {
     return receiver;
   }
   TypeRecord* base_type = NewStructTypeForAdjustment(base);

@@ -3340,7 +3340,12 @@ static void ParseTypeSpecifier(TypeParser* parser, bool allow_typedef,
                 args, (VectorElementDestructor)TemplateArgumentDelete,
                 /*free_element=*/false);
           }
-        } else if (CompilerIsCXX() && SymbolIsTagSymbol(symbol)) {
+        } else if (CompilerIsCXX() && SymbolIsTagSymbol(symbol) &&
+                   !(symbol->flags.is_template &&
+                     TypeIsStructOrUnion(symbol->type))) {
+          // A class-template tag used without arguments (`Box x = Box<T>{}`)
+          // must keep `template_origin` so CTAD can run.  The plain tag copy
+          // below would drop that and leave `operator->` on the primary.
           symbol->flags.used = true;
           LexNextToken(lex);
           type_record = TypeRecordCopy(symbol->type);

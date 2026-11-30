@@ -454,6 +454,12 @@ a64_entry:
   ic iallu
   ic ialluis
   ic ivau, x1
+  dc civac, x0
+  dc cvac, x1
+  dc cvau, x2
+  dc zva, x3
+  sys #3, c7, c14, #1, x0
+  sys #1, c0, c0, #0
   brk #0x3e8
   hlt #1
   udf #7
@@ -507,6 +513,8 @@ run_shared_case aarch64 full "$aarch64asm" "$aarch64dasm" "$work/aarch64.s" \
   'hint #9$' 'bti c$' 'paciasp$' 'autiasp$' 'dmb ish$' 'dsb sy$' \
   'dsb oshst$' 'isb sy$' 'tlbi vmalle1$' 'tlbi vmalle1is$' \
   'tlbi vae1, x0$' 'ic iallu$' 'ic ialluis$' 'ic ivau, x1$' \
+  'dc civac, x0$' 'dc cvac, x1$' 'dc cvau, x2$' 'dc zva, x3$' \
+  'sys #1, c0, c0, #0$' \
   'brk #0x3e8$' 'hlt #0x1$' 'udf #7$'
 
 cat >"$work/x86_64.s" <<'EOF'

@@ -397,6 +397,16 @@ bool DAsmDisassembleAArch64(const void* bytes, size_t length, uint64_t address,
         {"ic", "ialluis", 0, 7, 1, 0, false},
         {"ic", "iallu", 0, 7, 5, 0, false},
         {"ic", "ivau", 3, 7, 5, 1, true},
+        {"dc", "zva", 3, 7, 4, 1, true},
+        {"dc", "ivac", 0, 7, 6, 1, true},
+        {"dc", "isw", 0, 7, 6, 2, true},
+        {"dc", "cvac", 3, 7, 10, 1, true},
+        {"dc", "csw", 0, 7, 10, 2, true},
+        {"dc", "cvau", 3, 7, 11, 1, true},
+        {"dc", "cvap", 3, 7, 12, 1, true},
+        {"dc", "cvadp", 3, 7, 13, 1, true},
+        {"dc", "civac", 3, 7, 14, 1, true},
+        {"dc", "cisw", 0, 7, 14, 2, true},
     };
     for (int i = 0; i < (int)(sizeof(kSys) / sizeof(kSys[0])); i++) {
       if (kSys[i].op1 == op1 && kSys[i].crn == crn && kSys[i].crm == crm &&
@@ -415,6 +425,14 @@ bool DAsmDisassembleAArch64(const void* bytes, size_t length, uint64_t address,
         return true;
       }
     }
+    /* Fall back to raw SYS encoding. */
+    if (rt == 31) {
+      DAsmFormat(out, "sys #%d, c%d, c%d, #%d", op1, crn, crm, op2);
+    } else {
+      DAsmFormat(out, "sys #%d, c%d, c%d, #%d, %s", op1, crn, crm, op2,
+                 XReg(rt, true, false));
+    }
+    return true;
   }
   if ((inst & 0xffe0001fu) == 0xd4200000u ||
       (inst & 0xffe0001fu) == 0xd4400000u) {

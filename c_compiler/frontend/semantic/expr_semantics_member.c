@@ -446,6 +446,18 @@ static void PrepareMemberReferenceReceiver(BinaryASTNode* node) {
     node->left->parent = (ASTNode*)node;
     node->left->child_id = 0;
   }
+  // A class-template primary still carrying concrete template arguments (e.g.
+  // CTAD `Box x = Box<Sock>{}`, or `variant` + `<int,long>` on a lambda capture
+  // field) must be materialized before overloaded `operator->` and member
+  // lookup, or we resolve against the primary's unrebased members (`U*` instead
+  // of `Sock*`) and leave the arrow call dependent through codegen.
+  if (node->left != NULL && node->left->type != NULL) {
+    TypeRecord* materialized = TypeMaterializeClassTemplateSpecialization(
+        &compiler->syntax, node->left->type);
+    if (materialized != node->left->type) {
+      ASTNodeSetType(node->left, materialized);
+    }
+  }
   int overloaded_arrow_depth = 0;
   while (node->base.op == AST_OP(arrow) && node->left != NULL &&
          !TypeIsStructOrUnionPointer(node->left->type) &&
@@ -458,16 +470,14 @@ static void PrepareMemberReferenceReceiver(BinaryASTNode* node) {
     node->left = overloaded_arrow;
     node->left->parent = (ASTNode*)node;
     node->left->child_id = 0;
-  }
-  // A class-template primary still carrying concrete template arguments (e.g.
-  // `variant` + `<int,long>` on a lambda capture field) must be materialized
-  // before member lookup, or we resolve against the primary's unrebased
-  // member templates.
-  if (node->left != NULL && node->left->type != NULL) {
-    TypeRecord* materialized = TypeMaterializeClassTemplateSpecialization(
-        &compiler->syntax, node->left->type);
-    if (materialized != node->left->type) {
-      ASTNodeSetType(node->left, materialized);
+    // Each overloaded `operator->` result may itself be a class-template
+    // primary still carrying arguments; materialize before the next hop.
+    if (node->left->type != NULL) {
+      TypeRecord* materialized = TypeMaterializeClassTemplateSpecialization(
+          &compiler->syntax, node->left->type);
+      if (materialized != node->left->type) {
+        ASTNodeSetType(node->left, materialized);
+      }
     }
   }
 }

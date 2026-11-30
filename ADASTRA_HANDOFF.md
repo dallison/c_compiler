@@ -2,7 +2,7 @@
 
 Goal: build AdAstra (`~/adastra`, https://github.com/dallison/adastra) with DaveCC as the DaveOS userland process launcher, then boot it under QEMU. Not done. Sources are still compiled one file at a time. Nothing is linked, installed on a rootfs, or launched.
 
-This file lives in `~/c_compiler` on purpose. DaveOS edits, when they start, go in the `adastra` worktree, not in the main `~/daveos` checkout.
+This file lives in `~/c_compiler` on purpose. DaveOS edits, when they start, go in the `adastra` worktree, not the main `~/daveos` checkout.
 
 ## Rules that already burned us
 
@@ -12,113 +12,135 @@ This file lives in `~/c_compiler` on purpose. DaveOS edits, when they start, go 
 - Rebuild the compiler with `bazel build //:davecc` from `~/c_compiler`. Do not run `make` here. Then:
 
   ```sh
-  cp -f bazel-bin/davecc bin/davecc
-  codesign --force --sign - bin/davecc
+  codesign --force --sign - bazel-bin/davecc
   ```
 
-  A plain `cp` of the ad-hoc-signed Mach-O taints the signature. Later launches die with `cs_invalid_page`, exit 137. The first exec after `cp` can succeed. Always re-sign immediately after `cp`.
-- QEMU boot wait is 10 seconds (`make run`, `make smoke`, or `qemu-system-aarch64 -kernel …`). Stop sooner when the serial log shows the boot finished. A longer wait is only for a named reason (a sleep, a network handshake, a boot that is already printing). After 10 seconds with no such reason, the boot failed. Do not leave QEMU up and poll.
-- Do not revert the dirty files already in this tree. They were dirty before this AdAstra push. Do not commit them as part of this work. `bin/davecc` is a tracked binary and is dirty because it was rebuilt from this working tree; do not commit it unless asked.
+  `bin/davecc` is a wrapper script that runs `bazel-bin/davecc` via `davecc-common.sh`. Do not `cp` over `bin/davecc`. An ad-hoc-signed Mach-O copied without re-sign dies later with `cs_invalid_page` / exit 137. Always re-sign `bazel-bin/davecc` after every rebuild.
+- QEMU boot wait is 10 seconds (`make run`, `make smoke`, or `qemu-system-aarch64 -kernel …`). Stop sooner when the serial log shows the boot finished. A longer wait is only for a named reason. After 10 seconds with no such reason, the boot failed. Do not leave QEMU up and poll.
+- Do not revert pre-existing dirty files that are unrelated to AdAstra (`BUILD.bazel`, aarch64 assembler/disassembler, `elfdump`, `tests/asm_disasm_sweep_test.sh`, etc.). Those include `dc`/`sys` mnemonic work from another agent. Do not commit them as part of this work unless asked.
 - Do not commit unless asked.
+- Temporary `fprintf` DBG for names like `"socket"` / `"f"` was used and **removed**. Do not leave new DBG in the tree.
 
-## What was committed
+## What was committed earlier
 
-`33930118` on `master` in this repo: “Fix DaveCC C++ parsing that blocks protobuf and AdAstra.”
+On `master` in this repo:
 
-That commit is what the current opt `bin/davecc` is built from, plus the pre-existing dirty tree. A temporary `fprintf` in `expr_semantics_overload.c` (lines tagged `DBG call`) was used to see the `RepeatedPtrField` arguments and has been removed. The installed `bin/davecc` was rebuilt and re-signed after that removal.
+- `33930118` — friend attrs, ctor attrs, variable-template specialization, `decltype` of inherited members, `linux/version.h`, DaveOS host triple selection.
+- `54ab1c72` — uncommitted DaveOS driver / libc / C++ frontend land.
+- `a6825930` — “DaveCC: fix C++ bugs blocking the AdAstra build” (tests 1060–1071). Last sweep after that was about `pass=39 fail=5`.
 
-The commit covers:
+Protobuf / abseil compile largely works now. The remaining failures are real DaveCC bugs in templates, CTAD, and overload resolution — not missing includes of the old protobuf era.
 
-- `decltype(T::member)` of a non-static data member, including a member that exists only on a base, is the member’s declared type. Protobuf’s `InternalMetadataOffset::Build` does `std::is_same_v<std::remove_const_t<decltype(T::_internal_metadata_)>, InternalMetadata>`. Before the fix, a dependent `T::member` was typed as `T`, so the assert fired on every generated `.pb.cc`.
-- An explicit specialization of a static member variable template may change the type and omit an initializer: `template<> Traits Impl::value<int>;`. `decltype` of that specialization is the specialized type, not the primary and not `T&`. Protobuf’s `EnumTraitsImpl::value<E>` needs this. The member is a variable template only when the member symbol is the class tag; `static Undefined value;` was being classified as a nested class template because `Undefined`’s lexical parent is the enclosing class.
-- `[[nodiscard]]` / `[[gnu::warn_unused]]` may precede `friend` inside a class.
-- Attributes may sit between decl-specifiers and a constructor name, in-class and out-of-line, including when the qualified name is on the next line. `PROTOBUF_ALWAYS_INLINE` is `inline __attribute__((always_inline))` because `__GNUC__` is defined. Without this, `: offset` on a constructor was parsed as a bitfield.
-- After the incomplete-class member-body retry, `g_incomplete_class_wait_over` stays true so codegen can still instantiate. `TypeBeginIncompleteClassWait()` clears it at the start of each translation unit. This fixed `shared_ptr<Impl>` members whose `Impl` is never defined (`/tmp/pimpl.cc`, filesystem, test 0825).
-- `<string>` and `<ios>` include `<cctype>`. libc++ exposes `isalnum` from those headers. DaveCC’s `<locale>` does not declare `isalnum`.
-- `libc/include/linux/version.h` reports `LINUX_VERSION_CODE` as 4.19. The DaveOS triple defines `__linux__` on purpose (`DefineLinuxUserspaceMacros` in `preprocessor.c`, “Real aarch64 kernel ABI”). AdAstra includes `<linux/version.h>` under `__linux__` to set `HAVE_PIDFD`. Staying below 5.3 keeps the pidfd path compiled out. Do not turn `__linux__` off to skip that include.
-- A DaveOS host (`uname` sysname `DaveOS`, or `__DAVECC_DAVEOS__`) selects `aarch64-unknown-daveos-davecc` instead of the Linux triple.
+## Uncommitted AdAstra-related fixes already in the working tree
 
-Repros that pass with the installed compiler, target `aarch64-unknown-daveos-davecc`, `-std=c++26`:
+Keep these. Rebuild and re-sign before trusting results.
 
-- `/tmp/vt.cc`: `template<> Traits Impl::value<int>;` and `static_assert(decltype(Impl::value<int>)::n == 3)`.
-- `/tmp/meta.cc` and `/tmp/meta2.cc`: `decltype(T::_internal_metadata_)` with the field on the class and on a base, compared after `remove_const_t`.
-- `/tmp/friend_attr.cc`, `/tmp/ctor.cc`, `/tmp/out.cc` for the attribute forms.
-- `/tmp/pimpl.cc`.
+### 1. CRTP / `enable_shared_from_this` init-captures — fixed
 
-`/tmp/rep.cc` is a reduced constinit/`Build<T, offsetof(T, _impl_.field)>` sketch. It compiles. It does not reproduce the current protobuf failure, so the real failure needs more of the generated constructor than that sketch has.
+**Symptom:** `[v = this->f()]` or `[client = this->shared_from_this()]` inside a class-template member failed with `No matching overload` / `Derived* → Base*` or left dependent calls. Statement form `this->f();` worked. Non-CRTP init-capture worked.
 
-## Current blocker
+**Cause:** `AddLambdaCaptureFields` eagerly `AnalyzeExpression`’d the init-capture. `this->f()` returns a concrete type (`int` / `shared_ptr<…>`), so the field was not marked `auto`. The call locked onto the **pattern** base (`Base` / `enable_shared_from_this` pattern) instead of the specialization. On instantiation the receiver became `Derived<int>*` while the callee’s `this` stayed primary `Base*`.
 
-Generated protobuf sources still do not compile. Last full sweep, after the variable-template and `decltype` fixes and before the inherited-member `decltype` fix was the only remaining protobuf-header issue:
+**Fix:** `c_compiler/frontend/syntax/expr_parser_lambda.c` — when the enclosing class is a class-template pattern (`is_template` / `defining_template_scope_count`), skip analyzing the initializer and keep the capture field as `auto` so each instantiation rebinds it.
 
-`pass=15 fail=29` in about 8 minutes. Log was `/tmp/sweep_adastra.log`, summary `/tmp/sweep_adastra.summary`. Those `/tmp` files are on this machine only.
+Also present (keep): `ReceiverBaseMatchingTemplatePattern` in `expr_semantics_call.c` so `ConvertReceiverToFunctionBase` can remap a pattern `this` to the specialized base that the receiver actually inherits.
 
-After the inherited-member fix, `capcom.pb.cc` no longer fails the `_internal_metadata_` static assert. It still fails, and the failure is now the one to chase. Compiling just that file takes about 10 seconds:
+**Repro (passes with current tree):** `/tmp/dep_call17.cc`, `/tmp/dep_call17b.cc`.
 
-```text
-error: .../capcom.pb.h:238: No matching overload for RepeatedPtrField<std::string>
-    extern RestartProcessesRequestDefaultTypeInternal _RestartProcessesRequest_default_instance_;
-note: RepeatedPtrField() not viable: requires 0 arguments, but 1 was provided
-note: RepeatedPtrField(InternalVisibility, InternalMetadataOffset) not viable: requires 2 arguments, but 1 was provided
-note: RepeatedPtrField(const RepeatedPtrField&) not viable: no known conversion from 'void*' ...
-note: RepeatedPtrField(InternalMetadataOffset) not viable: no known conversion from 'void*' to 'InternalMetadataOffset'
-error: .../capcom.pb.h:238: Expression is not a compile-time constant
-```
+### 2. Materialize before overloaded `operator->` — partial / keep
 
-The `(void)` in the summary line is just how the first candidate, the default constructor, is printed. It is not the call signature. The notes are the call: one argument.
+In `expr_semantics_member.c` `PrepareMemberReferenceReceiver`, class-template materialization was moved **before** the overloaded `operator->` loop (and after each hop). That is correct for primary+args cases, but it does **not** fix the current CTAD bug: the type never gets `template_arguments` at all (see below).
 
-A one-off debug print (removed) showed the synthesized call is attributed to that `extern` line and the single argument is a numeric constant (`AST` op value 1) whose type is `void*`, then the same pattern again with `int` and `unsigned int`. Same shape at the other default-instance externs (`capcom.pb.h` lines 206, 198, 154, …).
+## Current blocker (fix this next)
 
-The source that should be running is the constexpr default-instance constructor in `capcom.pb.cc`, not a one-argument call:
+### CTAD of a class template inside a function / member template
+
+**Symptom (AdAstra):**
 
 ```cpp
-processes_{visibility, ::_pbi::InternalMetadataOffset::Build<
-    ::adastra::capcom::proto::RestartProcessesRequest,
-    PROTOBUF_FIELD_OFFSET(::adastra::capcom::proto::RestartProcessesRequest,
-                          _impl_.processes_)>()}
+// common/tcp_client_handler.h, inside TCPClientHandler<...>::Init lambda body
+absl::StatusOr socket = listen_socket.Accept(c2);
+socket->SetCloseOnExec();   // unresolved dependent call reached code generation
+client->SetEventSocket(std::move(*socket));  // same for operator*
 ```
 
-`PROTOBUF_INTERNAL_REMOVE_ARENA_PTRS_REPEATED_PTR_FIELD` is 1, so `RepeatedPtrField`’s public constructor is `(InternalVisibility, InternalMetadataOffset)` and it delegates to `(InternalMetadataOffset)`. `PROTOBUF_FIELD_OFFSET` is `__builtin_offsetof` here: DaveCC defines `__GNUC__` 12 and does not define `__clang__`. Clang’s own preprocess of the same file takes the `__clang__` branch and inserts `_Pragma` inside the template argument list. Do not debug the clang-preprocessed text. DaveCC does not see those pragmas.
+After the init-capture fix, `shared_from_this` / `GetLogger` are no longer the first failures. `stagezero/client_handler.cc` fails on the StatusOr CTAD + `operator->` / `operator*` lines above. Same shape in `process.cc` and other handlers.
 
-The constinit variable has no initializer. `SupplyConstexprDefaultInitializer` in `syntax_external_decl.c` synthesizes a default-constructor call at the symbol’s location, which is the first declaration in the header. That is why the diagnostic points at the `extern` and not at `processes_`. The user constructor is:
+**Minimal repro (fails today):** `/tmp/ctad17.cc`
 
 ```cpp
-constexpr RestartProcessesRequestDefaultTypeInternal()
-    : _instance(::_pbi::ConstantInitialized{}) {}
+template <typename U>
+struct Box {
+  U* operator->() { return &val; }
+  U val{};
+  void g() {}
+};
+struct Sock { void f() {} };
+template <typename T>
+void Run() {
+  Box socket = Box<Sock>{};
+  socket.g();   // OK
+  socket->f();  // Internal error: unresolved dependent call reached code generation
+}
+template void Run<int>();
 ```
 
-which calls `RestartProcessesRequest(ConstantInitialized)`, which calls `Impl_(visibility, ConstantInitialized)`, which should call the two-argument `RepeatedPtrField` constructor. Something in that chain is instead attempting a one-argument constructor from a null pointer constant and from `0` / `0u`.
+Also fails: `/tmp/ctad1.cc`, `/tmp/ctad3.cc`, `/tmp/ctad7.cc`, `/tmp/statusor_nolambda.cc` (StatusOr CTAD in a class-template method, no lambda).
 
-`/tmp/arena_field.cc` (a `FieldWithArena<Dummy>` constructed with `nullptr`) does compile. The simple `Build<T, __builtin_offsetof(...)>()` form in `/tmp/off.cc` and `/tmp/rep.cc` also compiles. The bug shows up on the real generated message, which has a union member, a base `Message` / `MessageLite` with `_internal_metadata_`, and `ArenaStringPtr` initialized from `&fixed_address_empty_string`.
+**Works:**
 
-## Other sweep failures, once protobuf compiles
+- Same CTAD **outside** any template (`/tmp/ctad19.cc` / non-template `Run`).
+- Explicit type: `Box<Sock> socket; socket->f();`
+- `auto socket = Box<Sock>{}; socket->f();`
+- Direct member on CTAD object: `socket.g();`
 
-These were the non-protobuf failures in the 15/29 sweep. They are real and still open. Fix them in this repo.
+**Root cause (confirmed with DBG, now removed):**
 
-- `TCPClient::Init` (`stagezero/client/client.cc:31`, `flight/client/client.cc:29`). `Client` derives from `adastra::TCPClient<control::Request, control::Response, …>` (`~/adastra/common/tcp_client.h`, `stagezero/client/client.h`). The call is the injected-class-name of that base. `TCPClient` is not a name in `~/cpp_toolbelt`.
-- `TCPClientHandler::shared_from_this` (`stagezero/client_handler.h:73`, `capcom/client_handler.h:55`, `flight/client_handler.h:46`). Same kind of qualified call into a base class template. `TCPClientHandler` is `~/adastra/common/tcp_client_handler.h`.
-- Linux-only names, taken because `__linux__` is defined. Add the headers or the macros in `libc/include`. Do not edit AdAstra and do not undefine `__linux__`.
-  - `stagezero/zygote/zygote_core.cc`: `__NR_pidfd_open`, `pidfd_open` redeclared with different linkage, `__WALL`.
-  - `stagezero/process.cc`: `__NR_clone3`, incomplete type `clone_args`.
-  - `common/namespace.cc`: `CLONE_NEWNET`, `CLONE_NEWIPC`.
-  - `flight/command/flight.cc:305`: `ONLRET`, `OLCUC`, `OCRNL` (termios).
-- `stagezero/cgroup.cc`: `WriteFile` overload is ambiguous (`optional<string>` vs the other candidates). This may be a real overload-resolution bug. Confirm before changing either side.
-- `flight/flight_director.cc:237`: `std::filesystem::is_directory` — no match for the `file_status` overload.
+Inside a template, parsing the type name `Box` (no `<…>`) takes the `SymbolIsTagSymbol` branch in `type_parse.c` (~3343) and does `TypeRecordCopy(symbol->type)` **without** setting `template_origin`. Then:
 
-`fido` was not in the sweep. It needs `~/retro`, an ncurses/panel shim, and the DaveOS Subspace client in `user/lib/subspace` (`client/client.h`).
+- `TypeIsClassTemplatePlaceholder(sym->type)` is false (`placeholder=0`).
+- `ResolveCXXClassTemplateArgumentDeduction` is a no-op.
+- The local stays typed as the **primary** `Box` (`is_template=1`, `template_arguments=NULL`).
+- `socket->f()` binds `operator->` on the primary (`U*`), stays dependent, and dies at codegen.
 
-## How to compile one file
+Outside a template, the class-template path (~3348) sets `template_origin`, CTAD runs, type becomes `Box<Sock>`, arrow works.
 
-Includes that worked on this machine. The bazel cache hashes will differ on another machine. Use the externals pinned by the `adastra` worktree, not an older protobuf. Wrong tree last time was protobuf 29 (`PROTOBUF_VERSION` 5029000) against gencode that checks `7034001`.
+There is already a correct CTAD-placeholder path later in the same function (`symbol->flags.is_template && TypeIsStructOrUnion`, sets `template_origin`). The tag-symbol branch runs first and steals class-template tags.
 
-From the worktree `MODULE.bazel`: abseil `20250814.1`, protobuf `34.1`. On this machine those were:
+**Fix already in the working tree (unverified — apply/rebuild was interrupted):**
+`type_parse.c` ~3343 now skips the plain tag copy when the symbol is a class template, so control falls through to the `is_template` path that sets `template_origin`:
+
+```c
+} else if (CompilerIsCXX() && SymbolIsTagSymbol(symbol) &&
+           !(symbol->flags.is_template &&
+             TypeIsStructOrUnion(symbol->type))) {
+  // plain tag copy only for non-template tags
+} else if (symbol->flags.is_template && …) {
+  // sets template_origin for CTAD / dependent ids
+```
+
+**First action for the next agent:** rebuild + codesign, then run `/tmp/ctad17.cc`. If it still fails, check whether `absl::StatusOr` is reached via a **typedef/alias** path that still has `!parsing_template_declaration` guards at ~3107 and ~3306; those may need the same CTAD-inside-templates treatment.
+
+```sh
+cd ~/c_compiler
+bazel build //:davecc && codesign --force --sign - bazel-bin/davecc
+./bin/davecc -target aarch64-unknown-daveos-davecc -std=c++26 -c /tmp/ctad17.cc -o /tmp/t.o
+# also: /tmp/statusor_nolambda.cc with -I/tmp/absl_compat -I$ABS
+# then: ~/adastra/stagezero/client_handler.cc with the sweep flags below
+```
+
+Expect `ctad17` and StatusOr arrow/star to compile. Then re-sweep.
+
+## How to compile / sweep
+
+Includes that worked on this machine. Bazel cache hashes differ elsewhere. Worktree pins: abseil `20250814.1`, protobuf `34.1`.
 
 ```text
-/Users/dallison/Library/Caches/bazel/_bazel_dallison/d17158849f73724e38d0200cb3f78124/external/abseil-cpp+
-/Users/dallison/Library/Caches/bazel/_bazel_dallison/d17158849f73724e38d0200cb3f78124/external/protobuf+
+ABS=/Users/dallison/Library/Caches/bazel/_bazel_dallison/d17158849f73724e38d0200cb3f78124/external/abseil-cpp+
+PB=/Users/dallison/Library/Caches/bazel/_bazel_dallison/d17158849f73724e38d0200cb3f78124/external/protobuf+
 ```
 
-Generated sources were `/tmp/adastra_gen/proto/*.pb.{h,cc}`, produced by that tree’s `protoc` from `~/adastra/proto/*.proto`. Regenerate them on the other machine. A compatibility overlay of abseil headers is `/tmp/absl_compat` (includes `absl/utility/internal/if_constexpr.h`, which still needs to be vendored properly).
+Generated protos: `/tmp/adastra_gen/proto/*.pb.{h,cc}` from that tree’s `protoc` + `~/adastra/proto/*.proto`. Overlay: `/tmp/absl_compat`. Sweep helper: `/tmp/sweep.sh`.
 
 ```sh
 DAVECC=~/c_compiler/bin/davecc
@@ -128,30 +150,41 @@ $DAVECC -target aarch64-unknown-daveos-davecc -std=c++26 -c "$file" -o /tmp/swee
   -I"$HOME/cpp_toolbelt" -I"$HOME/co"
 ```
 
-Sweep only `common`, `stagezero`, `capcom`, `flight`, and the generated protos. Skip `*_test.cc`, `test/`, `testdata`, and `benchmark`. One sweep at a time: they share `/tmp/sweep.o` and the log. `pkill -f /tmp/sweep.sh` also matches the shell whose command line contains that path. Keep the first three error lines per file. `timeout 300` per file is enough. Last full sweep was about 8 minutes.
+Sweep `common`, `stagezero`, `capcom`, `flight`, and `/tmp/adastra_gen/proto`. Skip `*_test.cc`, `test/`, `testdata`, `benchmark`. One sweep at a time. Last summary before the CTAD chase: `pass=39 fail=5` in `/tmp/sweep_adastra.summary` (log `/tmp/sweep_adastra.log`) — those five were mostly the dependent-call / handler files now narrowed to StatusOr CTAD.
 
-## Not started
+## After CTAD compiles
 
-- Bazel targets in the `adastra` worktree for `/bin/stagezero`, `/bin/capcom`, `/bin/flight_director`, `/bin/flight`, `/bin/fido`. The pattern is `user/bin/BUILD.bazel`: `davecc_compile`, static, `-nostdlib`, `-std=c++26`, `-fno-exceptions`, `-O2`, crt0, `link_libc.ld`, then `//user/bin:elfs`.
-- `/etc/flight` configs that replace rcS steps (`insmod virtio_net.ko`, dhcp/ifconfig, ping, telnetd, getty).
-- `user/bin/init.cc` in the worktree still runs `/etc/init.d/rcS` via `/bin/sh`. It should launch stagezero, capcom, and flight_director.
-- eh_frame in the linker script, ncurses shim, Subspace for fido, vendoring `if_constexpr.h`.
-- QEMU boot. Do not start one until a binary is actually on the rootfs.
+Likely still open (fix in DaveCC / libc, not AdAstra):
 
-## Tests already known
+- Abseil `FormatConvertImpl(float)` ambiguous overload (`absl/strings/internal/str_format/arg.h`) — seen in earlier sweeps on some files.
+- Linux-only names under `__linux__` (keep `__linux__`; add headers/macros in `libc/include`): `pidfd_open` / `__NR_pidfd_open` / `__WALL`, `__NR_clone3` / `clone_args`, `CLONE_NEWNET` / `CLONE_NEWIPC`, termios `ONLRET` / `OLCUC` / `OCRNL`. `LINUX_VERSION_CODE` stays below 5.3 on purpose so pidfd stays compiled out.
+- Possible remaining overload issues (`WriteFile` optional, `filesystem::is_directory`).
+- `fido` not in the sweep yet (`~/retro`, ncurses/panel shim, DaveOS Subspace client).
 
-Full `bazel test //...` was compared before the friend, constructor-attribute, variable-template, and `decltype` fixes. It has not been re-run since. At that snapshot, exec suites on every arch failed only the six cases that also fail at HEAD `f384ac65`: 0708, 0846, 0949, 0962, 0964, 1054 (1054 also fails at HEAD under `-O2`).
+## Not started (DaveOS worktree)
 
-HEAD baseline log was `/tmp/all_tests_head.log` (163 pass, 5 fail to build, 18 fail locally). The then-current tree was `/tmp/all_tests_now.log` (166 pass, 2 fail to build, 18 fail locally). Those logs are local to this machine. Non-exec local failures included 6502, wasm32, esp32, dwarf, c11/c23 core mode, disassembler, and `interpreter_shared_libc`. Fail-to-build at that snapshot included `macos_native_object_test` and `native_ld_driver_test`.
+Only after objects exist:
 
-Untracked repros under `tests/` (`constexpr_aggregate_offsetof.cc`, `incomplete_implicit_move.cc`, and the other `?? tests/*.cc` files) compiled clean earlier and were not re-run after the parser fixes. Leave them untracked unless you are asked to add them.
+- Bazel targets in `/Users/dallison/worktrees/daveos-adastra` for `/bin/stagezero`, `/bin/capcom`, `/bin/flight_director`, `/bin/flight`, `/bin/fido` (pattern: `user/bin/BUILD.bazel`).
+- `/etc/flight` configs; `init.cc` launching stagezero / capcom / flight_director instead of only `rcS`.
+- QEMU boot (10s cap). Do not start QEMU until a binary is on the rootfs.
 
-Pre-existing dirty tests, do not revert: `tests/davecc_driver_defaults_test.sh`, `tests/daveos_target_test.sh`, `tests/sccp_alias_execution_cases.c`.
+## Dirty tree notes
 
-Still open and not required to unblock the sweep: cu_5 p-code union pointer read, most-vexing-parse (`constinit A a(U("x"));` reported as “Missing close parenthesis”), and an undeclared call diagnosed as “No matching overload” because the ADL placeholder is scored non-viable (`FunctionCallScore` returns -1 for `unknown_args`).
+AdAstra-relevant dirty files right now:
 
-A detached HEAD worktree of the compiler may still be at `/tmp/cc_head` (baseline `f384ac65`). Its `bin/davecc` is a wrapper. Remove it with `git worktree remove /tmp/cc_head` when it is no longer needed. There was also a bazel sandbox symlink dir under `~/Library/Caches/bazel/_bazel_dallison/8b98b408d34ba9363a7969de89cbe903/sandbox/darwin-sandbox/329`.
+- `c_compiler/frontend/syntax/expr_parser_lambda.c` — init-capture deferral (keep)
+- `c_compiler/frontend/semantic/expr_semantics_call.c` — `ReceiverBaseMatchingTemplatePattern` (keep)
+- `c_compiler/frontend/semantic/expr_semantics_member.c` — materialize-before-`operator->` (keep; extend as needed)
+- `c_compiler/frontend/syntax/type_parse.c` — CTAD placeholder fix for class-template tags (in tree; **verify**)
+- `syntax_initializer.c` / `syntax_local_decl.c` — DBG removed only
+
+Unrelated dirty (do not revert, do not mix into AdAstra commits unless asked): `BUILD.bazel`, `aarch64_assembler.c`, `disassembler_aarch64.c`, `elfdump/main.c`, `tests/asm_disasm_sweep_test.sh`, untracked `c_compiler/main.c`, `x86_target.c.bak`, `games/build/`.
 
 ## Suggested next step
 
-Keep the installed compiler. Compile `/tmp/adastra_gen/proto/capcom.pb.cc` with the command above and fix, in this repo, why constexpr initialization of `_RestartProcessesRequest_default_instance_` tries to construct `RepeatedPtrField<std::string>` from one `void*` / `int` / `unsigned int` constant. When that file compiles, rerun one sweep, then the injected-class-name calls (`TCPClient::Init`, `shared_from_this`) and the missing Linux macros. Only after the objects exist, add the worktree bazel targets, rootfs, `/etc/flight`, and `init.cc`, and boot QEMU with the 10 second cap.
+1. `bazel build //:davecc && codesign --force --sign - bazel-bin/davecc`.
+2. Confirm `/tmp/ctad17.cc` (and `/tmp/statusor_nolambda.cc`). If StatusOr still fails, fix the typedef/alias `!parsing_template_declaration` guards in `type_parse.c`.
+3. Compile `stagezero/client_handler.cc`; chase the next error in DaveCC.
+4. Re-run one AdAstra sweep; drive fail count to zero.
+5. Only then wire binaries into the `adastra` DaveOS worktree and boot QEMU.

@@ -1055,36 +1055,62 @@ static void AddLambdaCaptureFields(TypeRecord* closure_type, Vector* captures,
     if (capture->is_init_capture && capture->initializer != NULL) {
       closure->lambda_has_init_capture = true;
       closure->lambda_body_needs_reanalysis = true;
-      capture->initializer = AnalyzeExpression(capture->initializer);
-      if (capture->initializer->type != NULL && capture->captured != NULL) {
-        TypeRecord* deduced = capture->initializer->type;
-        if (TypeIsReference(deduced)) {
-          deduced = deduced->next;
+      // Init-captures in a class-template member must not lock in pattern
+      // bindings.  `this->f()` can yield a concrete type while still naming the
+      // pattern base's member (CRTP `Base` vs `Base<Derived<T>>`).  Keep `auto`
+      // and leave the initializer unanalyzed so each instantiation rebinds it
+      // against the specialized class.
+      Struct* enclosing_class = NULL;
+      if (compiler->current_function != NULL &&
+          TypeIsFunction(compiler->current_function)) {
+        enclosing_class =
+            compiler->current_function->info.function.cxx_member_owner;
+      }
+      if (enclosing_class == NULL) {
+        enclosing_class = compiler->current_class_access_context;
+      }
+      bool in_class_template_pattern = false;
+      for (Struct* s = enclosing_class; s != NULL; s = s->lexical_parent) {
+        if (s->is_template || s->defining_template_scope_count > 0) {
+          in_class_template_pattern = true;
+          break;
         }
-        deduced = TypeMaterializeClassTemplateSpecialization(&compiler->syntax,
-                                                             deduced);
+      }
+      if (in_class_template_pattern && capture->captured != NULL) {
         TypeRecordDelete(capture->captured->type);
-        // A dependent initializer (`[f = std::move(op)]` inside a function
-        // template) is only a placeholder here, often plain `int`.  Record
-        // `auto` so each instantiation rebuilds the closure and deduces the
-        // field from the concrete initializer.
-        // A pack init-capture (`[...xs = args]`) keeps its pack type instead:
-        // instantiation expands the field into one element per pack argument
-        // only when the field's type names the pack.
-        bool keeps_pack_type = deduced != NULL && capture->is_pack_expansion &&
-                               !TypeContainsAuto(deduced) &&
-                               TypeContainsTemplateParameter(deduced);
-        bool placeholder = !keeps_pack_type &&
-                           (deduced == NULL || TypeIsUnknown(deduced) ||
-                            TypeContainsAuto(deduced) ||
-                            TypeContainsTemplateParameter(deduced));
-        capture->captured->type =
-            placeholder ? NewTypeRecord(kTypeAuto, kQualPlain)
-                        : TypeRecordCopy(deduced);
-        if (!placeholder) {
-          SetQualifiers(capture->captured->type,
-                        GetQualifiers(capture->captured->type) &
-                            ~(kQualConst | kQualVolatile));
+        capture->captured->type = NewTypeRecord(kTypeAuto, kQualPlain);
+      } else {
+        capture->initializer = AnalyzeExpression(capture->initializer);
+        if (capture->initializer->type != NULL && capture->captured != NULL) {
+          TypeRecord* deduced = capture->initializer->type;
+          if (TypeIsReference(deduced)) {
+            deduced = deduced->next;
+          }
+          deduced = TypeMaterializeClassTemplateSpecialization(
+              &compiler->syntax, deduced);
+          TypeRecordDelete(capture->captured->type);
+          // A dependent initializer (`[f = std::move(op)]` inside a function
+          // template) is only a placeholder here, often plain `int`.  Record
+          // `auto` so each instantiation rebuilds the closure and deduces the
+          // field from the concrete initializer.
+          // A pack init-capture (`[...xs = args]`) keeps its pack type instead:
+          // instantiation expands the field into one element per pack argument
+          // only when the field's type names the pack.
+          bool keeps_pack_type = deduced != NULL && capture->is_pack_expansion &&
+                                 !TypeContainsAuto(deduced) &&
+                                 TypeContainsTemplateParameter(deduced);
+          bool placeholder = !keeps_pack_type &&
+                             (deduced == NULL || TypeIsUnknown(deduced) ||
+                              TypeContainsAuto(deduced) ||
+                              TypeContainsTemplateParameter(deduced));
+          capture->captured->type =
+              placeholder ? NewTypeRecord(kTypeAuto, kQualPlain)
+                          : TypeRecordCopy(deduced);
+          if (!placeholder) {
+            SetQualifiers(capture->captured->type,
+                          GetQualifiers(capture->captured->type) &
+                              ~(kQualConst | kQualVolatile));
+          }
         }
       }
     }
