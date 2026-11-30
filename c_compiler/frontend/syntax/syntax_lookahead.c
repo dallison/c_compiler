@@ -184,7 +184,10 @@ static bool LookingAtCXXSpecialMemberDeclSpecifier(Lex* lex) {
 
 // Consumes leading special-member decl-specifiers and records the matching
 // flags on `parser`; `explicit` is consumed without setting a flag.
-void ApplyCXXSpecialMemberDeclSpecifiers(TypeParser* parser) {
+// Attributes may sit between those specifiers and the declarator
+// (`constexpr inline __attribute__((always_inline)) C::C(...)`).
+void ApplyCXXSpecialMemberDeclSpecifiers(TypeParser* parser,
+                                         Vector* attributes) {
   while (true) {
     if (LexMatch(parser->lex, TOK(constexpr))) {
       parser->is_constexpr = true;
@@ -201,7 +204,32 @@ void ApplyCXXSpecialMemberDeclSpecifiers(TypeParser* parser) {
     if (LexMatch(parser->lex, TOK(explicit))) {
       continue;
     }
+    if (attributes != NULL &&
+        (SyntaxParseAnyAttribute(parser->syntax, attributes) ||
+         SyntaxParseCXXAlignas(parser->syntax, attributes))) {
+      continue;
+    }
     break;
+  }
+}
+
+// Skips the decl-specifiers and attributes in front of an out-of-line
+// constructor, destructor, or conversion operator.  They may be interleaved
+// and the declarator may start on the following line.
+static void SkipSpecialMemberDefinitionPrefix(Syntax* syntax, Vector* attrs) {
+  while (true) {
+    bool progressed = false;
+    while (SyntaxParseAnyAttribute(syntax, attrs) ||
+           SyntaxParseCXXAlignas(syntax, attrs)) {
+      progressed = true;
+    }
+    while (LookingAtCXXSpecialMemberDeclSpecifier(syntax->lex)) {
+      LexNextToken(syntax->lex);
+      progressed = true;
+    }
+    if (!progressed) {
+      break;
+    }
   }
 }
 
@@ -213,15 +241,9 @@ bool CurrentLineLooksLikeSpecialMemberDefinition(Syntax* syntax) {
   LexCheckpoint start;
   LexCheckpointSave(lex, &start);
   Vector attrs = {0};
-  while (SyntaxParseAnyAttribute(syntax, &attrs)) {
-  }
-  VectorClear(&attrs);
-
-  if (CompilerIsCXX() && LookingAtCXXSpecialMemberDeclSpecifier(lex)) {
-    while (LookingAtCXXSpecialMemberDeclSpecifier(lex)) {
-      LexNextToken(lex);
-    }
-  }
+  VectorInit(&attrs);
+  SkipSpecialMemberDefinitionPrefix(syntax, &attrs);
+  AttributeListDestruct(&attrs);
   String previous;
   StringInit(&previous, NULL);
   String current;
@@ -314,12 +336,9 @@ done:
     LexCheckpoint multiline;
     LexCheckpointSave(lex, &multiline);
     Vector multiline_attrs = {0};
-    while (SyntaxParseAnyAttribute(syntax, &multiline_attrs)) {
-    }
-    VectorClear(&multiline_attrs);
-    while (LookingAtCXXSpecialMemberDeclSpecifier(lex)) {
-      LexNextToken(lex);
-    }
+    VectorInit(&multiline_attrs);
+    SkipSpecialMemberDefinitionPrefix(syntax, &multiline_attrs);
+    AttributeListDestruct(&multiline_attrs);
     FullyQualifiedIdentifier name;
     FullyQualifiedIdentifierInit(&name);
     if (SyntaxParseFullyQualifiedIdentifierWithTemplateIds(syntax, &name,

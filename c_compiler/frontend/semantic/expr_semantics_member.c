@@ -510,7 +510,8 @@ static ASTNode* FinalizeResolvedMemberReference(BinaryASTNode* node,
   }
   if (member->is_static &&
       SymbolExtraOf(member->symbol)->variable_template != NULL &&
-      member_node->template_arguments != NULL) {
+      member_node->template_arguments != NULL &&
+      (ASTNode*)node != compiler->decltype_operand) {
     ASTNode* replaced = CXXTryReplaceWithVariableTemplateValue(
         (ASTNode*)node, member->symbol, member_node->template_arguments,
         node->base.location);

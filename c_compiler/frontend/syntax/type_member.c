@@ -3446,6 +3446,13 @@ void ParseStructMembers(TypeParser* parser, Struct* str, bool is_union,
     while (SyntaxParseCXXAlignas(parser->syntax, &member_attributes) ||
            SyntaxParseAnyAttribute(parser->syntax, &member_attributes)) {
     }
+    // Attributes may precede `friend` (`[[nodiscard]] friend bool
+    // operator==(T, T);`). They appertain to that friend declaration.
+    if (CompilerIsCXX() && LexLookingAt(parser->lex, TOK(friend))) {
+      SyntaxParseFriendDeclaration(parser->syntax, str);
+      AttributeListDestruct(&member_attributes);
+      continue;
+    }
     parser->cxx_member_owner = str;
 
     if (CompilerIsCXX() && LexMatch(parser->lex, TOK(using))) {
@@ -3644,6 +3651,9 @@ void ParseStructMembers(TypeParser* parser, Struct* str, bool is_union,
       is_inline_member = CompilerIsCXX() && LexMatch(parser->lex, TOK(inline));
       parser->is_inline = is_inline_member;
     }
+    // `constexpr inline __attribute__((always_inline)) S(...)` — attributes
+    // between the decl-specifiers and a constructor or destructor name.
+    ParseInterleavedMemberAttributes(parser, &member_attributes);
     if (ParseClassSpecialMember(parser, str, tag_name, current_access,
                                 is_virtual_member, is_constexpr_member,
                                 is_consteval_member, is_explicit_member,
@@ -4131,6 +4141,8 @@ void ParseStructMembers(TypeParser* parser, Struct* str, bool is_union,
             member_template_requires_clause = NULL;
           } else if (TypeIsStructOrUnion(member_symbol->type) &&
                      member_symbol->type->info.struct_info != NULL &&
+                     member_symbol->type->info.struct_info->tag_symbol ==
+                         member_symbol &&
                      member_symbol->type->info.struct_info->lexical_parent ==
                          str) {
             // A nested class template (`template<class T> struct Inner`).

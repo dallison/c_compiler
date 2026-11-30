@@ -89,6 +89,28 @@ static ExternalDeclaratorFlow ParseSpecialExternalDeclarator(
   // The declarator carried a template-argument list and an existing variable
   // template of the same name is in scope.  Register it as a partial/explicit
   // specialization rather than treating the reused name as a redefinition.
+  // A static member variable template may be specialized with a different
+  // type and no initializer: `template<> Traits Impl::value<E>;`.
+  if (CompilerIsCXX() && sym != NULL && !TypeIsFunction(sym->type) &&
+      parser->declarator_template_arguments != NULL &&
+      syntax->parsing_template_specialization &&
+      parser->cxx_member_definition != NULL &&
+      parser->cxx_member_definition->is_static &&
+      !parser->cxx_member_definition->is_member_function &&
+      parser->cxx_member_definition->symbol != NULL &&
+      SymbolExtraOf(parser->cxx_member_definition->symbol)->variable_template !=
+          NULL) {
+    ASTNode* initializer = NULL;
+    if (LexMatch(syntax->lex, TOK(equal))) {
+      syntax->init_storage = storage;
+      initializer = SyntaxParseInitializer(syntax, sym, storage);
+    }
+    AddVariableTemplatePartialSpecialization(
+        parser, parser->cxx_member_definition->symbol,
+        parser->declarator_template_arguments, initializer, sym->type);
+    SymbolDelete(sym);
+    return FinishSkippedExternalDeclarator(parser);
+  }
   if (CompilerIsCXX() && sym != NULL && !TypeIsFunction(sym->type) &&
       parser->declarator_template_arguments != NULL &&
       (syntax->parsing_template_declaration ||
@@ -261,6 +283,18 @@ static void MatchExplicitMemberSpecialization(TypeParser* parser,
                                               ExternalDeclarator* d) {
   Syntax* syntax = parser->syntax;
   Symbol* sym = d->sym;
+  StructMember* data_member = parser->cxx_member_definition;
+  if (!TypeIsFunction(sym->type) && data_member != NULL &&
+      !data_member->is_member_function && data_member->is_static &&
+      data_member->symbol != NULL &&
+      !TypeIsFunction(data_member->symbol->type)) {
+    // `template<> const T C<X>::member = ...;` defines the static data
+    // member of the specialization C<X>.
+    sym->flags.is_explicit_specialization = true;
+    data_member->symbol->flags.is_explicit_specialization = true;
+    d->old_sym = data_member->symbol;
+    return;
+  }
   if (TypeIsFunction(sym->type) &&
       parser->declarator_template_arguments != NULL &&
       sym->type->template_arguments == NULL) {
@@ -315,7 +349,19 @@ static void MatchExplicitMemberSpecialization(TypeParser* parser,
       if (matching != NULL) {
         parser->cxx_member_definition = matching;
         d->old_sym = matching->symbol;
+        sym->flags.is_explicit_specialization = true;
+        if (matching->symbol != NULL) {
+          matching->symbol->flags.is_explicit_specialization = true;
+          if (!LexLookingAt(parser->lex, TOK(lbrace))) {
+            // `template <> void GenericTypeHandler<MessageLite>::Merge(...);`
+            // declares an out-of-line specialization: detach the primary
+            // template's out-of-class body so late/on-demand instantiation
+            // never clones `to->MergeFrom(from)` for `MessageLite`.
+            matching->symbol->value.func_defn = NULL;
+          }
+        }
       } else {
+        sym->flags.is_explicit_specialization = true;
         StructMember* specialization = NewStructMember(sym);
         specialization->is_member_function = true;
         specialization->is_static = member_head->is_static;
@@ -489,12 +535,14 @@ static void CheckExternalRedefinition(TypeParser* parser,
       parser->cxx_member_definition != NULL &&
       LexLookingAt(parser->lex, TOK(lbrace)) &&
       TypeIsFunction(old_sym->type) && TypeIsFunction(sym->type) &&
-      old_sym->type->info.function.template_origin != NULL &&
-      old_sym->type->template_arguments != NULL &&
-      sym->type->template_arguments != NULL &&
-      TemplateArgumentVectorEqual(
-          old_sym->type->template_arguments,
-          sym->type->template_arguments);
+      ((old_sym->type->info.function.template_origin != NULL &&
+        old_sym->type->template_arguments != NULL &&
+        sym->type->template_arguments != NULL &&
+        TemplateArgumentVectorEqual(
+            old_sym->type->template_arguments,
+            sym->type->template_arguments)) ||
+       (old_sym->flags.is_explicit_specialization &&
+        old_sym->type->info.function.body == NULL));
   if (distinct_member_specialization) {
     d->old_sym = NULL;
   } else if (ool_explicit_specialization_definition) {
@@ -993,7 +1041,10 @@ static ASTNode* SupplyConstexprDefaultInitializer(TypeParser* parser,
                                                   ASTNode* initializer) {
   Syntax* syntax = parser->syntax;
   // Unlike constexpr, constinit may appear on a non-defining declaration
-  // (`constinit extern int x;`); the definition carries the initializer.
+  // (`constinit extern int x;`), and a `constinit` definition without an
+  // initializer default-initializes the variable ([dcl.constinit]/2), which
+  // zero-initializes static/thread-storage scalar, pointer, and aggregate
+  // objects with no constructor call needed.
   bool constinit_declaration = sym->flags.is_constinit &&
                                !sym->flags.is_constexpr &&
                                StorageIs(storage, STO(extern));
@@ -1009,6 +1060,9 @@ static ASTNode* SupplyConstexprDefaultInitializer(TypeParser* parser,
                             syntax, sym, /*local=*/false)
                       : NULL;
     if (initializer != NULL) {
+      sym->flags.is_defined = true;
+    } else if (sym->flags.is_constinit && !sym->flags.is_constexpr &&
+               !StorageIs(storage, STO(extern))) {
       sym->flags.is_defined = true;
     } else {
       SyntaxError(syntax, sym->flags.is_constinit
@@ -1235,7 +1289,7 @@ static ASTNode* ParseCXXSpecialMemberDefinition(Syntax* syntax) {
   }
   TypeParser parser;
   TypeParserInit(&parser, syntax->lex, syntax, STO(implicit), kParsingFileScope);
-  ApplyCXXSpecialMemberDeclSpecifiers(&parser);
+  ApplyCXXSpecialMemberDeclSpecifiers(&parser, &attributes);
 
   Symbol* sym = TypeParserParseCXXSpecialMemberDeclarator(&parser);
   if (sym != NULL && attributes.length > 0) {

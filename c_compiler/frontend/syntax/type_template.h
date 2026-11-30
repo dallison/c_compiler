@@ -63,6 +63,14 @@ Symbol* TypeInstantiateFunctionTemplateWithCompletedArguments(
     struct Syntax* syntax, Symbol* templ, Vector* completed_args);
 void TypeEnsureTemplateMemberFunctionDefinition(struct Syntax* syntax,
                                                 Symbol* symbol);
+// Member bodies skipped because a class template argument was still only
+// forward-declared.  Run after the translation unit is parsed, when those
+// classes have been defined (or never will be).  Returns true when any body
+// was instantiated, which leaves new pending instantiations to compile.
+bool TypeRetryMemberBodiesAfterIncompleteClasses(struct Syntax* syntax);
+// Starts a translation unit: member bodies of specializations naming a
+// still-incomplete class wait for the retry above again.
+void TypeBeginIncompleteClassWait(void);
 // Members of class template specializations instantiated before the
 // template's out-of-class definition of them was parsed: prepare the ones
 // whose definition is now available and append them to `defined`.

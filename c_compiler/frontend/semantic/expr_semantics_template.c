@@ -1569,6 +1569,7 @@ static ASTNode* AnalyzeIdentifierMaterializeVariableTemplate(
       SymbolExtraOf(node->symbol)->variable_template == NULL ||
       node->template_arguments == NULL ||
       (node->base.flags & kASTIsDeclaration) != 0 ||
+      &node->base == compiler->decltype_operand ||
       TemplateArgumentVectorContainsTemplateParameter(
           node->template_arguments)) {
     return NULL;

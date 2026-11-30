@@ -612,6 +612,8 @@ static bool g_deferred_nested_member_bodies_inited;
  * it.  A member body cloned after its class is complete (`Box<int>::Get()`
  * instantiating its local class) must flush its own. */
 static int g_deferred_nested_member_body_scopes;
+static Vector g_late_member_bodies;
+static bool g_late_member_bodies_inited;
 
 static void EnsureDeferredNestedMemberBodies(void) {
   if (!g_deferred_nested_member_bodies_inited) {
@@ -639,6 +641,28 @@ static void FlushDeferredNestedMemberBodiesImpl(TypeParser* parser,
         body->owner->tag_symbol != NULL &&
         body->owner->tag_symbol->flags.invented) {
       VectorAppend(&kept, body);
+      g_deferred_nested_member_bodies.value.p[index] = NULL;
+      index++;
+      continue;
+    }
+    // In CRTP (`struct State : HashStateBase<State>`), `HashStateBase<State>`
+    // finishes while `State` is still incomplete (`using HashStateBase::combine`
+    // has not been parsed yet).  Wait to clone nested member bodies whose
+    // enclosing specialization arguments still name an incomplete class.
+    if (TypeTemplateArgumentsNameIncompleteClass(body->args)) {
+      if (!g_late_member_bodies_inited) {
+        VectorInit(&g_late_member_bodies);
+        g_late_member_bodies_inited = true;
+      }
+      LateMemberBody* late = calloc(1, sizeof(*late));
+      late->symbol = body->symbol;
+      late->pattern = body->template_definition;
+      late->owner = body->owner;
+      late->substitution_source = body->substitution_source;
+      late->args = body->args;
+      body->args = NULL;
+      VectorAppend(&g_late_member_bodies, late);
+      free(body);
       g_deferred_nested_member_bodies.value.p[index] = NULL;
       index++;
       continue;
@@ -712,9 +736,6 @@ static void DeferNestedMemberBody(Struct* owner, PendingMemberBody* pending,
   VectorAppend(&g_deferred_nested_member_bodies, body);
   free(pending);
 }
-
-static Vector g_late_member_bodies;
-static bool g_late_member_bodies_inited;
 
 static void LateMemberBodyDelete(LateMemberBody* late) {
   if (late->args != NULL) {
@@ -878,8 +899,10 @@ void TypeInstantiateLateMemberBodies(Syntax* syntax, Vector* defined) {
       continue;
     }
     VectorDeleteElement(&g_late_member_bodies, i);
-    if (late->symbol->type->info.function.body == NULL &&
-        late->symbol->value.func_defn == NULL) {
+    if (!late->symbol->flags.is_explicit_specialization &&
+        late->symbol->type->info.function.body == NULL &&
+        (late->symbol->value.func_defn == NULL ||
+         late->symbol->value.func_defn == definition)) {
       TypeParser parser;
       TypeParserInit(&parser, syntax->lex, syntax, STO(implicit),
                      syntax->context);
@@ -1049,6 +1072,37 @@ static bool StructHasDependentDataMember(Struct* str) {
         (TypeContainsTemplateParameter(member->symbol->type) ||
          TypeContainsAuto(member->symbol->type))) {
       return true;
+    }
+    // A closure nested inside a member function template of a class template
+    // (`Arena<U>::Create<T, Args...>`) can have no dependent data members
+    // after `U` is substituted while its `operator()` still awaits `Create`'s
+    // own instantiation (`template_parameter_base > 0`).  An inner generic
+    // lambda nested inside an outer generic lambda (`VisitAll` in `0955`)
+    // also needs its closure rebuilt when the outer `operator()` is
+    // instantiated so `access_enclosing_function` records that concrete outer
+    // `operator()` (`EnclosingInstantiatedFormal` for `decltype(key_type)`),
+    // UNLESS `enclosing` is already a concrete instantiation.
+    if (member != NULL && member->is_member_function &&
+        member->symbol != NULL && member->symbol->type != NULL &&
+        TypeIsFunction(member->symbol->type) &&
+        StringEqual(&member->symbol->name, "operator()")) {
+      Symbol* enclosing = str->access_enclosing_function;
+      bool enclosing_still_template =
+          enclosing != NULL &&
+          (enclosing->flags.is_template ||
+           (enclosing->type != NULL && TypeIsFunction(enclosing->type) &&
+            FunctionExtraOf(&enclosing->type->info.function)
+                    ->template_parameters.length > 0 &&
+            (enclosing->type->template_arguments == NULL ||
+             TemplateArgumentVectorContainsTemplateParameter(
+                 enclosing->type->template_arguments))));
+      if (FunctionExtraOf(&member->symbol->type->info.function)
+              ->template_parameter_base > 0) {
+        return true;
+      }
+      if (enclosing_still_template) {
+        return true;
+      }
     }
   }
   return false;
@@ -1435,27 +1489,62 @@ static Vector* LambdaCaptureDefiningFunctionArguments(
   return NULL;
 }
 
+static bool FunctionInstantiatesPattern(Symbol* candidate, Symbol* pattern_fn) {
+  if (candidate == NULL || pattern_fn == NULL) {
+    return false;
+  }
+  Symbol* origin = candidate->type != NULL && TypeIsFunction(candidate->type)
+                       ? candidate->type->info.function.template_origin
+                       : NULL;
+  ASTNode* pattern_body =
+      pattern_fn->type != NULL && TypeIsFunction(pattern_fn->type)
+          ? pattern_fn->type->info.function.body
+          : NULL;
+  if (candidate == pattern_fn || origin == pattern_fn ||
+      candidate->value.func_defn == pattern_fn ||
+      (origin != NULL && origin->value.func_defn == pattern_fn) ||
+      (pattern_body != NULL && origin != NULL && origin->type != NULL &&
+       TypeIsFunction(origin->type) &&
+       origin->type->info.function.body == pattern_body)) {
+    return true;
+  }
+  Struct* pattern_owner =
+      pattern_fn->type != NULL && TypeIsFunction(pattern_fn->type)
+          ? pattern_fn->type->info.function.cxx_member_owner
+          : NULL;
+  Struct* candidate_owner =
+      candidate->type != NULL && TypeIsFunction(candidate->type)
+          ? candidate->type->info.function.cxx_member_owner
+          : NULL;
+  if (pattern_owner != NULL && candidate_owner != NULL &&
+      pattern_owner->tag_symbol != NULL &&
+      pattern_owner->tag_symbol->flags.invented &&
+      candidate_owner->tag_symbol != NULL &&
+      candidate_owner->tag_symbol->flags.invented &&
+      pattern_owner->tag_name != NULL && candidate_owner->tag_name != NULL &&
+      StringEqualString(&candidate->name, &pattern_fn->name)) {
+    const char* p_name = pattern_owner->tag_name->value;
+    const char* p_dollar = strstr(p_name, "$S");
+    size_t base_len = p_dollar != NULL ? (size_t)(p_dollar - p_name)
+                                       : strlen(p_name);
+    const char* c_name = candidate_owner->tag_name->value;
+    if (strncmp(c_name, p_name, base_len) == 0 &&
+        (c_name[base_len] == '\0' ||
+         (c_name[base_len] == '$' && c_name[base_len + 1] == 'S'))) {
+      return true;
+    }
+  }
+  return false;
+}
+
 // The function being compiled is `pattern_fn` or one of its instantiations.
 static bool CurrentFunctionInstantiates(Symbol* pattern_fn) {
   if (pattern_fn == NULL || compiler->current_function == NULL ||
       !TypeIsFunction(compiler->current_function)) {
     return false;
   }
-  Symbol* current = compiler->current_function->info.function.symbol;
-  Symbol* origin = compiler->current_function->info.function.template_origin;
-  // A member function template instantiated from another instantiation's
-  // body (`Outer<F>` calling `Inner(f, body)`) can originate from a copy
-  // of the template symbol; it still shares the pattern's body.
-  ASTNode* pattern_body =
-      pattern_fn->type != NULL && TypeIsFunction(pattern_fn->type)
-          ? pattern_fn->type->info.function.body
-          : NULL;
-  return current == pattern_fn || origin == pattern_fn ||
-         (current != NULL && current->value.func_defn == pattern_fn) ||
-         (origin != NULL && origin->value.func_defn == pattern_fn) ||
-         (pattern_body != NULL && origin != NULL && origin->type != NULL &&
-          TypeIsFunction(origin->type) &&
-          origin->type->info.function.body == pattern_body);
+  return FunctionInstantiatesPattern(
+      compiler->current_function->info.function.symbol, pattern_fn);
 }
 
 static bool SymbolHasDependentAlignas(Symbol* symbol) {
@@ -1642,13 +1731,26 @@ TypeRecord* SubstituteNestedStructTemplateParameters(TypeParser* parser,
   // call members declared later (raw_hash_set::emplace_at).
   bool defer_nested_bodies =
       parser != NULL && parser->template_substitution_target != NULL;
-  // The tag symbol and the substitution caches share `copy`; the caller gets a
-  // reference of its own.
+  // Rebuilding a closure for a member function template stores the enclosing
+  // arguments on the closure so a deferred operator() call can still prepend
+  // them to its own deduced `auto` arguments.
   TypeRecord* copy = TypeRecordAdopt(TypeRecordCopy(type));
-  // The copy's operator() has no body of its own.  Ensuring it clones the
-  // lambda's pattern, which needs these member arguments after the class's.
-  if (member_closure_resubstitution && copy->template_arguments == NULL &&
-      args != NULL) {
+  bool closure_keeps_enclosing_template_base = false;
+  if (member_closure_resubstitution) {
+    for (size_t i = 0; i < from->members.length; i++) {
+      StructMember* m = from->members.value.p[i];
+      if (m != NULL && m->is_member_function && m->symbol != NULL &&
+          m->symbol->type != NULL && TypeIsFunction(m->symbol->type) &&
+          StringEqual(&m->symbol->name, "operator()") &&
+          FunctionExtraOf(&m->symbol->type->info.function)
+                  ->template_parameter_base > 0) {
+        closure_keeps_enclosing_template_base = true;
+        break;
+      }
+    }
+  }
+  if (closure_keeps_enclosing_template_base &&
+      copy->template_arguments == NULL && args != NULL) {
     copy->template_arguments = TemplateArgumentVectorCopy(args);
   }
   Struct* str = NewStruct(from->is_union);
@@ -1669,7 +1771,11 @@ TypeRecord* SubstituteNestedStructTemplateParameters(TypeParser* parser,
   // Rebuilding the closure while that function is being instantiated should
   // remember the instantiation, so a later call (from a different function
   // the lambda was passed into) can still substitute its parameters.
-  if (CurrentFunctionInstantiates(from->access_enclosing_function)) {
+  if (parser != NULL && parser->body_clone_target_function != NULL &&
+      FunctionInstantiatesPattern(parser->body_clone_target_function,
+                                  from->access_enclosing_function)) {
+    str->access_enclosing_function = parser->body_clone_target_function;
+  } else if (CurrentFunctionInstantiates(from->access_enclosing_function)) {
     Symbol* current = compiler->current_function->info.function.symbol;
     if (current != NULL && !current->flags.is_template &&
         compiler->current_function->template_arguments != NULL &&
@@ -2217,11 +2323,37 @@ TypeRecord* SubstituteNestedStructTemplateParameters(TypeParser* parser,
          FunctionExtraOf(&enclosing_function->type->info.function)
                  ->template_parameters.length > 0);
     // Only a non-template member of a class template has no argument vector
-    // of its own to carry the class parameters into the later call.  A
-    // function template already instantiates the lambda with those parameters
-    // (`decltype` of the lambda's own `auto` must stay dependent until that
-    // call).
-    if (defer_nested_bodies && !enclosing_function_template && parser != NULL &&
+    // of its own to carry the class parameters into the later call.  When an
+    // enclosing function template is being instantiated (`!enclosing_only`),
+    // clone the generic lambda's body against those enclosing arguments too:
+    // TypeFlushDeferredNestedMemberBodiesOutsideClass keeps closure bodies
+    // deferred, so leaving operator() uncloned would retain the un-rebased
+    // pattern body and drop `if constexpr` substitution of enclosing params.
+    Symbol* active_target_fn =
+        parser != NULL && parser->body_clone_target_function != NULL
+            ? parser->body_clone_target_function
+            : (compiler->current_function != NULL &&
+                       TypeIsFunction(compiler->current_function)
+                   ? compiler->current_function->info.function.symbol
+                   : NULL);
+    bool target_fn_still_template =
+        active_target_fn != NULL &&
+        (active_target_fn->flags.is_template ||
+         (active_target_fn->type != NULL &&
+          TypeIsFunction(active_target_fn->type) &&
+          FunctionExtraOf(&active_target_fn->type->info.function)
+                  ->template_parameter_count > 0 &&
+          (active_target_fn->type->template_arguments == NULL ||
+           TemplateArgumentVectorContainsTemplateParameter(
+               active_target_fn->type->template_arguments))));
+    bool instantiating_enclosing_function_template =
+        enclosing_function_template && !target_fn_still_template &&
+        (FunctionInstantiatesPattern(active_target_fn, enclosing_function) ||
+         CurrentFunctionInstantiates(enclosing_function));
+    if (defer_nested_bodies &&
+        (!enclosing_function_template ||
+         instantiating_enclosing_function_template) &&
+        parser != NULL &&
         !parser->substituting_enclosing_template_arguments_only &&
         from->tag_symbol != NULL && from->tag_symbol->flags.invented &&
         pmb->symbol != NULL && pmb->symbol->flags.is_template &&
@@ -3147,11 +3279,19 @@ static TypeRecord* InstantiateMemberFunctionType(TypeParser* parser,
     // requirement as unsatisfied.
     bool saved_trap = DiagnosticErrorTrapBegin();
     compiler->speculative_template_instantiation_depth++;
+    // A non-template member's constraint is written in the class parameter
+    // space (`Bound<init_type>::value`).  Rebasing it as if the member had
+    // its own template parameters substitutes only the enclosing prefix and
+    // leaves `::value` bound to the primary template.
+    int constraint_rebase =
+        FunctionExtraOf(&from->info.function)->template_parameter_count > 0
+            ? member_template_base
+            : 0;
     FunctionMutableExtra(&func->info.function)->associated_constraint =
         ConceptsSubstituteMemberConstraint(
             parser->syntax,
             FunctionExtraOf(&from->info.function)->associated_constraint,
-            subst_args, member_template_base,
+            subst_args, constraint_rebase,
             from->info.function.cxx_member_owner, owner);
     compiler->speculative_template_instantiation_depth--;
     DiagnosticErrorTrapEnd(saved_trap);
@@ -3324,12 +3464,30 @@ static TypeRecord* TypeInstantiateVariableTemplateTypeImpl(
     TypeParserDestruct(&parser);
     return NULL;
   }
-  if (!ConceptsConstraintSatisfied(
-          SymbolExtraOf(var_template)->variable_template->associated_constraint,
-          completed_args)) {
-    if (emit_constraint_error) {
+  Vector* partial_args = NULL;
+  ClassTemplatePartialSpecialization* partial =
+      SelectVariableTemplatePartialSpecialization(
+          &parser, var_template, completed_args, &partial_args);
+  TypeRecord* source_type = var_template->type;
+  Vector* subst_args = completed_args;
+  ConstraintExpr* constraint =
+      SymbolExtraOf(var_template)->variable_template->associated_constraint;
+  if (partial != NULL && partial->variable_type != NULL) {
+    source_type = partial->variable_type;
+    constraint = partial->associated_constraint;
+    if (partial_args != NULL) {
+      subst_args = partial_args;
+    }
+  }
+  if (!ConceptsConstraintSatisfied(constraint, subst_args)) {
+    if (emit_constraint_error && partial == NULL) {
       ReportVariableTemplateConstraintFailure(syntax, var_template,
                                               completed_args);
+    }
+    if (partial_args != NULL) {
+      VectorDeleteWithContents(partial_args,
+                               (VectorElementDestructor)TemplateArgumentDelete,
+                               /*free_element=*/false);
     }
     VectorDeleteWithContents(completed_args,
                              (VectorElementDestructor)TemplateArgumentDelete,
@@ -3338,7 +3496,12 @@ static TypeRecord* TypeInstantiateVariableTemplateTypeImpl(
     return NULL;
   }
   TypeRecord* concrete =
-      SubstituteTemplateParameters(&parser, var_template->type, completed_args);
+      SubstituteTemplateParameters(&parser, source_type, subst_args);
+  if (partial_args != NULL) {
+    VectorDeleteWithContents(partial_args,
+                             (VectorElementDestructor)TemplateArgumentDelete,
+                             /*free_element=*/false);
+  }
   VectorDeleteWithContents(completed_args,
                            (VectorElementDestructor)TemplateArgumentDelete,
                            /*free_element=*/false);
@@ -4583,7 +4746,14 @@ static TypeRecord* DecayCallArgumentTypeForDeduction(TypeRecord* formal,
   }
   TypeRecord* decayed = NULL;
   if (actual->declarator == kDeclArray) {
-    decayed = NewPointerTo(kQualPlain, TypeRecordCopy(actual->next));
+    // [basic.type.qualifier]/3: cv on an array type (a member of a const
+    // object) applies to its elements.
+    TypeRecord* element = TypeRecordCopy(actual->next);
+    Qualifiers array_cv = GetQualifiers(actual) & (kQualConst | kQualVolatile);
+    if (element != NULL && array_cv != 0) {
+      SetQualifiers(element, GetQualifiers(element) | array_cv);
+    }
+    decayed = NewPointerTo(kQualPlain, element);
   } else if (actual->declarator == kDeclFunction) {
     decayed = NewPointerTo(kQualPlain, TypeRecordCopy(actual));
   }
@@ -5478,7 +5648,8 @@ typedef struct {
   int depth;
 } LambdaBodyEnclosingUse;
 
-static bool ClosureBodyDependsOnEnclosingTemplate(Struct* closure, int depth);
+static bool ClosureBodyDependsOnEnclosingTemplate(Struct* closure, int own_base,
+                                                  int own_limit, int depth);
 
 static bool NoteLambdaBodyEnclosingTemplate(ASTNode* node, void* data,
                                             int child_id, VisitorMode mode) {
@@ -5504,6 +5675,30 @@ static bool NoteLambdaBodyEnclosingTemplate(ASTNode* node, void* data,
          FunctionExtraOf(&named->symbol->type->info.function)
                  ->template_parameter_count > 0)) {
       names_other_function_template = true;
+    }
+  } else if (node->op == AST_OP(structmember)) {
+    StructMember* member = ((StructMemberASTNode*)node)->member;
+    if (member != NULL && member->symbol != NULL &&
+        member->symbol->type != NULL && TypeIsFunction(member->symbol->type) &&
+        (member->symbol->flags.is_template ||
+         member->symbol->type->info.function.template_origin != NULL ||
+         FunctionExtraOf(&member->symbol->type->info.function)
+                 ->template_parameter_count > 0)) {
+      names_other_function_template = true;
+    }
+  } else if (node->op == AST_OP(dot) || node->op == AST_OP(arrow)) {
+    ASTNode* right = ((BinaryASTNode*)node)->right;
+    if (right != NULL && right->op == AST_OP(structmember)) {
+      StructMember* member = ((StructMemberASTNode*)right)->member;
+      if (member != NULL && member->symbol != NULL &&
+          member->symbol->type != NULL &&
+          TypeIsFunction(member->symbol->type) &&
+          (member->symbol->flags.is_template ||
+           member->symbol->type->info.function.template_origin != NULL ||
+           FunctionExtraOf(&member->symbol->type->info.function)
+                   ->template_parameter_count > 0)) {
+        names_other_function_template = true;
+      }
     }
   }
   if (!names_other_function_template) {
@@ -5539,6 +5734,16 @@ static bool NoteLambdaBodyEnclosingTemplate(ASTNode* node, void* data,
             &use->found, 0);
       }
     }
+  } else if (node->op == AST_OP(structmember)) {
+    StructMemberASTNode* member_node = (StructMemberASTNode*)node;
+    if (member_node->template_arguments != NULL) {
+      for (size_t i = 0;
+           i < member_node->template_arguments->length && !use->found; i++) {
+        NoteEnclosingTemplateParameterInArgument(
+            member_node->template_arguments->value.p[i], use->own_base,
+            use->own_limit, &use->found, 0);
+      }
+    }
   } else if (node->op == AST_OP(vardecl)) {
     VariableDeclarationASTNode* decl = (VariableDeclarationASTNode*)node;
     if (decl->symbol != NULL) {
@@ -5554,6 +5759,7 @@ static bool NoteLambdaBodyEnclosingTemplate(ASTNode* node, void* data,
     return !((LambdaBodyEnclosingUse*)data)->found;
   }
   if (ClosureBodyDependsOnEnclosingTemplate(node->type->info.struct_info,
+                                            use->own_base, use->own_limit,
                                             use->depth + 1)) {
     use->found = true;
   }
@@ -5561,6 +5767,7 @@ static bool NoteLambdaBodyEnclosingTemplate(ASTNode* node, void* data,
 }
 
 static bool FunctionBodyDependsOnEnclosingTemplate(Symbol* function,
+                                                   int own_base, int own_limit,
                                                    int depth) {
   if (function == NULL || function->type == NULL ||
       !TypeIsFunction(function->type)) {
@@ -5574,23 +5781,16 @@ static bool FunctionBodyDependsOnEnclosingTemplate(Symbol* function,
   if (body == NULL) {
     return false;
   }
-  TypeRecord* func = function->type;
-  int own_base = FunctionExtraOf(&func->info.function)->template_parameter_base;
-  int own_count =
-      FunctionExtraOf(&func->info.function)->template_parameter_count;
-  if (own_count <= 0) {
-    own_count =
-        (int)FunctionExtraOf(&func->info.function)->template_parameters.length;
-  }
   LambdaBodyEnclosingUse use = {.own_base = own_base,
-                                .own_limit = own_base + own_count,
+                                .own_limit = own_limit,
                                 .found = false,
                                 .depth = depth};
   ASTNodeVisit(body, NoteLambdaBodyEnclosingTemplate, 0, &use);
   return use.found;
 }
 
-static bool ClosureBodyDependsOnEnclosingTemplate(Struct* closure, int depth) {
+static bool ClosureBodyDependsOnEnclosingTemplate(Struct* closure, int own_base,
+                                                  int own_limit, int depth) {
   if (closure == NULL || depth > 8) {
     return false;
   }
@@ -5600,7 +5800,31 @@ static bool ClosureBodyDependsOnEnclosingTemplate(Struct* closure, int depth) {
         member->symbol == NULL) {
       continue;
     }
-    if (FunctionBodyDependsOnEnclosingTemplate(member->symbol, depth)) {
+    int base = own_base;
+    int limit = own_limit;
+    if (member->symbol->type != NULL && TypeIsFunction(member->symbol->type)) {
+      int inner_base = FunctionExtraOf(&member->symbol->type->info.function)
+                           ->template_parameter_base;
+      int inner_count = FunctionExtraOf(&member->symbol->type->info.function)
+                            ->template_parameter_count;
+      if (inner_count <= 0) {
+        inner_count =
+            (int)FunctionExtraOf(&member->symbol->type->info.function)
+                ->template_parameters.length;
+      }
+      if (base < 0) {
+        base = inner_base;
+        limit = inner_base + inner_count;
+      } else if (inner_count > 0 && inner_base + inner_count > limit) {
+        limit = inner_base + inner_count;
+      }
+    }
+    if (base < 0) {
+      base = 0;
+      limit = 0;
+    }
+    if (FunctionBodyDependsOnEnclosingTemplate(member->symbol, base, limit,
+                                               depth)) {
       return true;
     }
   }
@@ -5608,7 +5832,20 @@ static bool ClosureBodyDependsOnEnclosingTemplate(Struct* closure, int depth) {
 }
 
 bool LambdaCallOperatorBodyDependsOnEnclosingTemplate(Symbol* call_operator) {
-  return FunctionBodyDependsOnEnclosingTemplate(call_operator, 0);
+  if (call_operator == NULL || call_operator->type == NULL ||
+      !TypeIsFunction(call_operator->type)) {
+    return false;
+  }
+  TypeRecord* func = call_operator->type;
+  int own_base = FunctionExtraOf(&func->info.function)->template_parameter_base;
+  int own_count =
+      FunctionExtraOf(&func->info.function)->template_parameter_count;
+  if (own_count <= 0) {
+    own_count =
+        (int)FunctionExtraOf(&func->info.function)->template_parameters.length;
+  }
+  return FunctionBodyDependsOnEnclosingTemplate(call_operator, own_base,
+                                                own_base + own_count, 0);
 }
 
 /* True if any non-static data member of `str` still has a template-dependent
@@ -5648,7 +5885,8 @@ bool StructContainsTemplateParameter(Struct* str) {
       return true;
     }
   }
-  if (is_lambda_closure && ClosureBodyDependsOnEnclosingTemplate(str, 0)) {
+  if (is_lambda_closure &&
+      ClosureBodyDependsOnEnclosingTemplate(str, -1, -1, 0)) {
     return true;
   }
   return false;
@@ -7934,12 +8172,14 @@ static bool PartialOrderingReferenceTieLoses(TypeRecord* specialized_type,
 /* True if `specialized`'s parameter patterns can deduce `general`
  * ([temp.deduct.partial]).  Each of `specialized`'s template parameters acts
  * as a unique type on the argument side, so a repeated parameter (`It, It`)
- * is a tighter pattern than an independent one (`It, Pred`).  Parameter packs
- * are left unordered; a pack on either side is not at least as specialized.
- * A dependent member typedef (`type_identity<T>::type`) is not that parameter,
- * so it does not satisfy a plain `T` pattern; the reverse is a non-deduced
- * context and still succeeds.  That orders `f(T*, T*)` ahead of
- * `f(T*, type_identity<T>::type*)` when both are exact matches. */
+ * is a tighter pattern than an independent one (`It, Pred`).  A parameter
+ * list with no pack is more specialized than the same list followed by a
+ * pack (`f(true_type, K&&)` over `f(true_type, K&&, Args&&...)`).  Two packs
+ * stay unordered.  A dependent member typedef (`type_identity<T>::type`) is
+ * not that parameter, so it does not satisfy a plain `T` pattern; the
+ * reverse is a non-deduced context and still succeeds.  That orders
+ * `f(T*, T*)` ahead of `f(T*, type_identity<T>::type*)` when both are exact
+ * matches. */
 static bool FunctionParametersAtLeastAsSpecialized(Symbol* specialized,
                                                    Symbol* general) {
   TypeRecord* sfunc = FunctionTemplatePatternFunctionType(specialized);
@@ -7947,17 +8187,39 @@ static bool FunctionParametersAtLeastAsSpecialized(Symbol* specialized,
   if (sfunc == NULL || gfunc == NULL) {
     return false;
   }
-  if (sfunc->info.function.prototype.length !=
-      gfunc->info.function.prototype.length) {
-    return false;
-  }
-  for (size_t i = 0; i < sfunc->info.function.prototype.length; i++) {
+  size_t slen = sfunc->info.function.prototype.length;
+  size_t glen = gfunc->info.function.prototype.length;
+  size_t common = slen < glen ? slen : glen;
+  size_t i = 0;
+  for (; i < common; i++) {
     Symbol* sparam = sfunc->info.function.prototype.value.p[i];
     Symbol* gparam = gfunc->info.function.prototype.value.p[i];
     if (sparam == NULL || gparam == NULL || sparam->flags.is_parameter_pack ||
         gparam->flags.is_parameter_pack) {
-      return false;
+      break;
     }
+  }
+  bool specialized_pack =
+      i < slen &&
+      sfunc->info.function.prototype.value.p[i] != NULL &&
+      ((Symbol*)sfunc->info.function.prototype.value.p[i])
+          ->flags.is_parameter_pack &&
+      i + 1 == slen;
+  bool general_pack =
+      i < glen &&
+      gfunc->info.function.prototype.value.p[i] != NULL &&
+      ((Symbol*)gfunc->info.function.prototype.value.p[i])
+          ->flags.is_parameter_pack &&
+      i + 1 == glen;
+  bool specialized_done = i == slen;
+  bool general_done = i == glen;
+  // A trailing pack is a more general parameter list.  The function without
+  // that pack is at least as specialized; the function that has it is not.
+  if (specialized_pack && general_done) {
+    return false;
+  }
+  if (!(specialized_done && (general_done || general_pack))) {
+    return false;
   }
   int saved_base = g_deduce_template_parameter_base;
   bool saved_defer = g_deduce_defer_bare_member;
@@ -7968,9 +8230,9 @@ static bool FunctionParametersAtLeastAsSpecialized(Symbol* specialized,
   Vector* args =
       NewFunctionTemplateDeductionArguments(gfunc, NULL, &explicit_arg_count);
   bool ok = args != NULL;
-  for (size_t i = 0; ok && i < gfunc->info.function.prototype.length; i++) {
-    Symbol* gparam = gfunc->info.function.prototype.value.p[i];
-    Symbol* sparam = sfunc->info.function.prototype.value.p[i];
+  for (size_t p = 0; ok && p < i; p++) {
+    Symbol* gparam = gfunc->info.function.prototype.value.p[p];
+    Symbol* sparam = sfunc->info.function.prototype.value.p[p];
     if (TypeChainHasDependentMemberName(sparam->type) &&
         !TypeChainHasDependentMemberName(gparam->type)) {
       ok = false;
@@ -11853,8 +12115,15 @@ static void InstantiateTemplateFriendFunctionsImpl(TypeParser* parser,
                constraints_satisfied &&
                !PendingTemplateInstantiationHasAsmName(SymbolAsmName(sym))) {
       if (sym->flags.is_template) {
+        bool saved_substitution_failed = parser->template_substitution_failed;
+        bool saved_enclosing_only =
+            parser->substituting_enclosing_template_arguments_only;
+        parser->substituting_enclosing_template_arguments_only = true;
         sym->type->info.function.body = CloneTemplateFunctionBody(
             parser, ftpl->type, sym->type, args);
+        parser->template_substitution_failed = saved_substitution_failed;
+        parser->substituting_enclosing_template_arguments_only =
+            saved_enclosing_only;
         sym->type->info.function.definition = true;
         sym->flags.is_defined = true;
         if (sym->type->info.function.is_inline) {

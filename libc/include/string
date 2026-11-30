@@ -33,6 +33,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <type_traits>
+// libc++ declares the <cctype> names from <string>. Code written against that
+// library calls isalnum and the rest without including <cctype> itself.
+#include <cctype>
 
 #if __cplusplus >= 202002L
 #define __DAVECC_STRING_CONSTEXPR constexpr

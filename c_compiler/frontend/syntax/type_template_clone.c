@@ -1213,7 +1213,7 @@ static void FinishClonedConstexprDefaultInitializer(
     node->flags &= ~kASTAnalyzed;
     return;
   }
-  if (!symbol->flags.is_constexpr && !symbol->flags.is_constinit) {
+  if (!symbol->flags.is_constexpr) {
     return;
   }
   if (symbol->type != NULL &&
@@ -1222,9 +1222,7 @@ static void FinishClonedConstexprDefaultInitializer(
     return;
   }
   SyntaxError(clone->parser->syntax,
-              symbol->flags.is_constinit
-                  ? "constinit variable requires an initializer"
-                  : "constexpr variable requires an initializer");
+              "constexpr variable requires an initializer");
 }
 
 static bool RewriteClonedBodySymbolVisitor(ASTNode* node, void* data,
@@ -4495,7 +4493,10 @@ static ASTNode* NewClonedDependentConstructorCall(TypeRecord* record,
       NewString(record->info.struct_info->tag_name->value), NULL, location);
   ASTNode* member_access =
       NewBinaryASTNode(AST_OP(dot), NULL, location, receiver, member);
-  return NewVectorASTNode(AST_OP(call), NULL, location, member_access, actuals);
+  ASTNode* call =
+      NewVectorASTNode(AST_OP(call), NULL, location, member_access, actuals);
+  call->flags |= kASTDependentFunctorCall;
+  return call;
 }
 
 static StructMember* FindStaticNonTemplateCopyConstruct(Struct* str) {
@@ -4580,6 +4581,52 @@ static ASTNode* NewClonedAggregateValueInitialization(
       NewIdentifierASTNode(storage, location), location,
       NewBracedInitializerASTNode(NewVector(), NULL, location));
   return NewBinaryASTNode(AST_OP(assign), type, location, receiver, literal);
+}
+
+// The values a braced `new` initializer's pack expansion `init` expands to in
+// this instantiation, or NULL while the pack is unresolved.  A pack already
+// bound to the instantiated function's (non-pack) formals, or to a single
+// mapped symbol, is returned in a new vector the caller deletes through
+// `*owned`.
+static Vector* ClonedNewInitializerPackReplacements(
+    TemplateFunctionBodyClone* clone, ASTNode* init, Symbol** pack_symbol_out,
+    Vector** owned) {
+  *owned = NULL;
+  bool multiple_packs = false;
+  Symbol* pack_symbol =
+      PackExpansionExpressionSymbol(clone, init, &multiple_packs);
+  *pack_symbol_out = pack_symbol;
+  if (pack_symbol == NULL) {
+    return NULL;
+  }
+  Vector* replacements = MapFindPointerKey(&clone->pack_symbol_map, pack_symbol);
+  if ((replacements == NULL || replacements->length == 0) &&
+      clone->to_func != NULL && TypeIsFunction(clone->to_func)) {
+    Vector* matched = NewVector();
+    for (size_t fi = 0; fi < clone->to_func->info.function.prototype.length;
+         fi++) {
+      Symbol* formal = clone->to_func->info.function.prototype.value.p[fi];
+      if (formal != NULL && !formal->flags.is_parameter_pack &&
+          StringEqualString(&formal->name, &pack_symbol->name)) {
+        VectorAppend(matched, formal);
+      }
+    }
+    if (matched->length != 0) {
+      *owned = matched;
+      return matched;
+    }
+    VectorDelete(matched);
+  }
+  if (replacements == NULL) {
+    Symbol* single = MapFindPointerKey(&clone->symbol_map, pack_symbol);
+    if (single != NULL && !single->flags.is_parameter_pack) {
+      Vector* matched = NewVector();
+      VectorAppend(matched, single);
+      *owned = matched;
+      return matched;
+    }
+  }
+  return replacements;
 }
 
 /* Rewrite a deferred `new` initializer (parsed as an assignment while T was
@@ -4713,8 +4760,44 @@ static ASTNode* RewriteClonedDependentNewInitializer(
   if (assign->right != NULL && assign->right->op == AST_OP(braced_init)) {
     BracedInitializerASTNode* braced =
         (BracedInitializerASTNode*)assign->right;
+    // Every pack must be expandable before any entry is consumed: leaving
+    // the list half-moved makes the next clone of this node read NULLs.
     for (size_t i = 0; i < braced->initializers->length; i++) {
-      VectorAppend(actuals, ASTNodeMove(braced->initializers->value.p[i]));
+      ASTNode* init = braced->initializers->value.p[i];
+      if (init != NULL && (init->flags & kASTPackExpansion) != 0) {
+        Symbol* pack_symbol = NULL;
+        Vector* matched_formals = NULL;
+        Vector* replacements = ClonedNewInitializerPackReplacements(
+            clone, init, &pack_symbol, &matched_formals);
+        if (matched_formals != NULL) {
+          VectorDelete(matched_formals);
+        }
+        if (replacements == NULL) {
+          VectorDelete(actuals);
+          return node;
+        }
+      }
+    }
+    for (size_t i = 0; i < braced->initializers->length; i++) {
+      ASTNode* init = braced->initializers->value.p[i];
+      if (init != NULL && (init->flags & kASTPackExpansion) != 0) {
+        Symbol* pack_symbol = NULL;
+        Vector* matched_formals = NULL;
+        Vector* replacements = ClonedNewInitializerPackReplacements(
+            clone, init, &pack_symbol, &matched_formals);
+        for (size_t j = 0; j < replacements->length; j++) {
+          VectorAppend(actuals,
+                       ClonePackExpansionPattern(clone, init, pack_symbol,
+                                                 replacements->value.p[j], j));
+        }
+        if (matched_formals != NULL) {
+          VectorDelete(matched_formals);
+        }
+        ASTNodeDelete(init);
+        braced->initializers->value.p[i] = NULL;
+      } else {
+        VectorAppend(actuals, ASTNodeMove(braced->initializers->value.p[i]));
+      }
     }
     ASTNodeDelete(assign->right);
   } else if (assign->right != NULL &&
@@ -4882,7 +4965,8 @@ static Symbol* FindClonedOwnerMemberSymbol(TemplateFunctionBodyClone* clone,
                                  : NULL;
     if (concrete != NULL && concrete->symbol != NULL &&
         concrete->is_static == original->is_static &&
-        concrete->is_member_function == original->is_member_function) {
+        concrete->is_member_function == original->is_member_function &&
+        StringEqualString(&concrete->symbol->name, &source->name)) {
       return concrete->symbol;
     }
     concrete = FindClonedConcreteMember(clone->to_owner, original);
@@ -6989,6 +7073,22 @@ static ASTNode* ApplyResolvedDependentMember(
         return access;
       }
     }
+    // `decltype(T::member)` names a non-static data member with no object.
+    // The declared type is what decltype reports, including a member found
+    // only on a base.  Leaving this unresolved baked the enclosing class, so
+    // `T::_internal_metadata_` had type `T`.
+    if (member != NULL && member->symbol != NULL &&
+        member->symbol->type != NULL && !member->is_static &&
+        !member->is_member_function &&
+        !StorageIs(member->symbol->storage, STO(typedef))) {
+      id->symbol = member->symbol;
+      ASTNodeSetType(node, member->symbol->type);
+      node->flags &= ~kASTDependentQualifiedName;
+      node->flags |= kASTUnparenthesizedDecltypeEntity;
+      node->value_category = kValueCategoryLvalue;
+      TypeRecordDelete(concrete);
+      return node;
+    }
     if (member != NULL && member->symbol != NULL && !member->is_static &&
         member->is_member_function && member->overload_next == NULL &&
         ((node->flags & kASTNeedAddress) != 0 ||
@@ -7157,12 +7257,23 @@ static ASTNode* ResolveCurrentInstantiationMember(
 static ASTNode* ResolveDependentQualifiedValueName(
     TemplateFunctionBodyClone* clone, IdentifierASTNode* id,
     ASTNode* node) {
-  if ((node->flags & kASTDependentQualifiedName) == 0 || id->symbol == NULL ||
-      id->symbol->type == NULL ||
-      TypeDependentOf(id->symbol->type)->dependent_member_name == NULL ||
-      (id->symbol->type->template_parameter_index < 0 &&
-       id->symbol->type->template_origin == NULL &&
-       !TypeContainsTemplateParameter(id->symbol->type))) {
+  // A baked `Trait<Args>::value` can already name a concrete class (a
+  // typedef such as `false_type`, with no template parameter left) while the
+  // member is still pending.  Resolving only while the scope looks dependent
+  // left the identifier `value` typed as that class.
+  if (id->symbol == NULL || id->symbol->type == NULL ||
+      TypeDependentOf(id->symbol->type)->dependent_member_name == NULL) {
+    return NULL;
+  }
+  // Without the qualified-name flag, only the pending member itself
+  // qualifies; a variable whose type is `Traits<A>::rebind_alloc<T*>` is
+  // not a reference to `rebind_alloc`.
+  if ((node->flags & kASTDependentQualifiedName) == 0 &&
+      (!TypeIsStructOrUnion(id->symbol->type) ||
+       id->symbol->flags.is_local || id->symbol->flags.is_argument ||
+       !StringEqualString(
+           &id->symbol->name,
+           TypeDependentOf(id->symbol->type)->dependent_member_name))) {
     return NULL;
   }
   if (TypeIsCurrentInstantiationMember(id->symbol->type)) {
@@ -7267,9 +7378,6 @@ static ASTNode* ResolveDependentQualifiedValueName(
     node->flags &= ~kASTAnalyzed;
     ASTNodeClearType(node);
     return node;
-  }
-  if (concrete != NULL && TypeContainsTemplateParameter(concrete)) {
-    return BakePartialDependentQualifiedName(id, node, concrete);
   }
   if (concrete != NULL) {
     return BakePartialDependentQualifiedName(id, node, concrete);
@@ -8163,6 +8271,7 @@ static ASTNode* RewriteDependentNewAllocation(
   return NULL;
 }
 
+static bool ExpressionContainsUndeducedAuto(ASTNode* node);
 static bool CallActualsContainUndeducedAuto(VectorASTNode* call);
 
 /* After pack-expanding a cloned call's actuals, either re-analyze the call
@@ -8216,7 +8325,8 @@ static ASTNode* ReanalyzeExpandedClonedCall(
   // A constructor argument can mention a range-for variable that is still
   // `auto` (`string_view((base + item.text_end) - end)`).  Resolving it now
   // type-checks that member as auto.  Retry after deduction.
-  if (CallActualsContainUndeducedAuto((VectorASTNode*)node)) {
+  if (CallActualsContainUndeducedAuto((VectorASTNode*)node) ||
+      (call->left != NULL && ExpressionContainsUndeducedAuto(call->left))) {
     node->flags |= kASTDependentFunctorCall;
     return node;
   }
@@ -8499,13 +8609,22 @@ static bool UndeducedAutoVisitor(ASTNode* node, void* data, int child_id,
   if (mode != kVisitPreChildren || node == NULL || found == NULL || *found) {
     return data == NULL || !*(bool*)data;
   }
-  if (node->type != NULL && TypeContainsAuto(node->type)) {
+  if (node->op == AST_OP(structmember)) {
+    return data == NULL || !*(bool*)data;
+  }
+  bool unspecialized_function =
+      node->type != NULL && TypeIsFunction(node->type) &&
+      node->op == AST_OP(identifier) &&
+      ((IdentifierASTNode*)node)->symbol != NULL &&
+      ((IdentifierASTNode*)node)->symbol->flags.is_template;
+  if (!unspecialized_function && node->type != NULL &&
+      TypeContainsAuto(node->type)) {
     *found = true;
     return data == NULL || !*(bool*)data;
   }
   if (node->op == AST_OP(identifier)) {
     Symbol* symbol = ((IdentifierASTNode*)node)->symbol;
-    if (symbol != NULL && symbol->type != NULL &&
+    if (symbol != NULL && !symbol->flags.is_template && symbol->type != NULL &&
         TypeContainsAuto(symbol->type)) {
       *found = true;
     }
@@ -8559,11 +8678,27 @@ static ASTNode* ReanalyzeClonedDependentFunctorCall(
             id->template_arguments)) {
       return node;
     }
+    if ((call->left->flags & kASTDependentQualifiedName) != 0 &&
+        id->symbol != NULL && id->symbol->type != NULL &&
+        TypeDependentOf(id->symbol->type)->dependent_member_name != NULL &&
+        TypeContainsTemplateParameter(id->symbol->type)) {
+      return node;
+    }
+  } else if (call->left != NULL &&
+             (call->left->op == AST_OP(dot) ||
+              call->left->op == AST_OP(arrow))) {
+    ASTNode* right = ((BinaryASTNode*)call->left)->right;
+    if (right != NULL && right->op == AST_OP(structmember) &&
+        TemplateArgumentVectorContainsTemplateParameter(
+            ((StructMemberASTNode*)right)->template_arguments)) {
+      return node;
+    }
   }
   // `auto* rep = ...; Buf(rep)` is cloned before `rep` is deduced.  Resolving
   // the constructor now diagnoses a conversion from `auto*` and sticks.  Leave
   // the call until DeduceClonedAutoLocalVisitor has replaced the placeholder.
-  if (CallActualsContainUndeducedAuto(call)) {
+  if (CallActualsContainUndeducedAuto(call) ||
+      (call->left != NULL && ExpressionContainsUndeducedAuto(call->left))) {
     return node;
   }
   if (call->children != NULL) {
@@ -9474,7 +9609,8 @@ static ASTNode* ReanalyzeClonedResolvedCall(
       ASTNodeSubtreeContainsPackExpansion((ASTNode*)call)) {
     return node;
   }
-  if (CallActualsContainUndeducedAuto(call)) {
+  if (CallActualsContainUndeducedAuto(call) ||
+      (call->left != NULL && ExpressionContainsUndeducedAuto(call->left))) {
     return node;
   }
   // Member-function-template bodies are cloned when the enclosing class is
@@ -10543,6 +10679,11 @@ static bool RefreshClonedIdentifierTypeVisitor(ASTNode* node, void* data,
       (node->type == NULL || TypeContainsAuto(node->type))) {
     ASTNodeSetType(node, symbol->type);
     node->flags &= ~kASTAnalyzed;
+    if (node->parent != NULL && node->parent->op == AST_OP(call) &&
+        ((VectorASTNode*)node->parent)->left == node) {
+      node->parent->flags |= kASTDependentFunctorCall;
+      node->parent->flags &= ~kASTAnalyzed;
+    }
   }
   return true;
 }
@@ -10841,10 +10982,14 @@ static ASTNode* CloneTemplateFunctionBodyImpl(TypeParser* parser,
   clone.to_owner = CloneFunctionMemberOwner(to);
   // `Init<Arg>` in `MB<T>::VP<M, B>` numbers `[T, M, B, Arg]`.  Cloned into
   // `MB<int>::VP`, still a template, it numbers `[M, B, Arg]`: only `T` is
-  // bound, so `M` and `B` move down with `Arg` rather than `Arg` alone.
+  // bound, so `M` and `B` move down with `Arg` rather than `Arg` alone.  The
+  // same holds when a generic lambda inside `C<U>::f<T, Args...>` is rebased
+  // onto `[U]` while `f` is still a template: `to_base` holds `[T, Args...]`.
   int to_base = FunctionExtraOf(&to->info.function)->template_parameter_base;
   if (to_base > 0 && to_base < clone.rebase_template_parameter_base &&
-      clone.to_owner != NULL && clone.to_owner->is_template) {
+      ((clone.to_owner != NULL && clone.to_owner->is_template) ||
+       (clone.to_owner != NULL && clone.to_owner->tag_symbol != NULL &&
+        clone.to_owner->tag_symbol->flags.invented))) {
     clone.rebase_template_parameter_base -= to_base;
   }
   clone.substitution_source =
@@ -11892,9 +12037,85 @@ static Symbol* MemberTemplateDefinitionWithBody(Symbol* templ) {
   return found != NULL ? found : templ;
 }
 
+static Vector g_bodies_blocked_on_incomplete_class;
+static bool g_bodies_blocked_on_incomplete_class_ready;
+
+static void RememberMemberBodyBlockedOnIncompleteClass(Symbol* symbol) {
+  if (!g_bodies_blocked_on_incomplete_class_ready) {
+    VectorInit(&g_bodies_blocked_on_incomplete_class);
+    g_bodies_blocked_on_incomplete_class_ready = true;
+  }
+  for (size_t i = 0; i < g_bodies_blocked_on_incomplete_class.length; i++) {
+    if (g_bodies_blocked_on_incomplete_class.value.p[i] == symbol) {
+      return;
+    }
+  }
+  VectorAppend(&g_bodies_blocked_on_incomplete_class, symbol);
+}
+
+// Set once the translation unit is parsed: a class still incomplete then
+// (a pimpl `Ptr<Impl>`) never will be, so its members are not held back.
+static bool g_incomplete_class_wait_over;
+
+static bool MemberBodyBlockedOnIncompleteClass(Symbol* symbol) {
+  if (g_incomplete_class_wait_over || symbol == NULL || symbol->type == NULL ||
+      !TypeIsFunction(symbol->type)) {
+    return false;
+  }
+  Struct* owner = symbol->type->info.function.cxx_member_owner;
+  if (owner == NULL || owner->tag_symbol == NULL ||
+      owner->tag_symbol->type == NULL) {
+    return false;
+  }
+  return TypeTemplateArgumentsNameIncompleteClass(
+      owner->tag_symbol->type->template_arguments);
+}
+
+bool TypeRetryMemberBodiesAfterIncompleteClasses(Syntax* syntax) {
+  if (!g_bodies_blocked_on_incomplete_class_ready) {
+    g_incomplete_class_wait_over = true;
+    return false;
+  }
+  bool any = false;
+  while (g_bodies_blocked_on_incomplete_class.length > 0) {
+    Vector batch = g_bodies_blocked_on_incomplete_class;
+    VectorInit(&g_bodies_blocked_on_incomplete_class);
+    bool instantiated = false;
+    for (size_t i = 0; i < batch.length; i++) {
+      Symbol* symbol = batch.value.p[i];
+      if (MemberBodyBlockedOnIncompleteClass(symbol)) {
+        RememberMemberBodyBlockedOnIncompleteClass(symbol);
+        continue;
+      }
+      instantiated = true;
+      TypeEnsureTemplateMemberFunctionDefinition(syntax, symbol);
+    }
+    VectorDestruct(&batch);
+    any = any || instantiated;
+    if (!instantiated) {
+      g_incomplete_class_wait_over = true;
+    }
+  }
+  // Code generation still references members; nothing is left to wait for.
+  g_incomplete_class_wait_over = true;
+  return any;
+}
+
+void TypeBeginIncompleteClassWait(void) {
+  g_incomplete_class_wait_over = false;
+}
+
 void TypeEnsureTemplateMemberFunctionDefinition(Syntax* syntax, Symbol* symbol) {
   if (symbol == NULL || symbol->type == NULL ||
       !TypeIsFunction(symbol->type)) {
+    return;
+  }
+  // `MapField<Entry, ..., Value>::GetPrototypeImpl` is referenced from the
+  // specialization's vtable while `Entry` is still forward-declared.
+  // Instantiating the body now cannot see `Entry::internal_default_instance`.
+  // The end of the translation unit retries once the class is defined.
+  if (MemberBodyBlockedOnIncompleteClass(symbol)) {
+    RememberMemberBodyBlockedOnIncompleteClass(symbol);
     return;
   }
   // A declaration-only explicit specialization is supplied by another

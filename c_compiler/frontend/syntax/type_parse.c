@@ -770,6 +770,30 @@ static TypeRecord* TryParseCXXDecltypeNestedMember(TypeParser* parser) {
   return TypeRecordCopy(current_type);
 }
 
+// Declared type of a class member named by an unparenthesized decltype
+// operand.  A static variable template may be specialized with a different
+// type (`template<> Traits Impl::value<int>`), which is the type decltype
+// reports, not the primary template's type.
+static TypeRecord* DeclaredMemberTypeForDecltype(Syntax* syntax,
+                                                StructMember* member,
+                                                Vector* template_arguments) {
+  if (member == NULL || member->symbol == NULL ||
+      member->symbol->type == NULL) {
+    return NULL;
+  }
+  if (member->is_static &&
+      SymbolExtraOf(member->symbol)->variable_template != NULL &&
+      template_arguments != NULL &&
+      !TemplateArgumentVectorContainsTemplateParameter(template_arguments)) {
+    TypeRecord* specialized = TypeInstantiateVariableTemplateType(
+        syntax, member->symbol, template_arguments);
+    if (specialized != NULL) {
+      return specialized;
+    }
+  }
+  return TypeRecordCopy(member->symbol->type);
+}
+
 static TypeRecord* ParseCXXDecltypeSpecifier(TypeParser* parser) {
   LexNextToken(parser->lex);
   SyntaxNeedBracket(parser->syntax, TOK(lparen), TC(type));
@@ -848,7 +872,20 @@ static TypeRecord* ParseCXXDecltypeSpecifier(TypeParser* parser) {
 
   TypeRecord* result = NULL;
   if (declared_symbol != NULL) {
-    result = TypeRecordCopy(declared_symbol->type);
+    Vector* id_template_arguments =
+        expr->op == AST_OP(identifier)
+            ? ((IdentifierASTNode*)expr)->template_arguments
+            : NULL;
+    if (SymbolExtraOf(declared_symbol)->variable_template != NULL &&
+        id_template_arguments != NULL &&
+        !TemplateArgumentVectorContainsTemplateParameter(
+            id_template_arguments)) {
+      result = TypeInstantiateVariableTemplateType(
+          parser->syntax, declared_symbol, id_template_arguments);
+    }
+    if (result == NULL) {
+      result = TypeRecordCopy(declared_symbol->type);
+    }
   } else if (dependent_context &&
              expr != NULL &&
              (defer_unparenthesized_entity ||
@@ -873,24 +910,42 @@ static TypeRecord* ParseCXXDecltypeSpecifier(TypeParser* parser) {
       SyntaxError(parser->syntax, "Invalid expression in decltype");
       result = NewTypeRecordWithSize(kTypeInt | kTypeUnknown, kQualPlain);
     } else if (!parenthesized_expression &&
-               (expr->op == AST_OP(dot) || expr->op == AST_OP(arrow)) &&
-               ((BinaryASTNode*)expr)->right != NULL &&
-               ((BinaryASTNode*)expr)->right->op == AST_OP(structmember)) {
+               (expr->op == AST_OP(structmember) ||
+                ((expr->op == AST_OP(dot) || expr->op == AST_OP(arrow)) &&
+                 ((BinaryASTNode*)expr)->right != NULL &&
+                 ((BinaryASTNode*)expr)->right->op == AST_OP(structmember)))) {
       // [dcl.type.decltype]: an unparenthesized class member access names the
       // member's declared type, not an lvalue reference and not the cv the
       // object expression added.  `decltype(tm.tm_gmtoff)` is `long` even when
       // `tm` is `const tm&`.
-      StructMember* member =
-          ((StructMemberASTNode*)((BinaryASTNode*)expr)->right)->member;
-      if (member != NULL && member->symbol != NULL &&
-          member->symbol->type != NULL) {
-        result = TypeRecordCopy(member->symbol->type);
+      StructMemberASTNode* member_node =
+          expr->op == AST_OP(structmember)
+              ? (StructMemberASTNode*)expr
+              : (StructMemberASTNode*)((BinaryASTNode*)expr)->right;
+      if (member_node->member != NULL && member_node->member->symbol != NULL &&
+          member_node->member->symbol->type != NULL) {
+        result = DeclaredMemberTypeForDecltype(parser->syntax,
+                                               member_node->member,
+                                               member_node->template_arguments);
       } else if (expr->value_category == kValueCategoryLvalue) {
         result = NewDecltypeReference(expr->type, false);
       } else if (expr->value_category == kValueCategoryXvalue) {
         result = NewDecltypeReference(expr->type, true);
       } else {
         result = NewDecltypePrvalueType(expr->type);
+      }
+    } else if (!parenthesized_expression && expr->op == AST_OP(identifier) &&
+               ((IdentifierASTNode*)expr)->symbol != NULL &&
+               SymbolExtraOf(((IdentifierASTNode*)expr)->symbol)
+                       ->variable_template != NULL &&
+               ((IdentifierASTNode*)expr)->template_arguments != NULL &&
+               !TemplateArgumentVectorContainsTemplateParameter(
+                   ((IdentifierASTNode*)expr)->template_arguments)) {
+      result = TypeInstantiateVariableTemplateType(
+          parser->syntax, ((IdentifierASTNode*)expr)->symbol,
+          ((IdentifierASTNode*)expr)->template_arguments);
+      if (result == NULL) {
+        result = TypeRecordCopy(((IdentifierASTNode*)expr)->symbol->type);
       }
     } else if (expr->value_category == kValueCategoryLvalue) {
       result = NewDecltypeReference(expr->type, false);
@@ -2820,6 +2875,17 @@ static void ParseTypeSpecifier(TypeParser* parser, bool allow_typedef,
         if (owner != NULL && owner->tag_symbol != NULL &&
             CurrentClassNameMatchesTypeName(owner, last)) {
           symbol = owner->tag_symbol;
+        }
+      }
+      // A namespace-scope class that has only been forward-declared is a tag.
+      // Its injected-class-name is added when the class is defined, so
+      // `namespace::Forward` is invisible to ordinary qualified lookup until
+      // then.  Unqualified lookup already falls back to the tag table.
+      if (symbol == NULL && CompilerIsCXX()) {
+        Symbol* tag = SyntaxFindQualifiedTag(parser->syntax, &typedef_name);
+        if (tag != NULL && tag->type != NULL &&
+            (TypeIsStructOrUnion(tag->type) || TypeIsEnum(tag->type))) {
+          symbol = tag;
         }
       }
       if (symbol != NULL &&
@@ -4878,13 +4944,18 @@ static void ParseFunctionDecl(TypeParser* parser) {
                 "function contract specifiers cannot be associated with a "
                 "function pointer or function type alias");
   }
-  if (parser->cxx_member_definition != NULL &&
+  // A function type nested in the member's parameter list (`void (*d)(void*)`
+  // on an out-of-line definition) shares the member's parser state.  Only the
+  // member function itself takes an implicit object parameter.
+  bool nested_function_type = parser->context == kParsingPrototype ||
+                              parser->stack.length != 0;
+  if (!nested_function_type && parser->cxx_member_definition != NULL &&
       !parser->cxx_member_definition->is_static &&
       !func->info.function.has_explicit_object_parameter &&
       !FunctionHasImplicitThisParameter(func)) {
     TypeRecordAddCXXThisParameter(
         func, parser->cxx_member_owner, parser->symbol->location);
-  } else if (parser->cxx_member_definition != NULL) {
+  } else if (!nested_function_type && parser->cxx_member_definition != NULL) {
     func->info.function.cxx_member_owner = parser->cxx_member_owner;
   }
   SyntaxCloseScope(parser->syntax);

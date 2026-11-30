@@ -13,6 +13,8 @@
 #include <iosfwd>
 #include <__char_traits>
 #include <cstddef>
+// libc++ declares the <cctype> names from <ios>, so iostream users see them.
+#include <cctype>
 #ifdef __cpp_exceptions
 #include <stdexcept>
 #endif

@@ -23,7 +23,8 @@ void MarkCXX26AutomaticNameIndependent(Symbol* symbol);
 bool IsDefinition(TypeParser* parser, Symbol* sym, Storage storage);
 
 // syntax_lookahead.c
-void ApplyCXXSpecialMemberDeclSpecifiers(TypeParser* parser);
+void ApplyCXXSpecialMemberDeclSpecifiers(TypeParser* parser,
+                                         Vector* attributes);
 bool CurrentLineLooksLikeSpecialMemberDefinition(Syntax* syntax);
 
 // syntax_overload.c

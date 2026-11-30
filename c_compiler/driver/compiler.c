@@ -584,6 +584,13 @@ static const char* HostDefaultFromNames(const char* sysname,
   }
   bool darwin = sysname != NULL && strcmp(sysname, "Darwin") == 0;
   bool linux = sysname != NULL && strcmp(sysname, "Linux") == 0;
+  bool daveos = sysname != NULL && strcmp(sysname, "DaveOS") == 0;
+  if (daveos) {
+    if (strcmp(arch, "aarch64") == 0) {
+      return "aarch64-unknown-daveos-davecc";
+    }
+    return NULL;
+  }
   if (darwin) {
 #ifdef __APPLE__
     if (DarwinHostIsAppleSilicon() || strcmp(arch, "aarch64") == 0) {
@@ -618,7 +625,12 @@ static const char* HostDefaultFromNames(const char* sysname,
 }
 
 static const char* CompileTimeHostDefaultTarget(void) {
-#if defined(__APPLE__) && (defined(__aarch64__) || defined(__arm64__))
+  /* DaveOS also defines __linux__/__aarch64__; prefer the DaveOS triple so a
+   * self-hosted guest davecc does not look for aarch64_linux_start.o. */
+#if defined(__DAVECC_DAVEOS__) && \
+    (defined(__aarch64__) || defined(__arm64__))
+  return "aarch64-unknown-daveos-davecc";
+#elif defined(__APPLE__) && (defined(__aarch64__) || defined(__arm64__))
   return "aarch64-apple-darwin-davecc";
 #elif defined(__linux__) && defined(__x86_64__)
   return "x86_64-unknown-linux-davecc";
@@ -6100,10 +6112,19 @@ static void CheckIncompleteTentativeDefinitions(void) {
 }
 
 static void ParseCurrentTranslationUnit(Compiler* compiler) {
+  TypeBeginIncompleteClassWait();
   LexNextToken(&compiler->lex);
   while (!LexEof(&compiler->lex)) {
     SyntaxResetForNewDeclaration(&compiler->syntax);
     CompileDeclaration(&compiler->syntax);
+  }
+  // Class template member bodies referenced while an argument class was only
+  // forward-declared are instantiated now, after every definition in the TU.
+  // Compiling them can reference more such bodies.
+  while (TypeRetryMemberBodiesAfterIncompleteClasses(&compiler->syntax)) {
+    CompilePendingTemplateInstantiations(&compiler->syntax);
+    CompilerDrainPendingInjectedDeclarations(&compiler->syntax);
+    CompileDeferredCXXStaticMembers(&compiler->syntax);
   }
 }
 
