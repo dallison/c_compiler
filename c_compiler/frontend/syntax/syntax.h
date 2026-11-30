@@ -259,6 +259,7 @@ bool SyntaxCurrentIdentifierFollowedByMemberPointerDeclarator(Syntax* syntax);
 bool SyntaxAddTag(Syntax* syntax, Symbol* symbol);
 Symbol* SyntaxFindTag(Syntax* syntax, String* name);
 Symbol* SyntaxFindTopScopeTag(Syntax* syntax, String* name);
+Symbol* SyntaxFindOpaqueEnumTag(Syntax* syntax, String* name);
 
 void SyntaxOpenScope(Syntax* syntax);
 void SyntaxCloseScope(Syntax* syntax);

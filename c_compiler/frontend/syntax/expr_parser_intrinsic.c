@@ -564,8 +564,18 @@ ASTNode* VarargsIntrinsic(Syntax* syntax, ASTNode* left,
       SyntaxNeedBracket(syntax, TOK(comma), followers);
       // `offsetof(Dependent, a.b)` cannot be folded while the class is still
       // a template parameter.  Keep the usual null-pointer form so member
-      // offsets are applied when the template is instantiated.
-      if (type != NULL && TypeContainsTemplateParameter(type)) {
+      // offsets are applied when the template is instantiated.  The same holds
+      // for a class whose own body is a class template pattern, such as the
+      // injected-class-name `offsetof(HeapRep, elements_)` inside
+      // `template <size_t N> struct HeapRep`: its layout depends on N, and
+      // folding it here would use the pattern's layout for every N.
+      TypeRecord* offset_bare = BareOffsetofType(type);
+      bool pattern_layout =
+          offset_bare != NULL && TypeIsStructOrUnion(offset_bare) &&
+          offset_bare->info.struct_info != NULL &&
+          offset_bare->info.struct_info->defining_template_scope_count > 0;
+      if (type != NULL &&
+          (TypeContainsTemplateParameter(type) || pattern_layout)) {
         // TypeRecordCopy starts at zero refs.  NewPointerTo and NewCastASTNode
         // take the references; deleting them here frees the type the cast
         // still names.

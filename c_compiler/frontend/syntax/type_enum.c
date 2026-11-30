@@ -660,6 +660,8 @@ Symbol* TypeParserParseEnum(TypeParser* parser) {
   }
   SyntaxParseCXXAttributes(parser->syntax, &attributes);
   explicit_underlying = ParseEnumUnderlyingType(parser);
+  // `enum E : T;` declares E in the current scope, not an enclosing one.
+  bool opaque_declaration = LexLookingAt(parser->lex, TOK(semicolon));
   if (LexMatch(parser->lex, TOK(lbrace))) {
     if (parser->syntax->parsing_enum_specifier_depth > 0 &&
         CompilerIsCXX()) {
@@ -697,7 +699,9 @@ Symbol* TypeParserParseEnum(TypeParser* parser) {
       goto done;
     }
     tag = has_qualified_tag ? SyntaxFindQualifiedTag(parser->syntax, &qualified_tag)
-                            : SyntaxFindTag(parser->syntax, &tag_name);
+          : opaque_declaration
+              ? SyntaxFindOpaqueEnumTag(parser->syntax, &tag_name)
+              : SyntaxFindTag(parser->syntax, &tag_name);
     if (tag == NULL) {
       if (has_qualified_tag) {
         SyntaxError(parser->syntax, "Unknown enum tag %s",

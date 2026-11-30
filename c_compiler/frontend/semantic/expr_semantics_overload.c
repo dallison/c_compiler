@@ -253,11 +253,34 @@ int FunctionCallScore(TypeRecord* func, VectorASTNode* node,
         func->info.function.is_constructor &&
         i + first_formal_arg == 0 &&
         formal != NULL && strcmp(formal->name.value, "this") == 0;
+    // The implicit object of a member of a base is a derived-to-base pointer
+    // conversion to that base, which may be private (`using Base::f;`).  Access
+    // to the member was checked when the call was formed, so the base's
+    // accessibility is not re-checked against the current class (a lambda body
+    // re-analyzed after its init-capture fields are deduced has the closure as
+    // its class).  Only a proper base qualifies, and cv-qualifiers must not be
+    // dropped; this rule restores the access check alone.
+    bool implicit_object_base =
+        !constructor_this && i + first_formal_arg == 0 &&
+        formal != NULL && strcmp(formal->name.value, "this") == 0 &&
+        actual->type != NULL && formal->type != NULL &&
+        TypeIsStructOrUnionPointer(actual->type) &&
+        TypeIsStructOrUnionPointer(formal->type) &&
+        actual->type->next->info.struct_info !=
+            formal->type->next->info.struct_info &&
+        (!TypeIsConst(actual->type->next) || TypeIsConst(formal->type->next)) &&
+        (!TypeIsVolatile(actual->type->next) ||
+         TypeIsVolatile(formal->type->next)) &&
+        TypeBaseOffset(actual->type->next, formal->type->next,
+                       /*public_only=*/false, NULL);
     int rank =
         constructor_this &&
                 ConstructorThisPointerMatches(actual->type, formal->type)
             ? 0
             : OverloadConversionRank(actual, formal->type);
+    if (rank < 0 && implicit_object_base) {
+      rank = 2;
+    }
     if (rank < 0) {
       return -1;
     }

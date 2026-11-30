@@ -2527,6 +2527,32 @@ static bool CXXGlobalAggregateMayConstructAtRuntime(Symbol* sym) {
          CXXAggregateMayConstructAtRuntime(type, 0);
 }
 
+// An aggregate with no constant image is dynamically initialized when its
+// initializer is not a constant expression ([basic.start.static]).  A class
+// member's constructor can be constexpr and still fail to fold (a `std::string`
+// from a literal longer than its inline buffer allocates), so
+// CXXAggregateMayConstructAtRuntime does not see it.  Trial-analyze a clone as
+// a constant initializer under a diagnostic trap; a failure means the object is
+// not a constant.  The clone's nodes live in the AST arena and are reclaimed
+// with it; the original initializer is kept for the dynamic initializer.
+static bool CXXStaticAggregateConstantInitFails(Symbol* sym,
+                                                ASTNode* initializer) {
+  if (sym == NULL || sym->type == NULL || initializer == NULL ||
+      (initializer->op != AST_OP(braced_init) &&
+       initializer->op != AST_OP(expr_init))) {
+    return false;
+  }
+  ASTNode* clone = ASTNodeClone(initializer, KeepClonedNode, NULL, NULL);
+  if (clone == NULL) {
+    return false;
+  }
+  bool saved_trap = DiagnosticErrorTrapBegin();
+  AnalyzeInitializer(sym->type, clone, true);
+  bool failed = DiagnosticErrorTrapped();
+  DiagnosticErrorTrapEnd(saved_trap);
+  return failed;
+}
+
 static StructMember* FindCXXSpecialMemberForGlobal(Symbol* sym,
                                                    bool destructor) {
   if (!CompilerIsCXX() || sym == NULL || sym->type == NULL) {
@@ -3862,7 +3888,11 @@ static void CompileDeclarationNode(Syntax* syntax, ASTNode* node) {
                     TypeIsStructOrUnion(object_class) &&
                     object_class->info.struct_info != NULL &&
                     (object_class->info.struct_info->is_aggregate
-                         ? CXXGlobalAggregateMayConstructAtRuntime(decl->symbol)
+                         ? CXXGlobalAggregateMayConstructAtRuntime(
+                               decl->symbol) ||
+                               (!constant_object_image &&
+                                CXXStaticAggregateConstantInitFails(
+                                    decl->symbol, decl->initializer))
                          : ConstexprObjectInitializerForSymbol(
                                decl->symbol, decl->initializer->location) ==
                                NULL)) {

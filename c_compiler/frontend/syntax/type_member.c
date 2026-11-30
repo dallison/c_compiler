@@ -3218,12 +3218,18 @@ static bool CXXStaticDataMemberAllowsInClassInitializer(Symbol* symbol) {
 }
 
 static void AnalyzeCXXStaticDataMemberConstantInitializer(TypeParser* parser,
+                                                          Struct* owner,
                                                           Symbol* symbol,
                                                           ASTNode* initializer) {
   ASTNode* decl = NewVariableDeclarationASTNode(
       symbol, initializer, symbol->location);
+  // The initializer is in the scope of `owner` and may use its private and
+  // protected members, including from a nested class of a class template.
+  Struct* saved_access = compiler->current_class_access_context;
+  compiler->current_class_access_context = owner;
   SemanticAnalyzeVariableDefinition(parser->syntax,
                                     (VariableDeclarationASTNode*)decl);
+  compiler->current_class_access_context = saved_access;
   // The initializer of a non-inline member gives it a value, not a
   // definition: an odr-used `static const int b = 3;` is defined by an
   // out-of-class `const int C::b;`, which must not be dropped as redundant.
@@ -3254,7 +3260,7 @@ static void QueueCXXInlineStaticDataMemberDefinition(TypeParser* parser,
   if (!is_inline_member && !implicit_inline) {
     if (initializer != NULL) {
       if (CXXStaticDataMemberAllowsInClassInitializer(symbol)) {
-        AnalyzeCXXStaticDataMemberConstantInitializer(parser, symbol,
+        AnalyzeCXXStaticDataMemberConstantInitializer(parser, owner, symbol,
                                                      initializer);
         return;
       }
@@ -4329,7 +4335,7 @@ void ParseStructMembers(TypeParser* parser, Struct* str, bool is_union,
                   !TypeContainsTemplateParameter(member_symbol->type) &&
                   !DependentExpressionContainsTemplateParameter(initializer)) {
                 AnalyzeCXXStaticDataMemberConstantInitializer(
-                    parser, member_symbol, initializer);
+                    parser, str, member_symbol, initializer);
               } else {
                 QueueCXXInlineStaticDataMemberDefinition(
                     parser, str, member, initializer, is_inline_member);

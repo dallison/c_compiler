@@ -286,3 +286,21 @@ struct group* getgrgid(gid_t gid) {
     }
   }
 }
+
+/* Supplementary memberships are not consulted on this target: the list is the
+ * primary group alone.  As in glibc, a buffer that is absent or too small
+ * yields -1 with *ngroups set to the number of entries needed. */
+int getgrouplist(const char* user, gid_t group, gid_t* groups, int* ngroups) {
+  (void)user;
+  if (ngroups == NULL) {
+    errno = EINVAL;
+    return -1;
+  }
+  if (groups == NULL || *ngroups < 1) {
+    *ngroups = 1;
+    return -1;
+  }
+  groups[0] = group;
+  *ngroups = 1;
+  return 1;
+}

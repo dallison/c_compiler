@@ -966,21 +966,13 @@ ASTNode* FindCXXExplicitMemberInitializer(CXXConstructorInitList* init_list,
   return NULL;
 }
 
-/* Mem-initializers name the members an anonymous aggregate injects
- * (`union { slot_type* slot_; }` initialized by `slot_(slot)`), not the
- * aggregate itself.  Insert them at the aggregate's declaration position; the
- * other members of an anonymous struct keep their default member initializers,
- * while an anonymous union activates only the named member.  Returns false,
- * inserting nothing, if no mem-initializer names a member of `anon`. */
-bool InsertCXXAnonymousAggregateInitializers(
-    Syntax* syntax, TypeRecord* func, CXXConstructorInitList* init_list,
-    StructMember* anon, Vector* body, size_t* insert_at) {
-  bool named = false;
-  for (size_t i = 0; i < init_list->member_specs.length && !named; i++) {
-    named = CXXAnonymousAggregateDeclaresMember(
-        anon, init_list->member_specs.value.p[i]);
-  }
-  if (!named) {
+// True if an anonymous struct or union `anon`, or one nested in it, has a
+// member with a default member initializer.
+static bool CXXAnonymousAggregateHasDefaultMemberInitializer(
+    StructMember* anon) {
+  if (anon == NULL || !anon->is_anon || anon->symbol == NULL ||
+      anon->symbol->type == NULL || !TypeIsStructOrUnion(anon->symbol->type) ||
+      anon->symbol->type->info.struct_info == NULL) {
     return false;
   }
   Struct* aggregate = anon->symbol->type->info.struct_info;
@@ -991,9 +983,68 @@ bool InsertCXXAnonymousAggregateInitializers(
         StorageIs(member->symbol->storage, STO(typedef))) {
       continue;
     }
+    if (member->default_initializer != NULL ||
+        CXXAnonymousAggregateHasDefaultMemberInitializer(member)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/* Mem-initializers name the members an anonymous aggregate injects
+ * (`union { slot_type* slot_; }` initialized by `slot_(slot)`), not the
+ * aggregate itself.  Insert them at the aggregate's declaration position; the
+ * other members of an anonymous struct keep their default member initializers,
+ * while an anonymous union activates only the named member.  Returns false,
+ * inserting nothing, if no mem-initializer names a member of `anon`.
+ *
+ * No mem-initializer need name a member for its default member initializers to
+ * apply ([class.base.init]/10): `union { char buf[8]; int tag = 5; };` makes
+ * `tag` the active member of every object a constructor builds.  When
+ * `initialize_unnamed` is set, an aggregate none of whose members is named but
+ * which has such an initializer is expanded too.  A union then activates its
+ * first member with a default member initializer.  The implicit copy and move
+ * constructors leave this unset: they copy the aggregate instead. */
+bool InsertCXXAnonymousAggregateInitializers(
+    Syntax* syntax, TypeRecord* func, CXXConstructorInitList* init_list,
+    StructMember* anon, Vector* body, size_t* insert_at,
+    bool initialize_unnamed) {
+  bool named = false;
+  for (size_t i = 0; i < init_list->member_specs.length && !named; i++) {
+    named = CXXAnonymousAggregateDeclaresMember(
+        anon, init_list->member_specs.value.p[i]);
+  }
+  if (!named && !(initialize_unnamed &&
+                  CXXAnonymousAggregateHasDefaultMemberInitializer(anon))) {
+    return false;
+  }
+  Struct* aggregate = anon->symbol->type->info.struct_info;
+  // The variant of a union that no mem-initializer names, if any, that its
+  // default member initializer activates.
+  StructMember* default_variant = NULL;
+  if (!named && aggregate->is_union) {
+    for (size_t i = 0; i < aggregate->members.length && default_variant == NULL;
+         i++) {
+      StructMember* member = aggregate->members.value.p[i];
+      if (member != NULL && member->symbol != NULL && !member->is_static &&
+          !member->is_member_function && !member->is_anon &&
+          !StorageIs(member->symbol->storage, STO(typedef)) &&
+          member->default_initializer != NULL) {
+        default_variant = member;
+      }
+    }
+  }
+  for (size_t i = 0; i < aggregate->members.length; i++) {
+    StructMember* member = aggregate->members.value.p[i];
+    if (member == NULL || member->symbol == NULL || member->is_static ||
+        member->is_member_function ||
+        StorageIs(member->symbol->storage, STO(typedef))) {
+      continue;
+    }
     if (member->is_anon) {
       if (!InsertCXXAnonymousAggregateInitializers(
-              syntax, func, init_list, member, body, insert_at) &&
+              syntax, func, init_list, member, body, insert_at,
+              initialize_unnamed) &&
           !aggregate->is_union) {
         ASTNode* stmt =
             NewCXXDefaultMemberInitializerStatement(syntax, func, member);
@@ -1013,7 +1064,7 @@ bool InsertCXXAnonymousAggregateInitializers(
         break;
       }
     }
-    if (stmt == NULL && !aggregate->is_union) {
+    if (stmt == NULL && (!aggregate->is_union || member == default_variant)) {
       stmt = NewCXXDefaultMemberInitializerStatement(syntax, func, member);
     }
     if (stmt != NULL) {

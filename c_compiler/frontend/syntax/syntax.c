@@ -544,6 +544,19 @@ Symbol* SyntaxFindTopScopeTag(Syntax* syntax, String* name) {
   return FindGlobalTag(name);
 }
 
+// Tag lookup for an opaque-enum-declaration (`enum E : int;`).  Such a
+// declaration introduces `E` into the innermost declarative region, so an
+// enum of the same name in an enclosing namespace is a different entity and
+// must not be found ([dcl.enum]).  Class scope keeps the general lookup, since
+// class members are not in the namespace tables that this searches.
+Symbol* SyntaxFindOpaqueEnumTag(Syntax* syntax, String* name) {
+  if (!CompilerIsCXX() || syntax->cxx_class_head != NULL) {
+    return SyntaxFindTag(syntax, name);
+  }
+  Symbol* symbol = SyntaxFindTopScopeTag(syntax, name);
+  return symbol != NULL ? FollowAlias(symbol) : NULL;
+}
+
 // Ordinary-name lookup restricted to the innermost declarative region only
 // (the top local scope, or the current namespace / global namespace at
 // namespace scope) -- enclosing scopes are NOT consulted.  Used to decide

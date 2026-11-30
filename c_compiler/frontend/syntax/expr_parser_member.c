@@ -198,6 +198,35 @@ ASTNode* NewMemberAccessFromEnclosingClass(
 }
 
 
+// Reports whether the first component of `name` names direct base `base_struct`.
+// A non-template base is named by its tag.  A specialization of a class template
+// is named by its template name followed by the arguments that instantiate it,
+// as in `TCPH<int, int, int>::member` inside a class derived from TCPH.
+static bool QualifierNamesBaseClass(Syntax* syntax,
+                                    FullyQualifiedIdentifier* name,
+                                    Struct* base_struct) {
+  String* qualifier = name->components.value.p[0];
+  Symbol* origin = base_struct->tag_symbol != NULL &&
+                           base_struct->tag_symbol->type != NULL
+                       ? base_struct->tag_symbol->type->template_origin
+                       : NULL;
+  if (origin == NULL) {
+    return base_struct->tag_name != NULL &&
+           StringEqual(qualifier, base_struct->tag_name->value);
+  }
+  if (!StringEqualString(&origin->name, qualifier) ||
+      name->template_arguments.length == 0 ||
+      name->template_arguments.value.p[0] == NULL) {
+    return false;
+  }
+  TypeRecord* instance = TypeInstantiateClassTemplate(
+      syntax, origin, name->template_arguments.value.p[0]);
+  bool same_class = instance != NULL && TypeIsStructOrUnion(instance) &&
+                    instance->info.struct_info == base_struct;
+  TypeRecordDelete(instance);
+  return same_class;
+}
+
 // Builds this->Base::member when a qualified name selects a base-class member.
 ASTNode* NewQualifiedBaseMemberAccessFromThis(
     Syntax* syntax, FullyQualifiedIdentifier* name) {
@@ -217,16 +246,15 @@ ASTNode* NewQualifiedBaseMemberAccessFromThis(
   if ((owner == NULL || owner->type == NULL) &&
       name->components.length == 2 && !name->absolute) {
     Struct* derived = this_symbol->type->next->info.struct_info;
-    String* base_name = name->components.value.p[0];
     for (size_t i = 0; derived != NULL && i < derived->bases.length; i++) {
       CXXBaseSpecifier* base = derived->bases.value.p[i];
       if (base == NULL || base->type == NULL ||
           !TypeIsStructOrUnion(base->type) ||
-          base->type->info.struct_info == NULL ||
-          base->type->info.struct_info->tag_name == NULL) {
+          base->type->info.struct_info == NULL) {
         continue;
       }
-      if (StringEqual(base_name, base->type->info.struct_info->tag_name->value)) {
+      if (QualifierNamesBaseClass(syntax, name,
+                                  base->type->info.struct_info)) {
         owner = base->type->info.struct_info->tag_symbol;
         break;
       }

@@ -1568,11 +1568,6 @@ static ASTNode* TryParseCXXRangeForStatement(Syntax* syntax,
   }
   LexCheckpointDestruct(&checkpoint);
 
-  if (binding.loop_var != NULL) {
-    AddRangeForVariable(syntax, binding.loop_var);
-  } else {
-    AddRangeForStructuredBindingVariables(syntax, &binding, location);
-  }
   // `for (T x : { a, b })` — the range is a braced-init-list, not an
   // expression.  The opening brace is consumed here; the parser expects that.
   ASTNode* range = LexMatch(syntax->lex, TOK(lbrace))
@@ -1605,6 +1600,14 @@ static ASTNode* TryParseCXXRangeForStatement(Syntax* syntax,
   if (!reuse_named_range && range != NULL &&
       range->op != AST_OP(braced_init) && !range_mentions_undeduced_auto) {
     range = AnalyzeExpression(range);
+  }
+  // The loop variable's point of declaration precedes its initializer but the
+  // range-initializer is parsed first: `for (auto& name : name)` ranges over the
+  // enclosing `name`.  It comes into scope for the loop body only.
+  if (binding.loop_var != NULL) {
+    AddRangeForVariable(syntax, binding.loop_var);
+  } else {
+    AddRangeForStructuredBindingVariables(syntax, &binding, location);
   }
   bool range_is_lvalue =
       range != NULL && range->value_category == kValueCategoryLvalue;

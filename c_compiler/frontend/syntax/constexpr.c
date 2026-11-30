@@ -2157,6 +2157,37 @@ static StructMember* ConstexprLValueBitField(ASTNode* lvalue) {
   return ConstexprIsBitField(member) ? member : NULL;
 }
 
+static StructMember* ConstexprDirectMemberNamed(Struct* str, String* name);
+
+// True when |member| is a member of an anonymous struct or union of |str|, at
+// any depth.  Such a member is named through the enclosing class (`in_` of
+// `struct B { union { Inner in_; }; }` is `b.in_`) but is stored in the
+// anonymous member's own subobject.
+static bool ConstexprStructHasAnonymousMember(Struct* str,
+                                              StructMember* member) {
+  for (size_t i = 0; str != NULL && i < str->members.length; i++) {
+    StructMember* anon = str->members.value.p[i];
+    if (anon == NULL || !anon->is_anon || anon->symbol == NULL ||
+        anon->symbol->type == NULL ||
+        !TypeIsStructOrUnion(anon->symbol->type) ||
+        anon->symbol->type->info.struct_info == NULL) {
+      continue;
+    }
+    Struct* inner = anon->symbol->type->info.struct_info;
+    // The member the access names can be a different StructMember node than
+    // the one in the anonymous type (see ConstexprResolveAnonymousMember), so
+    // match by name, which is unique within the anonymous aggregate.
+    if (member->symbol != NULL &&
+        ConstexprDirectMemberNamed(inner, &member->symbol->name) != NULL) {
+      return true;
+    }
+    if (ConstexprStructHasAnonymousMember(inner, member)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 ConstexprObject* ConstexprObjectForMember(ConstexprObject* object,
                                           StructMember* member) {
   if (object == NULL || member == NULL || object->type == NULL ||
@@ -2169,6 +2200,12 @@ ConstexprObject* ConstexprObjectForMember(ConstexprObject* object,
     if (str->members.value.p[i] == member) {
       return object;
     }
+  }
+  // A member of an anonymous aggregate is reached from the object that
+  // declares the anonymous member, which is not necessarily the most derived
+  // object a base class constructor was invoked on.
+  if (ConstexprStructHasAnonymousMember(str, member)) {
+    return object;
   }
   for (size_t i = 0; i < str->bases.length; i++) {
     CXXBaseSpecifier* base = str->bases.value.p[i];
@@ -6261,6 +6298,41 @@ static bool ConstexprValueInitializeAggregateSlot(ConstEvalContext* ctx,
     return true;
   }
   Struct* str = TypeIsStructOrUnion(type) ? type->info.struct_info : NULL;
+  if (str != NULL && str->is_union && str->is_aggregate) {
+    // [dcl.init.aggr]: a union initialized without an initializer for any
+    // member takes the one variant member that has a default member
+    // initializer ([class.union]: at most one does) as its active member.
+    // protobuf's SooRep has `union { char soo_data_[N]; ...; std::true_type
+    // dummy_ = {}; };` and every constructor leaves it to this rule.
+    StructMember* active = NULL;
+    for (size_t i = 0; i < str->members.length && active == NULL; i++) {
+      StructMember* member = str->members.value.p[i];
+      if (ConstexprPositionalDataMember(member) &&
+          member->default_initializer != NULL) {
+        active = member;
+      }
+    }
+    if (active == NULL) {
+      return true;
+    }
+    if (!slot->is_object || slot->object == NULL) {
+      *slot = (ConstexprValue){
+          .is_object = true,
+          .object = NewConstexprObject(ctx, type,
+                                       ConstexprObjectSlotCount(type))};
+    }
+    ConstexprActivateUnionMember(slot->object, active);
+    ConstexprValue* member_slot = ConstexprObjectSlot(
+        slot->object, ConstexprMemberSlotIndex(slot->object, active));
+    if (member_slot == NULL ||
+        !EvaluateConstexprInitializer(ctx, active->symbol->type,
+                                      active->default_initializer,
+                                      member_slot)) {
+      return false;
+    }
+    ConstexprTruncateBitFieldSlot(active, member_slot);
+    return true;
+  }
   if (str == NULL || str->is_union || !str->is_aggregate) {
     return true;
   }

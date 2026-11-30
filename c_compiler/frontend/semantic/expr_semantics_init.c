@@ -257,6 +257,12 @@ bool ClassHasConversionOperatorTo(ASTNode* actual, TypeRecord* target) {
       continue;
     }
     TypeRecord* result = member->symbol->type->next;
+    // `operator const X&()` yields an lvalue of `const X`, which binds to
+    // `const X&` and converts to a `X` value ([class.conv.fct]).  Compare the
+    // referenced type, as a by-value `operator X()` is compared.
+    if (result != NULL && TypeIsReference(result) && result->next != NULL) {
+      result = result->next;
+    }
     TypeRecord* materialized =
         TypeMaterializeClassTemplateSpecialization(&compiler->syntax, result);
     if (TypeEqualIgnoringQualifiers(materialized, target)) {

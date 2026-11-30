@@ -828,6 +828,27 @@ static void InsertCXXMemberPartialCleanup(TypeRecord* func,
   }
 }
 
+// Whether constructor `func` applies the default member initializers of an
+// anonymous struct or union that none of its mem-initializers names.  The
+// implicitly defined copy and move constructors copy those members instead.
+static bool CXXConstructorAppliesAnonymousDefaults(
+    TypeRecord* func, Symbol* member_copy_source) {
+  if (member_copy_source != NULL) {
+    return false;
+  }
+  if (func != NULL && TypeIsFunction(func) &&
+      !func->info.function.is_user_provided) {
+    switch (func->info.function.cxx_special_member_kind) {
+      case kCXXSpecialMemberCopyConstructor:
+      case kCXXSpecialMemberMoveConstructor:
+        return false;
+      default:
+        break;
+    }
+  }
+  return true;
+}
+
 // Inserts at `*insert_at` the initialization of each data member of `owner`
 // in declaration order (explicit mem-initializer, copy from
 // `member_copy_source`, or default member initializer / default
@@ -854,8 +875,10 @@ static void InsertCXXMemberInitializers(Syntax* syntax, TypeRecord* func,
     }
     ASTNode* stmt = FindCXXExplicitMemberInitializer(init_list, member);
     if (stmt == NULL &&
-        InsertCXXAnonymousAggregateInitializers(syntax, func, init_list,
-                                                member, body, insert_at)) {
+        InsertCXXAnonymousAggregateInitializers(
+            syntax, func, init_list, member, body, insert_at,
+            CXXConstructorAppliesAnonymousDefaults(func,
+                                                   member_copy_source))) {
       continue;
     }
     if (stmt == NULL && member_copy_source != NULL &&

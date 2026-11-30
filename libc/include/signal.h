@@ -65,6 +65,13 @@ typedef int sig_atomic_t;
 #define SIGSTKSZ 8192
 #define MINSIGSTKSZ 2048
 
+#ifndef _NSIG
+#define _NSIG 65
+#endif
+#ifndef NSIG
+#define NSIG _NSIG
+#endif
+
 #if defined(__DAVECC_NATIVE_LINUX__) || defined(__DAVECC_DAVEOS__)
 typedef unsigned long sigset_t;
 #else

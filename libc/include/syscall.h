@@ -153,6 +153,25 @@
 /* DaveOS poll lives at 212; guest SYS_POLL (63) is unused on this target. */
 #undef SYS_POLL
 #define SYS_POLL DAVEOS_SYS_POLL
+/* Names that AdAstra issues by number.  They map to the DaveOS calls that
+ * implement them.  DaveOS has no clone3, so SYS_clone3 keeps the Linux number
+ * and fails with ENOSYS in the kernel. */
+#ifndef __NR_capget
+#define __NR_capget DAVEOS_SYS_CAPGET
+#define SYS_capget __NR_capget
+#endif
+#ifndef __NR_capset
+#define __NR_capset DAVEOS_SYS_CAPSET
+#define SYS_capset __NR_capset
+#endif
+#ifndef __NR_pidfd_open
+#define __NR_pidfd_open DAVEOS_SYS_PIDFD_OPEN
+#define SYS_pidfd_open __NR_pidfd_open
+#endif
+#ifndef __NR_clone3
+#define __NR_clone3 435
+#define SYS_clone3 __NR_clone3
+#endif
 #endif
 
 #define SYS_TZDB_VERSION DAVE_SYS_TZDB_VERSION

@@ -72,6 +72,13 @@
 #define DAVEOS_SYS_MLOCKALL 262
 #define DAVEOS_SYS_MUNLOCKALL 263
 #define DAVEOS_SYS_CHOWN 264
+#define DAVEOS_SYS_SETPGID 265
+#define DAVEOS_SYS_GETPGID 266
+#define DAVEOS_SYS_CAPGET 267
+#define DAVEOS_SYS_CAPSET 268
+#define DAVEOS_SYS_PRCTL 269
+#define DAVEOS_SYS_SCHED_SETAFFINITY 270
+#define DAVEOS_SYS_SCHED_GETAFFINITY 271
 
 /* mlockall(2) flags — Linux values. */
 #define DAVEOS_MCL_CURRENT 1
@@ -129,7 +136,6 @@ int daveos_netstat(struct daveos_sockinfo* buf, int max);
  */
 long daveos_clone(unsigned long flags, void* child_stack, int* parent_tid,
                   void* tls, int* child_tid);
-int pidfd_open(int pid, unsigned int flags);
 int pidfd_send_signal(int pidfd, int sig, void* info, unsigned int flags);
 #ifdef __cplusplus
 }

@@ -19,6 +19,9 @@ typedef unsigned id_t;
 
 #define WNOHANG 1
 #define WUNTRACED 2
+#define __WNOTHREAD 0x20000000
+#define __WALL 0x40000000
+#define __WCLONE 0x80000000
 #define WCONTINUED 8
 #if defined(__DAVECC_DAVEOS__)
 #define WEXITED 4

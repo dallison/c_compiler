@@ -136,6 +136,9 @@ typedef long fpos_t;
 #define F_GETFL 3
 #define F_SETFL 4
 #define F_SETPIPE_SZ 1031
+#ifndef F_DUPFD_CLOEXEC
+#define F_DUPFD_CLOEXEC 1030
+#endif
 #define F_GETPIPE_SZ 1032
 #ifndef F_GETLK
 #define F_GETLK 5

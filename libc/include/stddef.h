@@ -71,7 +71,14 @@ typedef typeof(nullptr) nullptr_t;
 #define unreachable() __builtin_unreachable()
 #endif
 
+#ifdef __cplusplus
+// Like GCC and Clang, C++ uses the builtin: the `&((type*)0)->member` idiom is
+// subject to access control, which rejects protected and private members that
+// the class itself uses (e.g. generated protobuf code).
+#define offsetof(type, member) __builtin_offsetof(type, member)
+#else
 #define offsetof(type, member) ((size_t)(&((type*)0)->member))
+#endif
 
 #ifndef SIZE_MAX
 #if defined(__LP64__)

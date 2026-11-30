@@ -892,14 +892,14 @@ static void MemberCallLowerDiagnoseMemberCall(
 // so convert as a cast does.  A base at offset 0 is retyped in place, as any
 // offset-0 derived-to-base conversion is, so constant evaluation keeps binding
 // `this` to the complete object that a CRTP `static_cast<D&>(*this)` returns
-// to.
-static ASTNode* ConvertReceiverToMemberBase(ASTNode* receiver,
-                                            StructMember* member) {
-  if (member->symbol->type->info.function.prototype.length == 0 ||
+// to.  `function_type` is the member function whose `this` is the target.
+static ASTNode* ConvertReceiverToFunctionBase(ASTNode* receiver,
+                                              TypeRecord* function_type) {
+  if (function_type->info.function.prototype.length == 0 ||
       receiver->type == NULL || !TypeIsStructOrUnionPointer(receiver->type)) {
     return receiver;
   }
-  Symbol* this_arg = member->symbol->type->info.function.prototype.value.p[0];
+  Symbol* this_arg = function_type->info.function.prototype.value.p[0];
   if (this_arg == NULL || this_arg->type == NULL ||
       !TypeIsStructOrUnionPointer(this_arg->type)) {
     return receiver;
@@ -922,6 +922,11 @@ static ASTNode* ConvertReceiverToMemberBase(ASTNode* receiver,
   ASTNode* cast = NewCastASTNode(NewPointerTo(kQualPlain, base_type),
                                  receiver->location, receiver);
   return AnalyzeExpression(cast);
+}
+
+static ASTNode* ConvertReceiverToMemberBase(ASTNode* receiver,
+                                            StructMember* member) {
+  return ConvertReceiverToFunctionBase(receiver, member->symbol->type);
 }
 
 // Computes virtual vs static dispatch and prepares the implicit `this` argument
@@ -1446,11 +1451,22 @@ bool CurrentFunctionCanAccessMember(Struct* lookup_context,
     return lookup_context != NULL &&
            CXXSameAccessClass(current_owner, lookup_context);
   }
-  return effective_access == kAccessProtected &&
-         (lookup_context != NULL &&
-          (CXXSameAccessClass(current_owner, lookup_context) ||
-           StructIsDerivedFrom(current_owner, lookup_context,
-                               /*public_only=*/false)));
+  // A protected member is accessible in a member of the naming class or of a
+  // class derived from it.  A nested class is a member of each enclosing class,
+  // so `Inserter` nested in `KeyMapBase` may name a protected member of
+  // `UntypedMapBase` through a `KeyMapBase*` ([class.access.nest]).
+  if (effective_access != kAccessProtected || lookup_context == NULL) {
+    return false;
+  }
+  for (Struct* accessor = current_owner; accessor != NULL;
+       accessor = accessor->lexical_parent) {
+    if (CXXSameAccessClass(accessor, lookup_context) ||
+        StructIsDerivedFrom(accessor, lookup_context,
+                            /*public_only=*/false)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 // Contract: Read-only const-qualification of the object expression after
@@ -3679,6 +3695,17 @@ static void FunctionCallConvertOneFixedArgument(VectorASTNode* node,
       actual->flags |= kASTFunctionParameterTemporary;
     }
     if (!polymorphic_special_this) {
+      // The implicit object of a member of a base is converted to that base as
+      // the call's lowering converted it.  Access was checked when the call was
+      // lowered; a later re-analysis (a lambda body after its init-capture
+      // fields are deduced) must not check the private base from the closure.
+      if (index == 0 && StringEqual(&formal->name, "this")) {
+        ASTNode* converted = ConvertReceiverToFunctionBase(actual, subtype);
+        if (converted != actual) {
+          ASTNodeReplaceChild((ASTNode*)node, (int)index, converted, false);
+          actual = converted;
+        }
+      }
       NormalConversion(actual, formal->type);
     }
   }

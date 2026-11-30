@@ -163,7 +163,8 @@ ASTNode* FindCXXExplicitMemberInitializer(CXXConstructorInitList* init_list,
                                                 StructMember* member);
 bool InsertCXXAnonymousAggregateInitializers(
     Syntax* syntax, TypeRecord* func, CXXConstructorInitList* init_list,
-    StructMember* anon, Vector* body, size_t* insert_at);
+    StructMember* anon, Vector* body, size_t* insert_at,
+    bool initialize_unnamed);
 ASTNode* FindCXXExplicitVirtualBaseInitializer(
     CXXConstructorInitList* init_list, CXXVirtualBaseInfo* base);
 

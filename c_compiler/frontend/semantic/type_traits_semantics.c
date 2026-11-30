@@ -711,6 +711,9 @@ static bool TypeTraitSameClassSpecialMemberAssignment(
   return !check_nothrow || member.is_noexcept;
 }
 
+static bool TypeTraitIsConvertibleMaterialized(Syntax* syntax, TypeRecord* from,
+                                               TypeRecord* to);
+
 static bool TypeTraitIsConstructible(Syntax* syntax, Vector* type_args,
                                      bool check_nothrow) {
   if (type_args == NULL || type_args->length == 0) {
@@ -743,6 +746,27 @@ static bool TypeTraitIsConstructible(Syntax* syntax, Vector* type_args,
     }
     VectorDestruct(&arg_types);
     return constructible;
+  }
+
+  // A scalar direct-initialized from one argument takes only the implicit
+  // conversions ([dcl.init]).  The functional-cast synthesis below is a C-style
+  // cast, which also accepts a pointer-to-integer reinterpretation that
+  // `int(p)` rejects, so `is_constructible<int, const char(&)[7]>` would be
+  // true.  `std::optional<int>` then becomes a candidate for a string literal.
+  // A class argument is excluded: direct-initialization may also use an
+  // explicit conversion function of that class.
+  if (arg_types.length == 1 &&
+      (TypeIsIntegral(target) || TypeIsFloatingPoint(target) ||
+       TypeIsBool(target) || TypeIsPointer(target))) {
+    TypeRecord* source = (TypeRecord*)arg_types.value.p[0];
+    TypeRecord* source_object =
+        TypeIsReference(source) ? source->next : source;
+    if (source_object != NULL && !TypeIsStructOrUnion(source_object)) {
+      bool constructible =
+          TypeTraitIsConvertibleMaterialized(syntax, source, target);
+      VectorDestruct(&arg_types);
+      return constructible;
+    }
   }
 
   bool result = false;

@@ -1445,6 +1445,41 @@ static Symbol* DependentMemberTypedefOfPrefix(Syntax* syntax, Symbol* symbol) {
   return nested;
 }
 
+// Finds the injected-class-name of a base of a class being defined, for an
+// unqualified prefix such as `TCPClient` in `TCPClient::Init(...)` inside
+// `class Client : public common::TCPClient<A, B, C>`.  Unqualified lookup in a
+// member finds the bases' injected-class-names, which SyntaxFindSymbol does not
+// search.
+static Symbol* FindEnclosingBaseInjectedName(Syntax* syntax, String* name) {
+  for (Struct* current = syntax->cxx_class_head; current != NULL;
+       current = current->lexical_parent) {
+    Symbol* found = FindInjectedClassNameSymbol(current, name);
+    if (found == NULL) {
+      continue;
+    }
+    // The class's own injected-class-name is resolved by SyntaxFindSymbol,
+    // which handles template arguments of the class being defined.
+    if (found == current->tag_symbol) {
+      return NULL;
+    }
+    return found;
+  }
+  return NULL;
+}
+
+// Resolves the first component of an unqualified prefix.  A class's scope is
+// searched before the namespaces enclosing it, so an inherited injected-class-
+// name hides a namespace-scope template of the same name (`adastra::TCPClient`
+// inside `adastra::capcom::client::Client`).  A block-scope tag still wins.
+static Symbol* FindUnqualifiedPrefixFirstComponent(Syntax* syntax, String* name) {
+  Symbol* inherited = FindEnclosingBaseInjectedName(syntax, name);
+  if (inherited != NULL && FindLocalSymbol(syntax->local_tag_stack, name) == NULL) {
+    return inherited;
+  }
+  Symbol* symbol = SyntaxFindSymbol(syntax, name);
+  return symbol != NULL ? symbol : inherited;
+}
+
 // Resolves the first, unqualified component of a qualified-name prefix (with
 // its template arguments `template_args`, if any) by ordinary lookup,
 // instantiating a non-dependent template-id or selecting the partial
@@ -1453,8 +1488,8 @@ static Symbol* FindUnqualifiedQualifiedPrefix(Syntax* syntax,
                                               FullyQualifiedIdentifier* name,
                                               Vector* template_args,
                                               bool allow_dependent_template_args) {
-  Symbol* symbol =
-      FollowAlias(SyntaxFindSymbol(syntax, name->components.value.p[0]));
+  Symbol* symbol = FollowAlias(
+      FindUnqualifiedPrefixFirstComponent(syntax, name->components.value.p[0]));
   // The specialization's injected-class-name hides the primary.  A
   // template-id on that name (`numeric_limits<double>::infinity`) still
   // instantiates the primary.

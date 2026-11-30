@@ -156,10 +156,16 @@ static void AppendStructMembers(INode* inode) {
     return;
   }
   INode* prev = NULL;
+  // An aggregate has only public bases to initialize.  A class that is not an
+  // aggregate is never initialized element by element from user braces, but
+  // the image of a constant-initialized object (see ConstexprObjectInitializer)
+  // names every non-virtual base, private and protected ones too.  Without a
+  // child for such a base its initializer lands on the next subobject.
+  bool aggregate = type->info.struct_info->is_aggregate;
   for (size_t i = 0; i < type->info.struct_info->bases.length; i++) {
     CXXBaseSpecifier* base = type->info.struct_info->bases.value.p[i];
-    if (base == NULL || base->is_virtual || base->access != kAccessPublic ||
-        base->type == NULL) {
+    if (base == NULL || base->is_virtual ||
+        (aggregate && base->access != kAccessPublic) || base->type == NULL) {
       continue;
     }
     INode* child = BuildINode(base->type, inode);

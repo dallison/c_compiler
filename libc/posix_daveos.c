@@ -50,6 +50,13 @@ static long FailLong(long result) {
   return -1;
 }
 
+/* Calls that return -errno (DAVEOS_E*) in x0; -1 alone means EIO. */
+static long FailErrno(long result) {
+  if (result >= 0) return result;
+  errno = result == -1 ? EIO : (int)-result;
+  return -1;
+}
+
 /* POSIX sigset bit (sig-1) <-> DaveOS mask bit (sig). */
 static unsigned SigsetToDave(sigset_t set) {
   unsigned mask = 0;
@@ -90,9 +97,47 @@ int pidfd_send_signal(int pidfd, int sig, void* info, unsigned int flags) {
                       info, (long)flags));
 }
 
+/* Descriptions of the signals this target defines (glibc wording).  Signals
+ * whose macros are absent from this target's signal.h are not described. */
+char* strsignal(int sig) {
+  switch (sig) {
+    case SIGHUP: return "Hangup";
+    case SIGINT: return "Interrupt";
+    case SIGQUIT: return "Quit";
+    case SIGILL: return "Illegal instruction";
+    case SIGTRAP: return "Trace/breakpoint trap";
+    case SIGABRT: return "Aborted";
+    case SIGBUS: return "Bus error";
+    case SIGFPE: return "Floating point exception";
+    case SIGKILL: return "Killed";
+    case SIGUSR1: return "User defined signal 1";
+    case SIGSEGV: return "Segmentation fault";
+    case SIGUSR2: return "User defined signal 2";
+    case SIGPIPE: return "Broken pipe";
+    case SIGALRM: return "Alarm clock";
+    case SIGTERM: return "Terminated";
+    case SIGCHLD: return "Child exited";
+    case SIGCONT: return "Continued";
+    case SIGSTOP: return "Stopped (signal)";
+    case SIGTSTP: return "Stopped";
+    case SIGWINCH: return "Window changed";
+    default: return "Unknown signal";
+  }
+}
+
 pid_t setsid(void) {
   return (pid_t)FailLong(syscall(DAVEOS_SYS_SETSID));
 }
+
+int setpgid(pid_t pid, pid_t pgid) {
+  return (int)FailErrno(syscall(DAVEOS_SYS_SETPGID, (long)pid, (long)pgid));
+}
+
+pid_t getpgid(pid_t pid) {
+  return (pid_t)FailErrno(syscall(DAVEOS_SYS_GETPGID, (long)pid));
+}
+
+pid_t getpgrp(void) { return getpgid(0); }
 
 pid_t waitpid(pid_t pid, int* status, int options) {
   long result = syscall(DAVEOS_SYS_WAITPID, (long)pid, status, (long)options);
@@ -836,12 +881,8 @@ int openpty(int* amaster, int* aslave, char* name, const struct termios* termp,
 
 int prctl(int option, unsigned long arg2, unsigned long arg3,
           unsigned long arg4, unsigned long arg5) {
-  (void)option;
-  (void)arg2;
-  (void)arg3;
-  (void)arg4;
-  (void)arg5;
-  return Unsupported();
+  return (int)FailErrno(syscall(DAVEOS_SYS_PRCTL, (long)option, (long)arg2,
+                                (long)arg3, (long)arg4, (long)arg5));
 }
 
 int sched_setscheduler(int pid, int policy, const struct sched_param* param) {
@@ -852,17 +893,16 @@ int sched_setscheduler(int pid, int policy, const struct sched_param* param) {
 }
 
 int sched_setaffinity(int pid, unsigned long cpusetsize, const cpu_set_t* mask) {
-  (void)pid;
-  (void)cpusetsize;
-  (void)mask;
-  return Unsupported();
+  return (int)FailErrno(syscall(DAVEOS_SYS_SCHED_SETAFFINITY, (long)pid,
+                                (long)cpusetsize, (long)mask));
 }
 
 int sched_getaffinity(int pid, unsigned long cpusetsize, cpu_set_t* mask) {
-  (void)pid;
-  (void)cpusetsize;
-  (void)mask;
-  return Unsupported();
+  /* The kernel returns the mask size; the POSIX result is 0. */
+  return FailErrno(syscall(DAVEOS_SYS_SCHED_GETAFFINITY, (long)pid,
+                           (long)cpusetsize, (long)mask)) < 0
+             ? -1
+             : 0;
 }
 
 void openlog(const char* ident, int option, int facility) {
