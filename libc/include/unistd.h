@@ -694,6 +694,8 @@ extern pid_t    setsid(void);
 extern int    setpgid(pid_t pid, pid_t pgid);
 extern pid_t    getpgid(pid_t pid);
 extern pid_t    getpgrp(void);
+extern pid_t    tcgetpgrp(int fd);
+extern int      tcsetpgrp(int fd, pid_t pgrp);
 extern char *    getcwd(char *buf, size_t size);
 extern gid_t    getegid(void);
 extern uid_t    geteuid(void);

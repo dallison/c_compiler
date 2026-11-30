@@ -141,8 +141,10 @@ int pidfd_send_signal(int pidfd, int sig, void* info, unsigned int flags);
 }
 #endif
 
-/* TTY ioctls (Linux aarch64 values). */
+/* TTY ioctls (Linux aarch64 / asm-generic values). */
 #define DAVEOS_TIOCSCTTY 0x540E
+#define DAVEOS_TIOCGPGRP 0x540F
+#define DAVEOS_TIOCSPGRP 0x5410
 #define DAVEOS_TIOCGWINSZ 0x5413
 #define DAVEOS_TIOCSWINSZ 0x5414
 

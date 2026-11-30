@@ -139,6 +139,18 @@ pid_t getpgid(pid_t pid) {
 
 pid_t getpgrp(void) { return getpgid(0); }
 
+pid_t tcgetpgrp(int fd) {
+  pid_t pg = 0;
+  if (ioctl(fd, TIOCGPGRP, &pg) < 0) {
+    return (pid_t)-1;
+  }
+  return pg;
+}
+
+int tcsetpgrp(int fd, pid_t pgrp) {
+  return ioctl(fd, TIOCSPGRP, &pgrp);
+}
+
 pid_t waitpid(pid_t pid, int* status, int options) {
   long result = syscall(DAVEOS_SYS_WAITPID, (long)pid, status, (long)options);
   /* WNOHANG may return 0; treat as success. */
@@ -564,6 +576,10 @@ void* mmap(void* address, size_t length, int protection, int flags, int fd,
 
 int munmap(void* address, size_t length) {
   return Fail(syscall(SYS_MUNMAP, address, length));
+}
+
+int mprotect(const void* address, size_t length, int protection) {
+  return Fail(syscall(SYS_MPROTECT, address, length, protection));
 }
 
 int mlock(const void* addr, size_t len) {

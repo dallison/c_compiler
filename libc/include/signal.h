@@ -38,6 +38,8 @@ typedef int sig_atomic_t;
 #define SIGCONT 18
 #define SIGSTOP 19
 #define SIGTSTP 20
+#define SIGTTIN 21
+#define SIGTTOU 22
 #define SIGWINCH 28
 #else
 #define SIGABRT 1

@@ -295,6 +295,36 @@ int ioctl(int fd, unsigned long request, ...) {
     }
     return 0;
   }
+  if (request == TIOCGPGRP) {
+    va_list ap;
+    va_start(ap, request);
+    pid_t* pg = va_arg(ap, pid_t*);
+    va_end(ap);
+    if (pg == NULL) {
+      errno = EFAULT;
+      return -1;
+    }
+    if (syscall(DAVEOS_SYS_IOCTL, fd, (long)TIOCGPGRP, pg) < 0) {
+      errno = ENOTTY;
+      return -1;
+    }
+    return 0;
+  }
+  if (request == TIOCSPGRP) {
+    va_list ap;
+    va_start(ap, request);
+    pid_t* pg = va_arg(ap, pid_t*);
+    va_end(ap);
+    if (pg == NULL) {
+      errno = EFAULT;
+      return -1;
+    }
+    if (syscall(DAVEOS_SYS_IOCTL, fd, (long)TIOCSPGRP, pg) < 0) {
+      errno = EPERM;
+      return -1;
+    }
+    return 0;
+  }
 #else
   (void)fd;
 #endif
