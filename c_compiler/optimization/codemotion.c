@@ -688,18 +688,22 @@ static void CollapseTrivialPhis(Generator* gen) {
         if (inst->opcode != IR_OP(phi)) {
           break;
         }
-        if (inst->inputs.length == 0) {
+        // Phi operands are parallel to in_edges.  A shorter operand list
+        // means a predecessor contributed no reaching def (historically
+        // skipped); collapsing that shape to the surviving operand drops
+        // the missing edge's value — for a tail-recursive parameter that
+        // is the incoming argument on entry.
+        if (inst->inputs.length == 0 ||
+            inst->inputs.length != block->in_edges.length) {
           continue;
         }
         IRNode* same = NULL;
         bool trivial = true;
         for (size_t i = 0; i < inst->inputs.length; i++) {
-          if (i < block->in_edges.length) {
-            BasicBlock* pred =
-                VectorGet(&gen->basic_blocks, block->in_edges.value.w[i]);
-            if (pred == NULL || pred->is_unreachable) {
-              continue;
-            }
+          BasicBlock* pred =
+              VectorGet(&gen->basic_blocks, block->in_edges.value.w[i]);
+          if (pred == NULL || pred->is_unreachable) {
+            continue;
           }
           IRNode* in = inst->inputs.value.p[i];
           if (in == inst || in == NULL ||

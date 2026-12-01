@@ -79,21 +79,21 @@ static sigset_t DaveToSigset(unsigned mask) {
 }
 
 pid_t fork(void) {
-  return (pid_t)FailLong(syscall(DAVEOS_SYS_FORK));
+  return (pid_t)FailLong(syscall(SYS_clone, (long)SIGCHLD, 0, 0, 0, 0));
 }
 
 long daveos_clone(unsigned long flags, void* child_stack, int* parent_tid,
                   void* tls, int* child_tid) {
-  return FailLong(syscall(DAVEOS_SYS_CLONE, (long)flags, child_stack,
+  return FailLong(syscall(SYS_clone, (long)flags, child_stack,
                           parent_tid, tls, child_tid));
 }
 
 int pidfd_open(int pid, unsigned int flags) {
-  return Fail(syscall(DAVEOS_SYS_PIDFD_OPEN, (long)pid, (long)flags));
+  return Fail(syscall(SYS_pidfd_open, (long)pid, (long)flags));
 }
 
 int pidfd_send_signal(int pidfd, int sig, void* info, unsigned int flags) {
-  return Fail(syscall(DAVEOS_SYS_PIDFD_SEND_SIGNAL, (long)pidfd, (long)sig,
+  return Fail(syscall(SYS_pidfd_send_signal, (long)pidfd, (long)sig,
                       info, (long)flags));
 }
 
@@ -126,15 +126,15 @@ char* strsignal(int sig) {
 }
 
 pid_t setsid(void) {
-  return (pid_t)FailLong(syscall(DAVEOS_SYS_SETSID));
+  return (pid_t)FailLong(syscall(SYS_setsid));
 }
 
 int setpgid(pid_t pid, pid_t pgid) {
-  return (int)FailErrno(syscall(DAVEOS_SYS_SETPGID, (long)pid, (long)pgid));
+  return (int)FailErrno(syscall(SYS_setpgid, (long)pid, (long)pgid));
 }
 
 pid_t getpgid(pid_t pid) {
-  return (pid_t)FailErrno(syscall(DAVEOS_SYS_GETPGID, (long)pid));
+  return (pid_t)FailErrno(syscall(SYS_getpgid, (long)pid));
 }
 
 pid_t getpgrp(void) { return getpgid(0); }
@@ -152,18 +152,18 @@ int tcsetpgrp(int fd, pid_t pgrp) {
 }
 
 pid_t waitpid(pid_t pid, int* status, int options) {
-  long result = syscall(DAVEOS_SYS_WAITPID, (long)pid, status, (long)options);
+  long result = syscall(SYS_wait4, (long)pid, status, (long)options, 0);
   /* WNOHANG may return 0; treat as success. */
   return (pid_t)FailLong(result);
 }
 
 int waitid(idtype_t idtype, id_t id, siginfo_t* infop, int options) {
-  return Fail(syscall(DAVEOS_SYS_WAITID, (long)idtype, (long)id, infop,
+  return Fail(syscall(SYS_waitid, (long)idtype, (long)id, infop,
                       (long)options));
 }
 
 int kill(pid_t pid, int signal_number) {
-  return Fail(syscall(DAVEOS_SYS_KILL, (long)pid, signal_number));
+  return Fail(syscall(SYS_kill, (long)pid, signal_number));
 }
 
 int sigaction(int signal_number, const struct sigaction* action,
@@ -177,7 +177,7 @@ int sigaction(int signal_number, const struct sigaction* action,
     neu.sa_mask = SigsetToDave(action->sa_mask);
     neu.sa_flags = (unsigned)action->sa_flags;
   }
-  long result = syscall(DAVEOS_SYS_SIGACTION, signal_number,
+  long result = syscall(SYS_rt_sigaction, signal_number,
                         action != NULL ? &neu : (void*)0,
                         old_action != NULL ? &old : (void*)0);
   if (result < 0) {
@@ -196,7 +196,7 @@ int sigaction(int signal_number, const struct sigaction* action,
 int pthread_sigmask(int how, const sigset_t* set, sigset_t* oldset) {
   unsigned neu = set != NULL ? SigsetToDave(*set) : 0;
   unsigned old = 0;
-  long result = syscall(DAVEOS_SYS_SIGPROCMASK, how,
+  long result = syscall(SYS_rt_sigprocmask, how,
                         set != NULL ? &neu : (void*)0,
                         oldset != NULL ? &old : (void*)0);
   if (result < 0) {
@@ -214,25 +214,25 @@ int sigprocmask(int how, const sigset_t* set, sigset_t* oldset) {
 }
 
 int sigaltstack(const stack_t* stack, stack_t* old_stack) {
-  return Fail(syscall(DAVEOS_SYS_SIGALTSTACK, stack, old_stack));
+  return Fail(syscall(SYS_sigaltstack, stack, old_stack));
 }
 
 int eventfd(unsigned int initval, int flags) {
-  return Fail(syscall(DAVEOS_SYS_EVENTFD, (long)initval, flags));
+  return Fail(syscall(SYS_eventfd2, (long)initval, flags));
 }
 
 int timerfd_create(int clockid, int flags) {
-  return Fail(syscall(DAVEOS_SYS_TIMERFD_CREATE, clockid, flags));
+  return Fail(syscall(SYS_timerfd_create, clockid, flags));
 }
 
 int timerfd_settime(int fd, int flags, const struct itimerspec* new_value,
                     struct itimerspec* old_value) {
-  return Fail(syscall(DAVEOS_SYS_TIMERFD_SETTIME, fd, flags, new_value,
+  return Fail(syscall(SYS_timerfd_settime, fd, flags, new_value,
                       old_value));
 }
 
 int timerfd_gettime(int fd, struct itimerspec* curr_value) {
-  return Fail(syscall(DAVEOS_SYS_TIMERFD_GETTIME, fd, curr_value));
+  return Fail(syscall(SYS_timerfd_gettime, fd, curr_value));
 }
 
 int gettimeofday(struct timeval* tv, void* tz) {
@@ -260,7 +260,7 @@ int gettimeofday(struct timeval* tv, void* tz) {
       return 0;
     }
   }
-  return Fail(syscall(DAVEOS_SYS_GETTIMEOFDAY, tv, tz));
+  return Fail(syscall(SYS_gettimeofday, tv, tz));
 }
 
 int epoll_create(int size) {
@@ -269,16 +269,16 @@ int epoll_create(int size) {
 }
 
 int epoll_create1(int flags) {
-  return Fail(syscall(DAVEOS_SYS_EPOLL_CREATE1, flags));
+  return Fail(syscall(SYS_epoll_create1, flags));
 }
 
 int epoll_ctl(int epfd, int op, int fd, struct epoll_event* event) {
-  return Fail(syscall(DAVEOS_SYS_EPOLL_CTL, epfd, op, fd, event));
+  return Fail(syscall(SYS_epoll_ctl, epfd, op, fd, event));
 }
 
 int epoll_wait(int epfd, struct epoll_event* events, int maxevents,
                int timeout) {
-  return Fail(syscall(DAVEOS_SYS_EPOLL_WAIT, epfd, events, maxevents, timeout));
+  return Fail(syscall(SYS_epoll_pwait, epfd, events, maxevents, timeout, 0, 0));
 }
 
 int select(int nfds, fd_set* readfds, fd_set* writefds, fd_set* exceptfds,
@@ -325,7 +325,7 @@ int execve(const char* path, char** argv, char** envp) {
     errno = EINVAL;
     return -1;
   }
-  return Fail(syscall(DAVEOS_SYS_EXEC, path, argv, envp));
+  return Fail(syscall(SYS_execve, path, argv, envp));
 }
 
 int execv(const char* path, char** argv) {
@@ -463,7 +463,7 @@ int init_module(const char* path) {
     errno = EINVAL;
     return -1;
   }
-  return Fail(syscall(DAVEOS_SYS_INIT_MODULE, path));
+  return Fail(syscall(SYS_init_module, path));
 }
 
 int delete_module(const char* name) {
@@ -471,7 +471,7 @@ int delete_module(const char* name) {
     errno = EINVAL;
     return -1;
   }
-  return Fail(syscall(DAVEOS_SYS_DELETE_MODULE, name));
+  return Fail(syscall(SYS_delete_module, name));
 }
 
 int daveos_netif(int op, struct daveos_netif* nif) {
@@ -528,7 +528,7 @@ int mount(const char* source, const char* target, const char* filesystemtype,
     errno = EINVAL;
     return -1;
   }
-  return Fail(syscall(DAVEOS_SYS_MOUNT, source, target, filesystemtype,
+  return Fail(syscall(SYS_mount, source, target, filesystemtype,
                       mountflags, data));
 }
 
@@ -537,15 +537,15 @@ int umount2(const char* target, int flags) {
     errno = EINVAL;
     return -1;
   }
-  return Fail(syscall(DAVEOS_SYS_UMOUNT, target, flags));
+  return Fail(syscall(SYS_umount2, target, flags));
 }
 
 int reboot(int magic1, int magic2, int cmd) {
-  return Fail(syscall(DAVEOS_SYS_REBOOT, magic1, magic2, cmd));
+  return Fail(syscall(SYS_reboot, magic1, magic2, cmd));
 }
 
 void* sbrk(long increment) {
-  long cur = syscall(DAVEOS_SYS_BRK, 0);
+  long cur = syscall(SYS_brk, 0);
   if (cur < 0) {
     errno = ENOMEM;
     return (void*)-1;
@@ -554,7 +554,7 @@ void* sbrk(long increment) {
     return (void*)(uintptr_t)cur;
   }
   long neu =
-      syscall(DAVEOS_SYS_BRK, (long)((uintptr_t)cur + (uintptr_t)increment));
+      syscall(SYS_brk, (long)((uintptr_t)cur + (uintptr_t)increment));
   if (neu < 0) {
     errno = ENOMEM;
     return (void*)-1;
@@ -583,19 +583,19 @@ int mprotect(const void* address, size_t length, int protection) {
 }
 
 int mlock(const void* addr, size_t len) {
-  return Fail(syscall(DAVEOS_SYS_MLOCK, addr, len));
+  return Fail(syscall(SYS_mlock, addr, len));
 }
 
 int munlock(const void* addr, size_t len) {
-  return Fail(syscall(DAVEOS_SYS_MUNLOCK, addr, len));
+  return Fail(syscall(SYS_munlock, addr, len));
 }
 
 int mlockall(int flags) {
-  return Fail(syscall(DAVEOS_SYS_MLOCKALL, flags));
+  return Fail(syscall(SYS_mlockall, flags));
 }
 
 int munlockall(void) {
-  return Fail(syscall(DAVEOS_SYS_MUNLOCKALL));
+  return Fail(syscall(SYS_munlockall));
 }
 
 int prlimit(pid_t pid, int resource, const struct rlimit* new_limit,
@@ -607,7 +607,7 @@ int prlimit(pid_t pid, int resource, const struct rlimit* new_limit,
     neu.hard = (unsigned long long)new_limit->rlim_max;
   }
   long result =
-      syscall(DAVEOS_SYS_PRLIMIT64, (long)pid, resource,
+      syscall(SYS_prlimit64, (long)pid, resource,
               new_limit != NULL ? &neu : (void*)0,
               old_limit != NULL ? &old : (void*)0);
   if (result < 0) {
@@ -819,7 +819,7 @@ int isatty(int fd) {
     uint16_t xpixel;
     uint16_t ypixel;
   } window;
-  if (syscall(DAVEOS_SYS_IOCTL, (long)fd, (long)DAVEOS_TIOCGWINSZ, &window) ==
+  if (syscall(SYS_ioctl, (long)fd, (long)DAVEOS_TIOCGWINSZ, &window) ==
       0) {
     return 1;
   }
@@ -845,7 +845,13 @@ ssize_t pread(int fd, void* buffer, size_t size, off_t offset) {
 unsigned sleep(unsigned seconds) {
   while (seconds > 0) {
     unsigned chunk = seconds > 1000000u ? 1000000u : seconds;
-    if (syscall(DAVEOS_SYS_POLL, (void*)0, 0L, (long)(chunk * 1000u)) < 0) {
+    struct {
+      long long tv_sec;
+      long long tv_nsec;
+    } ts;
+    ts.tv_sec = (long long)chunk;
+    ts.tv_nsec = 0;
+    if (syscall(SYS_ppoll, (void*)0, 0L, &ts, 0, 8) < 0) {
       return seconds;
     }
     seconds -= chunk;
@@ -897,7 +903,7 @@ int openpty(int* amaster, int* aslave, char* name, const struct termios* termp,
 
 int prctl(int option, unsigned long arg2, unsigned long arg3,
           unsigned long arg4, unsigned long arg5) {
-  return (int)FailErrno(syscall(DAVEOS_SYS_PRCTL, (long)option, (long)arg2,
+  return (int)FailErrno(syscall(SYS_prctl, (long)option, (long)arg2,
                                 (long)arg3, (long)arg4, (long)arg5));
 }
 
@@ -909,13 +915,13 @@ int sched_setscheduler(int pid, int policy, const struct sched_param* param) {
 }
 
 int sched_setaffinity(int pid, unsigned long cpusetsize, const cpu_set_t* mask) {
-  return (int)FailErrno(syscall(DAVEOS_SYS_SCHED_SETAFFINITY, (long)pid,
+  return (int)FailErrno(syscall(SYS_sched_setaffinity, (long)pid,
                                 (long)cpusetsize, (long)mask));
 }
 
 int sched_getaffinity(int pid, unsigned long cpusetsize, cpu_set_t* mask) {
   /* The kernel returns the mask size; the POSIX result is 0. */
-  return FailErrno(syscall(DAVEOS_SYS_SCHED_GETAFFINITY, (long)pid,
+  return FailErrno(syscall(SYS_sched_getaffinity, (long)pid,
                            (long)cpusetsize, (long)mask)) < 0
              ? -1
              : 0;

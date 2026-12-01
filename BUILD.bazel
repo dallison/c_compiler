@@ -2820,7 +2820,7 @@ runtime_srcs=(
   "aarch64 support/eh_transfer.s"
   "aarch64 support/longjmp.s"
   "aarch64 support/setjmp.s"
-  "aarch64 support/syscall.s"
+  "aarch64 support/daveos_syscall.s"
 )
 
 for src in "$${runtime_srcs[@]}"; do
@@ -4099,7 +4099,7 @@ guest_libc_shared(
         "aarch64 support/eh_transfer.s",
         "aarch64 support/longjmp.s",
         "aarch64 support/setjmp.s",
-        "aarch64 support/syscall.s",
+        "aarch64 support/daveos_syscall.s",
     ],
     libc_srcs = LIBC_SRCS,
     libc_cxx_srcs = LIBC_CXX_SRCS,

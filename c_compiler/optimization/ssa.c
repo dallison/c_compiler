@@ -210,8 +210,18 @@ static void RenameVariables(Generator* gen, BasicBlock* block,
       while (phi_inst != NULL && phi_inst->block == succ &&
              phi_inst->opcode == IR_OP(phi)) {
         IRVariable* phi = (IRVariable*)phi_inst;
-        info->inputs.value.p[p * info->num_preds + k] =
-            GetTopVariable(var_stacks, phi->symbol);
+        // An argument (or other symbol) that this predecessor never
+        // defined has nothing on the rename stack.  Its value on that
+        // edge is still the pooled variable — typically the incoming
+        // parameter — so record that rather than leaving a NULL hole.
+        // Skipping the operand makes the phi shorter than in_edges and
+        // lets later passes treat the back-edge definition as the only
+        // version of an argument that is also live on entry.
+        IRNode* reaching = GetTopVariable(var_stacks, phi->symbol);
+        if (reaching == NULL) {
+          reaching = GeneratorGetVariable(gen, phi->symbol);
+        }
+        info->inputs.value.p[p * info->num_preds + k] = reaching;
         p++;
         phi_inst = IRNext(phi_inst);
       }
@@ -275,7 +285,8 @@ static void InsertPhiNodes(Generator* gen) {
   } while (changed);
 }
 
-static void AddPhiInputs(BasicBlock* block, const PhiBlockInfo* info) {
+static void AddPhiInputs(Generator* gen, BasicBlock* block,
+                         const PhiBlockInfo* info) {
   if (info == NULL) {
     return;
   }
@@ -284,6 +295,12 @@ static void AddPhiInputs(BasicBlock* block, const PhiBlockInfo* info) {
   while (inst != NULL && inst->block == block && inst->opcode == IR_OP(phi)) {
     for (size_t k = 0; k < info->num_preds; k++) {
       IRNode* latest_var = info->inputs.value.p[p * info->num_preds + k];
+      // Every predecessor must contribute an operand so inputs line up
+      // with in_edges.  A NULL slot means rename never saw a definition
+      // on that edge; fall back to the pooled variable (see rename).
+      if (latest_var == NULL) {
+        latest_var = GeneratorGetVariable(gen, ((IRVariable*)inst)->symbol);
+      }
       if (latest_var != NULL) {
         IRAddInput(inst, latest_var, false);
       }
@@ -360,7 +377,7 @@ void GeneratorConvertToSSA(Generator* gen) {
 
   // Add inputs to all phi nodes in the blocks in exact in_edges order.
   for (size_t i = 0; i < num_blocks; i++) {
-    AddPhiInputs(gen->basic_blocks.value.p[i], phi_info.value.p[i]);
+    AddPhiInputs(gen, gen->basic_blocks.value.p[i], phi_info.value.p[i]);
   }
   VectorDestructWithContents(&phi_info, PhiBlockInfoDestruct,
                              /*free_element=*/true);

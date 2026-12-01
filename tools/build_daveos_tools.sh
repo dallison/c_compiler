@@ -69,13 +69,7 @@ compile_one() {
   mkdir -p "$(dirname "$obj")"
   # shellcheck disable=SC2086
   # C11: compiler sources use _Static_assert / _Alignof.
-  # Some TUs miscompile at -O2 for aarch64-daveos (0xffffffff text pads /
-  # bad ELF objects). Keep those at -O1 until the optimizer is fixed.
-  opt=O2
-  case "$src" in
-    Linker/linker_script.c|c_compiler/ELF/elf_writer.c|c_compiler/ELF/elf_reader.c) opt=O1 ;;
-  esac
-  "$DAVECC" -target "$TARGET" -std=c11 -$opt -c \
+  "$DAVECC" -target "$TARGET" -std=c11 -O2 -c \
     -DDAVECC_SYSROOT_HDRS=libc/include \
     $INC_ARGS \
     "$src" -o "$obj"

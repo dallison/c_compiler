@@ -57,8 +57,12 @@ int shm_unlink(const char* name) {
 }
 
 int ftruncate(int fd, off_t length) {
+#if defined(__DAVECC_DAVEOS__)
+  return Fail(syscall(SYS_FTRUNCATE, fd, (long)length));
+#else
   int64_t wide = (int64_t)length;
   return Fail(syscall(SYS_FTRUNCATE, fd, &wide));
+#endif
 }
 
 int socket(int domain, int type, int protocol) {
@@ -86,11 +90,21 @@ int connect(int sockfd, const struct sockaddr* addr, socklen_t addrlen) {
 }
 
 ssize_t send(int sockfd, const void* buf, size_t len, int flags) {
+#if defined(__DAVECC_DAVEOS__)
+  return (ssize_t)FailLong(
+      syscall(SYS_SEND, sockfd, buf, len, flags, 0, 0));
+#else
   return (ssize_t)FailLong(syscall(SYS_SEND, sockfd, buf, len, flags));
+#endif
 }
 
 ssize_t recv(int sockfd, void* buf, size_t len, int flags) {
+#if defined(__DAVECC_DAVEOS__)
+  return (ssize_t)FailLong(
+      syscall(SYS_RECV, sockfd, buf, len, flags, 0, 0));
+#else
   return (ssize_t)FailLong(syscall(SYS_RECV, sockfd, buf, len, flags));
+#endif
 }
 
 ssize_t sendmsg(int sockfd, const struct msghdr* msg, int flags) {
@@ -116,6 +130,10 @@ struct __davecc_sockopt {
 
 int setsockopt(int sockfd, int level, int optname, const void* optval,
                socklen_t optlen) {
+#if defined(__DAVECC_DAVEOS__)
+  return Fail(syscall(SYS_SETSOCKOPT, sockfd, level, optname, optval,
+                      (long)optlen));
+#else
   struct __davecc_sockopt args;
   args.fd = sockfd;
   args.level = level;
@@ -124,10 +142,14 @@ int setsockopt(int sockfd, int level, int optname, const void* optval,
   args.value = (uint64_t)(uintptr_t)optval;
   args.length = optlen;
   return Fail(syscall(SYS_SETSOCKOPT, &args));
+#endif
 }
 
 int getsockopt(int sockfd, int level, int optname, void* optval,
                socklen_t* optlen) {
+#if defined(__DAVECC_DAVEOS__)
+  return Fail(syscall(SYS_GETSOCKOPT, sockfd, level, optname, optval, optlen));
+#else
   struct __davecc_sockopt args;
   args.fd = sockfd;
   args.level = level;
@@ -136,6 +158,7 @@ int getsockopt(int sockfd, int level, int optname, void* optval,
   args.value = (uint64_t)(uintptr_t)optval;
   args.length = (uint64_t)(uintptr_t)optlen;
   return Fail(syscall(SYS_GETSOCKOPT, &args));
+#endif
 }
 
 int getsockname(int sockfd, struct sockaddr* addr, socklen_t* addrlen) {
@@ -146,7 +169,13 @@ int getpeername(int sockfd, struct sockaddr* addr, socklen_t* addrlen) {
   return Fail(syscall(SYS_GETPEERNAME, sockfd, addr, addrlen));
 }
 
-int pipe(int* fildes) { return Fail(syscall(SYS_PIPE, fildes)); }
+int pipe(int* fildes) {
+#if defined(__DAVECC_DAVEOS__)
+  return Fail(syscall(SYS_PIPE, fildes, 0));
+#else
+  return Fail(syscall(SYS_PIPE, fildes));
+#endif
+}
 
 int pipe2(int* fildes, int flags) {
   if (pipe(fildes) != 0) return -1;
@@ -192,11 +221,23 @@ int gethostname(char* name, size_t size) {
   return Fail(syscall(SYS_GETHOSTNAME, name, size));
 }
 
-int unlink(const char* path) { return Fail(syscall(SYS_UNLINK, path)); }
+int unlink(const char* path) {
+#if defined(__DAVECC_DAVEOS__)
+  return Fail(syscall(SYS_UNLINK, AT_FDCWD, path, 0));
+#else
+  return Fail(syscall(SYS_UNLINK, path));
+#endif
+}
 
 int dup(int oldfd) { return Fail(syscall(SYS_DUP, oldfd)); }
 
-int dup2(int oldfd, int newfd) { return Fail(syscall(SYS_DUP2, oldfd, newfd)); }
+int dup2(int oldfd, int newfd) {
+#if defined(__DAVECC_DAVEOS__)
+  return Fail(syscall(SYS_DUP2, oldfd, newfd, 0));
+#else
+  return Fail(syscall(SYS_DUP2, oldfd, newfd));
+#endif
+}
 
 mode_t umask(mode_t mask) {
   static mode_t current = 022;
@@ -258,7 +299,7 @@ int ioctl(int fd, unsigned long request, ...) {
       return -1;
     }
 #if defined(__DAVECC_DAVEOS__)
-    if (syscall(DAVEOS_SYS_IOCTL, fd, (long)TIOCGWINSZ, window) < 0) {
+    if (syscall(SYS_ioctl, fd, (long)TIOCGWINSZ, window) < 0) {
       errno = ENOTTY;
       return -1;
     }
@@ -281,14 +322,14 @@ int ioctl(int fd, unsigned long request, ...) {
       errno = EFAULT;
       return -1;
     }
-    if (syscall(DAVEOS_SYS_IOCTL, fd, (long)TIOCSWINSZ, window) < 0) {
+    if (syscall(SYS_ioctl, fd, (long)TIOCSWINSZ, window) < 0) {
       errno = ENOTTY;
       return -1;
     }
     return 0;
   }
   if (request == TIOCSCTTY) {
-    long rc = syscall(DAVEOS_SYS_IOCTL, fd, (long)TIOCSCTTY, 0);
+    long rc = syscall(SYS_ioctl, fd, (long)TIOCSCTTY, 0);
     if (rc < 0) {
       errno = EPERM;
       return -1;
@@ -304,7 +345,7 @@ int ioctl(int fd, unsigned long request, ...) {
       errno = EFAULT;
       return -1;
     }
-    if (syscall(DAVEOS_SYS_IOCTL, fd, (long)TIOCGPGRP, pg) < 0) {
+    if (syscall(SYS_ioctl, fd, (long)TIOCGPGRP, pg) < 0) {
       errno = ENOTTY;
       return -1;
     }
@@ -319,7 +360,7 @@ int ioctl(int fd, unsigned long request, ...) {
       errno = EFAULT;
       return -1;
     }
-    if (syscall(DAVEOS_SYS_IOCTL, fd, (long)TIOCSPGRP, pg) < 0) {
+    if (syscall(SYS_ioctl, fd, (long)TIOCSPGRP, pg) < 0) {
       errno = EPERM;
       return -1;
     }
@@ -579,7 +620,11 @@ ssize_t readlink(const char* path, char* buffer, size_t size) {
     errno = EINVAL;
     return -1;
   }
+  #if defined(__DAVECC_DAVEOS__)
+  return (ssize_t)FailLong(syscall(SYS_readlinkat, AT_FDCWD, path, buffer, size));
+#else
   return (ssize_t)FailLong(syscall(SYS_FS_READ_SYMLINK, path, buffer, size));
+#endif
 }
 
 int symlink(const char* target, const char* linkpath) {
@@ -587,7 +632,11 @@ int symlink(const char* target, const char* linkpath) {
     errno = EINVAL;
     return -1;
   }
+  #if defined(__DAVECC_DAVEOS__)
+  long result = syscall(SYS_symlinkat, target, AT_FDCWD, linkpath);
+#else
   long result = syscall(SYS_FS_CREATE_SYMLINK, target, linkpath);
+#endif
   if (result < 0) {
     errno = (int)-result;
     return -1;
@@ -600,7 +649,11 @@ int link(const char* target, const char* linkpath) {
     errno = EINVAL;
     return -1;
   }
+  #if defined(__DAVECC_DAVEOS__)
+  long result = syscall(SYS_linkat, AT_FDCWD, target, AT_FDCWD, linkpath, 0);
+#else
   long result = syscall(SYS_FS_CREATE_HARD_LINK, target, linkpath);
+#endif
   if (result < 0) {
     errno = (int)-result;
     return -1;
@@ -652,7 +705,7 @@ int sched_getcpu(void) {
   if (__daveos_vdso_getcpu(&cpu, NULL) == 0) {
     return (int)cpu;
   }
-  if (syscall(DAVEOS_SYS_GETCPU, &cpu, NULL, NULL) == 0) {
+  if (syscall(SYS_getcpu, &cpu, NULL, NULL) == 0) {
     return (int)cpu;
   }
 #endif
@@ -713,28 +766,28 @@ int unsetenv(const char* name) {
 
 #if defined(__DAVECC_DAVEOS__)
 uid_t getuid(void) {
-  return (uid_t)FailLong(syscall(DAVEOS_SYS_GETUID));
+  return (uid_t)FailLong(syscall(SYS_getuid));
 }
 
 uid_t geteuid(void) {
-  return (uid_t)FailLong(syscall(DAVEOS_SYS_GETEUID));
+  return (uid_t)FailLong(syscall(SYS_geteuid));
 }
 
 gid_t getgid(void) {
-  return (gid_t)FailLong(syscall(DAVEOS_SYS_GETGID));
+  return (gid_t)FailLong(syscall(SYS_getgid));
 }
 
 gid_t getegid(void) {
-  return (gid_t)FailLong(syscall(DAVEOS_SYS_GETEGID));
+  return (gid_t)FailLong(syscall(SYS_getegid));
 }
 
 int getgroups(int size, gid_t* list) {
-  long n = syscall(DAVEOS_SYS_GETGROUPS, (long)size, list);
+  long n = syscall(SYS_getgroups, (long)size, list);
   return Fail((int)n);
 }
 
 int setuid(uid_t uid) {
-  return Fail(syscall(DAVEOS_SYS_SETUID, (long)uid));
+  return Fail(syscall(SYS_setuid, (long)uid));
 }
 
 int seteuid(uid_t uid) {
@@ -742,7 +795,7 @@ int seteuid(uid_t uid) {
 }
 
 int setgid(gid_t gid) {
-  return Fail(syscall(DAVEOS_SYS_SETGID, (long)gid));
+  return Fail(syscall(SYS_setgid, (long)gid));
 }
 
 int setegid(gid_t gid) {
@@ -750,7 +803,7 @@ int setegid(gid_t gid) {
 }
 
 int setgroups(int size, const gid_t* list) {
-  return Fail(syscall(DAVEOS_SYS_SETGROUPS, (long)size, list));
+  return Fail(syscall(SYS_setgroups, (long)size, list));
 }
 
 int chown(const char* path, uid_t owner, gid_t group) {
@@ -758,7 +811,7 @@ int chown(const char* path, uid_t owner, gid_t group) {
     errno = EINVAL;
     return -1;
   }
-  return Fail(syscall(DAVEOS_SYS_CHOWN, path, (long)owner, (long)group, 1));
+  return Fail(syscall(SYS_fchownat, AT_FDCWD, path, (long)owner, (long)group, 0));
 }
 
 int lchown(const char* path, uid_t owner, gid_t group) {
@@ -766,7 +819,7 @@ int lchown(const char* path, uid_t owner, gid_t group) {
     errno = EINVAL;
     return -1;
   }
-  return Fail(syscall(DAVEOS_SYS_CHOWN, path, (long)owner, (long)group, 0));
+  return Fail(syscall(SYS_fchownat, AT_FDCWD, path, (long)owner, (long)group, 0x100));
 }
 #else
 uid_t getuid(void) { return 0; }
@@ -845,7 +898,11 @@ int rename(const char* from, const char* to) {
     errno = EINVAL;
     return -1;
   }
+  #if defined(__DAVECC_DAVEOS__)
+  long result = syscall(SYS_renameat, AT_FDCWD, from, AT_FDCWD, to);
+#else
   long result = syscall(SYS_FS_RENAME, from, to);
+#endif
   if (result < 0) {
     errno = (int)-result;
     return -1;

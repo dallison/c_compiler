@@ -3,10 +3,12 @@
 
 #if defined(__DAVECC_NATIVE_DARWIN__)
 // poll comes from libSystem.
-#elif defined(__DAVECC_NATIVE_LINUX__) && !defined(SYS_poll)
+#elif (defined(__DAVECC_NATIVE_LINUX__) && !defined(SYS_poll)) || \
+    defined(__DAVECC_DAVEOS__)
 // The generic Linux syscall table (aarch64, RISC-V) has only ppoll.  RV32
 // postdates the time64 transition and implements only ppoll_time64.  Both
-// take a 64-bit timespec on every target that reaches this path.
+// take a 64-bit timespec on every target that reaches this path. DaveOS uses
+// the same Linux aarch64 ppoll number and shape.
 #if defined(__risc_v__) && defined(__ILP32__)
 #define __DAVECC_SYS_PPOLL SYS_ppoll_time64
 #else

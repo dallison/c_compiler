@@ -13,8 +13,7 @@
 #include <syscall.h>
 #include <time.h>
 
-#if (defined(__DAVECC_INTERPRETER_ABI__) || defined(__DAVECC_DAVEOS__)) && \
-    defined(__linux__)
+#if defined(__DAVECC_INTERPRETER_ABI__) && defined(__linux__)
 #undef syscall
 
 struct DaveccLinuxMmapRequest {

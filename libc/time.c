@@ -187,7 +187,7 @@ int clock_gettime(clockid_t clock_id, struct timespec* result) {
       return 0;
     }
   }
-  long syscall_result = syscall(DAVEOS_SYS_CLOCK_GETTIME, clock_id, result);
+  long syscall_result = syscall(SYS_clock_gettime, clock_id, result);
   if (syscall_result < 0) {
     errno = EINVAL;
     return -1;
@@ -243,7 +243,7 @@ int clock_getres(clockid_t clock_id, struct timespec* result) {
       return 0;
     }
   }
-  long syscall_result = syscall(DAVEOS_SYS_CLOCK_GETRES, clock_id, result);
+  long syscall_result = syscall(SYS_clock_getres, clock_id, result);
   if (syscall_result < 0) {
     errno = EINVAL;
     return -1;

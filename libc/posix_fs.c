@@ -25,6 +25,28 @@ static long FsCall(int operation, intptr_t first, intptr_t second,
                    intptr_t third) {
 #if defined(__DAVECC_NATIVE_LINUX__)
   return (long)__davecc_linux_fs_service(operation, first, second, third);
+#elif defined(__DAVECC_DAVEOS__)
+  switch (operation) {
+    case kFsStatus:
+      return syscall(SYS_FS_STATUS, first, second, third);
+    case kFsCreateDirectory:
+      return syscall(SYS_mkdirat, AT_FDCWD, first, (unsigned)second);
+    case kFsRemove:
+      return syscall(SYS_unlinkat, AT_FDCWD, first, 0);
+    case kFsCurrentPath:
+      return syscall(SYS_getcwd, first, second);
+    case kFsSetCurrentPath:
+      return syscall(SYS_chdir, first);
+    case kFsSetPermissions:
+      return syscall(SYS_fchmodat, AT_FDCWD, first, (unsigned)second,
+                     (int)third ? 0 : 0x100);
+    case kFsCanonical:
+      return syscall(SYS_FS_CANONICAL, first, second, third);
+    case kFsDescriptorStatus:
+      return syscall(SYS_FS_DESCRIPTOR_STATUS, first, second);
+    default:
+      return -ENOSYS;
+  }
 #else
   switch (operation) {
     case kFsStatus:

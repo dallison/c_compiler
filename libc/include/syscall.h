@@ -150,30 +150,164 @@
 
 #if defined(__DAVECC_DAVEOS__)
 #include <davecc_daveos_syscalls.h>
-/* DaveOS poll lives at 212; guest SYS_POLL (63) is unused on this target. */
+#include <davecc/linux/aarch64/syscall_numbers.h>
+/* DaveOS native ABI: Linux __NR_* in x8; private DAVEOS_SYS_* at 0x1000+. */
+#undef SYS_OPEN
+#undef SYS_CLOSE
+#undef SYS_WRITE
+#undef SYS_READ
+#undef SYS_LSEEK
+#undef SYS_ABORT
+#undef SYS_EXIT
+#undef SYS_EXIT_CLEAN
 #undef SYS_POLL
-#define SYS_POLL DAVEOS_SYS_POLL
-/* Names that AdAstra issues by number.  They map to the DaveOS calls that
- * implement them.  DaveOS has no clone3, so SYS_clone3 keeps the Linux number
- * and fails with ENOSYS in the kernel. */
-#ifndef __NR_capget
-#define __NR_capget DAVEOS_SYS_CAPGET
-#define SYS_capget __NR_capget
+#undef SYS_MMAP
+#undef SYS_MUNMAP
+#undef SYS_MPROTECT
+#undef SYS_FTRUNCATE
+#undef SYS_SOCKET
+#undef SYS_BIND
+#undef SYS_LISTEN
+#undef SYS_ACCEPT
+#undef SYS_CONNECT
+#undef SYS_SEND
+#undef SYS_RECV
+#undef SYS_SENDMSG
+#undef SYS_RECVMSG
+#undef SYS_SHUTDOWN
+#undef SYS_SETSOCKOPT
+#undef SYS_GETSOCKOPT
+#undef SYS_PIPE
+#undef SYS_FCNTL
+#undef SYS_GETPID
+#undef SYS_GETHOSTNAME
+#undef SYS_UNLINK
+#undef SYS_DUP
+#undef SYS_DUP2
+#undef SYS_UNAME
+#undef SYS_SOCKETPAIR
+#undef SYS_FS_CREATE_DIRECTORY
+#undef SYS_FS_REMOVE
+#undef SYS_FS_RENAME
+#undef SYS_FS_CURRENT_PATH
+#undef SYS_FS_SET_CURRENT_PATH
+#undef SYS_FS_READ_SYMLINK
+#undef SYS_FS_CREATE_SYMLINK
+#undef SYS_FS_CREATE_HARD_LINK
+#undef SYS_FS_SET_PERMISSIONS
+#undef SYS_FS_STATUS
+#undef SYS_FS_DESCRIPTOR_STATUS
+#undef SYS_FS_OPEN_DIRECTORY
+#undef SYS_FS_READ_DIRECTORY
+#undef SYS_FS_CLOSE_DIRECTORY
+#undef SYS_FS_CANONICAL
+#undef SYS_FS_SET_MODIFICATION_TIME
+#undef SYS_SHM_OPEN
+#undef SYS_SHM_UNLINK
+#undef SYS_THREAD_CREATE
+#undef SYS_THREAD_JOIN
+#undef SYS_THREAD_SELF
+#undef SYS_GET_TP
+#undef SYS_THREAD_EXIT
+#undef SYS_HEAP_LOCK
+#undef SYS_HEAP_UNLOCK
+#undef SYS_THREAD_YIELD
+#undef SYS_THREAD_DETACH
+#undef SYS_ADDR_WAIT
+#undef SYS_ADDR_WAKE
+#undef SYS_THREAD_SLEEP
+#undef SYS_HARDWARE_CONCURRENCY
+#undef SYS_MONOTONIC_TIME
+#undef SYS_REALTIME_TIME
+#define SYS_OPEN SYS_openat
+#define SYS_CLOSE SYS_close
+#define SYS_WRITE SYS_write
+#define SYS_READ SYS_read
+#define SYS_LSEEK SYS_lseek
+#define SYS_ABORT SYS_exit_group
+#define SYS_EXIT SYS_exit_group
+#define SYS_EXIT_CLEAN SYS_exit_group
+#define SYS_POLL SYS_ppoll
+#define SYS_MMAP SYS_mmap
+#define SYS_MUNMAP SYS_munmap
+#define SYS_MPROTECT SYS_mprotect
+#define SYS_FTRUNCATE SYS_ftruncate
+#define SYS_SOCKET SYS_socket
+#define SYS_BIND SYS_bind
+#define SYS_LISTEN SYS_listen
+#define SYS_ACCEPT SYS_accept
+#define SYS_CONNECT SYS_connect
+#define SYS_SEND SYS_sendto
+#define SYS_RECV SYS_recvfrom
+#define SYS_SENDMSG SYS_sendmsg
+#define SYS_RECVMSG SYS_recvmsg
+#define SYS_SHUTDOWN SYS_shutdown
+#define SYS_SETSOCKOPT SYS_setsockopt
+#define SYS_GETSOCKOPT SYS_getsockopt
+#define SYS_PIPE SYS_pipe2
+#define SYS_FCNTL SYS_fcntl
+#define SYS_GETPID SYS_getpid
+#define SYS_GETHOSTNAME DAVEOS_SYS_GETHOSTNAME
+#define SYS_UNLINK SYS_unlinkat
+#define SYS_DUP SYS_dup
+#define SYS_DUP2 SYS_dup3
+#define SYS_UNAME SYS_uname
+#define SYS_SOCKETPAIR SYS_socketpair
+#define SYS_FS_CREATE_DIRECTORY SYS_mkdirat
+#define SYS_FS_REMOVE SYS_unlinkat
+#define SYS_FS_RENAME SYS_renameat
+#define SYS_FS_CURRENT_PATH SYS_getcwd
+#define SYS_FS_SET_CURRENT_PATH SYS_chdir
+#define SYS_FS_READ_SYMLINK SYS_readlinkat
+#define SYS_FS_CREATE_SYMLINK SYS_symlinkat
+#define SYS_FS_CREATE_HARD_LINK SYS_linkat
+#define SYS_FS_SET_PERMISSIONS SYS_fchmodat
+#define SYS_FS_STATUS DAVEOS_SYS_FS_STATUS
+#define SYS_FS_DESCRIPTOR_STATUS DAVEOS_SYS_FS_DESCRIPTOR_STATUS
+#define SYS_FS_OPEN_DIRECTORY DAVEOS_SYS_FS_OPEN_DIRECTORY
+#define SYS_FS_READ_DIRECTORY DAVEOS_SYS_FS_READ_DIRECTORY
+#define SYS_FS_CLOSE_DIRECTORY DAVEOS_SYS_FS_CLOSE_DIRECTORY
+#define SYS_FS_CANONICAL DAVEOS_SYS_FS_CANONICAL
+#define SYS_FS_SET_MODIFICATION_TIME DAVEOS_SYS_FS_SET_MODIFICATION_TIME
+#define SYS_SHM_OPEN DAVEOS_SYS_SHM_OPEN
+#define SYS_SHM_UNLINK DAVEOS_SYS_SHM_UNLINK
+#define SYS_THREAD_CREATE DAVEOS_SYS_THREAD_CREATE
+#define SYS_THREAD_JOIN DAVEOS_SYS_THREAD_JOIN
+#define SYS_THREAD_SELF DAVEOS_SYS_THREAD_SELF
+#define SYS_GET_TP DAVEOS_SYS_GET_TP
+#define SYS_THREAD_EXIT DAVEOS_SYS_THREAD_EXIT
+#define SYS_HEAP_LOCK DAVEOS_SYS_HEAP_LOCK
+#define SYS_HEAP_UNLOCK DAVEOS_SYS_HEAP_UNLOCK
+#define SYS_THREAD_YIELD SYS_sched_yield
+#define SYS_THREAD_DETACH DAVEOS_SYS_THREAD_DETACH
+#define SYS_ADDR_WAIT DAVEOS_SYS_ADDR_WAIT
+#define SYS_ADDR_WAKE DAVEOS_SYS_ADDR_WAKE
+#define SYS_THREAD_SLEEP DAVEOS_SYS_THREAD_SLEEP
+#define SYS_HARDWARE_CONCURRENCY DAVEOS_SYS_HARDWARE_CONCURRENCY
+#define SYS_MONOTONIC_TIME DAVEOS_SYS_MONOTONIC_TIME
+#define SYS_REALTIME_TIME DAVEOS_SYS_REALTIME_TIME
+#ifndef AT_FDCWD
+#define AT_FDCWD DAVEOS_AT_FDCWD
 #endif
-#ifndef __NR_capset
-#define __NR_capset DAVEOS_SYS_CAPSET
-#define SYS_capset __NR_capset
-#endif
-#ifndef __NR_pidfd_open
-#define __NR_pidfd_open DAVEOS_SYS_PIDFD_OPEN
-#define SYS_pidfd_open __NR_pidfd_open
-#endif
-#ifndef __NR_clone3
-#define __NR_clone3 435
-#define SYS_clone3 __NR_clone3
+#ifndef SIGCHLD
+#define SIGCHLD 17
 #endif
 #endif
 
+#if defined(__DAVECC_DAVEOS__)
+#define SYS_TZDB_VERSION DAVEOS_SYS_TZDB_VERSION
+#define SYS_TZDB_GENERATION DAVEOS_SYS_TZDB_GENERATION
+#define SYS_TZDB_RELOAD DAVEOS_SYS_TZDB_RELOAD
+#define SYS_TZDB_CURRENT_ZONE DAVEOS_SYS_TZDB_CURRENT_ZONE
+#define SYS_TZDB_ZONE_COUNT DAVEOS_SYS_TZDB_ZONE_COUNT
+#define SYS_TZDB_ZONE_NAME DAVEOS_SYS_TZDB_ZONE_NAME
+#define SYS_TZDB_LOCATE_ZONE DAVEOS_SYS_TZDB_LOCATE_ZONE
+#define SYS_TZDB_SYS_INFO DAVEOS_SYS_TZDB_SYS_INFO
+#define SYS_TZDB_LOCAL_INFO DAVEOS_SYS_TZDB_LOCAL_INFO
+#define SYS_TZDB_LEAP_COUNT DAVEOS_SYS_TZDB_LEAP_COUNT
+#define SYS_TZDB_LEAP_INFO DAVEOS_SYS_TZDB_LEAP_INFO
+#define SYS_RANDOM_BYTES SYS_getrandom
+#else
 #define SYS_TZDB_VERSION DAVE_SYS_TZDB_VERSION
 #define SYS_TZDB_GENERATION DAVE_SYS_TZDB_GENERATION
 #define SYS_TZDB_RELOAD DAVE_SYS_TZDB_RELOAD
@@ -186,12 +320,13 @@
 #define SYS_TZDB_LEAP_COUNT DAVE_SYS_TZDB_LEAP_COUNT
 #define SYS_TZDB_LEAP_INFO DAVE_SYS_TZDB_LEAP_INFO
 #define SYS_RANDOM_BYTES DAVE_SYS_RANDOM_BYTES
+#endif
 
 // Linux programs call syscall(SYS_mmap, ...) with kernel numbers and the
 // kernel argument list. Those numbers collide with the DaveCC guest ABI, so
 // interpreter builds publish them in a private range and __davecc_linux_syscall
-// turns them back into guest calls.
-#if defined(__linux__)
+// turns them back into guest calls. DaveOS uses real Linux aarch64 numbers.
+#if defined(__linux__) && !defined(__DAVECC_DAVEOS__)
 #define __NR_read 0x40000001
 #define SYS_read __NR_read
 #define __NR_write 0x40000002
@@ -318,8 +453,13 @@ extern long syscall(int n, ...);
 #error "Unknown architecture"
 #endif
 
-#if (defined(__DAVECC_INTERPRETER_ABI__) || defined(__DAVECC_DAVEOS__)) && \
-    defined(__linux__) && !defined(__DAVECC_LIBC_BUILD__)
+/*
+ * Host interpreter ABI only: Linux programs may call syscall(SYS_mmap, …)
+ * with kernel numbers/args; translate to the guest SVC table. DaveOS native
+ * uses real Linux aarch64 numbers in x8, so no translation.
+ */
+#if defined(__DAVECC_INTERPRETER_ABI__) && defined(__linux__) && \
+    !defined(__DAVECC_LIBC_BUILD__)
 #ifdef __cplusplus
 extern "C" {
 #endif

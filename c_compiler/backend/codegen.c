@@ -2644,6 +2644,7 @@ void OptimizeFunctionIR(Generator* gen) {
     // Also re-run strength reduction so `suba(adda(p,x),p)` exposed by
     // load CSE (MemIsIo) folds before codegen.
     StrengthReductionOptimization(gen);
+
     if (compiler->ir_optimizations.sccp) {
       if (SparseConditionalConstantPropagation(gen, NULL)) {
         AnalyzeCFG(gen);
