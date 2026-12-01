@@ -31,7 +31,8 @@ typedef struct LinkerSymbol {
   struct ObjectFile* file;
   size_t size;          // Number of bytes in used by symbol;
   uint64_t address;     // Address assigned by linker.
-  int got_index;       // Global Offset Table index (-1 = none)
+  int got_index;       // Global Offset Table (.got) index (-1 = none)
+  int got_plt_index;   // Global Offset Table (.got.plt) index (-1 = none)
   int plt_index;       // Procedure Linkage Table index (-1 = none)
   int index;            // Index into symbol table.
   int dynamic_index;    // Index into dynamic symbol table.

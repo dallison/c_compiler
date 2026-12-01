@@ -67,7 +67,7 @@ static void HandlePICRelocation(DynamicLinker* dynamic, LinkerSymbol* symbol,
     case R_386_PLT32:
       if (symbol != NULL &&
           (!symbol->defined || symbol->section == NULL)) {
-        symbol->got_index = append_func_to_got(dynamic, symbol);
+        symbol->got_plt_index = append_func_to_got(dynamic, symbol);
         symbol->plt_index = append_to_plt(dynamic, symbol);
       }
       break;
@@ -221,7 +221,7 @@ static void FixupGOTEntry(Linker* linker, LinkerSymbol* symbol,
                           int plt_entry_size) {
   (void)linker;
   (void)plt_entry_size;
-  uint32_t* p = (uint32_t*)got_plt_buffer->value + symbol->got_index;
+  uint32_t* p = (uint32_t*)got_plt_buffer->value + symbol->got_plt_index;
   *p = (uint32_t)(plt_address + (uint64_t)symbol->plt_index * 16 + 6);
 }
 
@@ -272,7 +272,7 @@ static void FixupPLTEntry(ProcedureLinkageTable* plt, GlobalOffsetTable* got,
   uint8_t* p = (uint8_t*)(plt_buffer->value + offset);
   uint64_t slot_address =
       got_address +
-      (uint64_t)symbol->got_index * (uint64_t)got->entry_size;
+      (uint64_t)symbol->got_plt_index * (uint64_t)got->entry_size;
   *(int32_t*)(p + 8) =
       (int32_t)(slot_address - (trampoline_address + 5));
 }

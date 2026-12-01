@@ -147,7 +147,7 @@ static void HandlePICRelocation(
 
     case R_AARCH64_CALL_PLT:
       if (symbol != NULL) {
-        symbol->got_index = append_func_to_got(dynamic, symbol);
+        symbol->got_plt_index = append_func_to_got(dynamic, symbol);
         symbol->plt_index = append_to_plt(dynamic, symbol);
       }
       break;
@@ -158,7 +158,7 @@ static void HandlePICRelocation(
     case R_AARCH64_CALL26:
       if (symbol != NULL &&
           (!symbol->defined || symbol->from_dynamic_library)) {
-        symbol->got_index = append_func_to_got(dynamic, symbol);
+        symbol->got_plt_index = append_func_to_got(dynamic, symbol);
         symbol->plt_index = append_to_plt(dynamic, symbol);
         reloc->type = R_AARCH64_CALL_PLT;
       }
@@ -847,9 +847,8 @@ static void FixupGOTEntry(Linker* linker, LinkerSymbol* symbol,
                           Buffer* got_plt_buffer,
                           uint64_t plt_address, int plt_entry_size) {
   (void)linker;
-  (void)symbol;
   (void)plt_entry_size;
-  uint64_t* p = (uint64_t*)got_plt_buffer->value + symbol->got_index;
+  uint64_t* p = (uint64_t*)got_plt_buffer->value + symbol->got_plt_index;
   *p = plt_address;
 }
 
@@ -889,7 +888,7 @@ static void FixupPLTEntry(ProcedureLinkageTable* plt, GlobalOffsetTable* got,
                           uint64_t got_address, uint64_t plt_address) {
   uint64_t offset = (uint64_t)symbol->plt_index * (uint64_t)plt->entry_size;
   uint64_t entry_address =
-      got_address + (uint64_t)symbol->got_index * (uint64_t)got->entry_size;
+      got_address + (uint64_t)symbol->got_plt_index * (uint64_t)got->entry_size;
   uint64_t trampoline_address = plt_address + offset;
   uint32_t* p = (uint32_t*)(plt_buffer->value + offset);
 

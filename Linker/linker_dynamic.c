@@ -173,17 +173,18 @@ static void AssignTLSGOTIndices(DynamicLinker* dynamic) {
   }
 }
 
-// NOTE: the function's GOT offset is relative to the end of
-// the data GOT entries.  We don't know how many data entries
-// there are yet, so the actual offset will need be calculated later.
+// NOTE: function entries live in .got.plt, separate from .got data entries.
+// Track them in got_plt_index so taking the address of a PLT-called function
+// (ADR_GOT_PAGE / GOTPCREL) gets its own .got slot rather than indexing .got
+// with a .got.plt index.
 static int GetFunctionGOTOffset(DynamicLinker* s, LinkerSymbol* symbol) {
-  if (symbol->plt_index == -1) {
-    // LinkerSymbol is not in Global Offset Table, add it.
+  if (symbol->got_plt_index == -1) {
+    // LinkerSymbol is not in .got.plt, add it.
     VectorAppend(&s->global_offset_table.function_entries, symbol);
-    symbol->got_index = (int)s->global_offset_table.function_entries.length - 1 +
+    symbol->got_plt_index = (int)s->global_offset_table.function_entries.length - 1 +
       s->global_offset_table.num_resolver_data_entries;
   }
-  return symbol->got_index;
+  return symbol->got_plt_index;
 }
 
 static int GetPLTOffset(DynamicLinker* s, LinkerSymbol* symbol) {

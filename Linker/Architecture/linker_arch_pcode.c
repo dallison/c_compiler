@@ -79,7 +79,7 @@ static void HandlePICRelocation(DynamicLinker* dynamic, LinkerSymbol* symbol,
       
     case R_PCODE_CALL_PLT:
       // Add GOT entry for function address.
-      symbol->got_index = append_func_to_got(dynamic, symbol);
+      symbol->got_plt_index = append_func_to_got(dynamic, symbol);
       
       // Add PLT entry for call to GOT.
       symbol->plt_index = append_to_plt(dynamic, symbol);
@@ -269,7 +269,7 @@ static void FixupGOTEntry(Linker* linker, LinkerSymbol* symbol,
   //    the plt_index * plt entry size + 12.  That is, it points to the
   // second instruction of the PLT entry.
   uint64_t addr = plt_address + symbol->plt_index * plt_entry_size + 12;
-  uint64_t* p = (uint64_t*)got_plt_buffer->value + symbol->got_index;
+  uint64_t* p = (uint64_t*)got_plt_buffer->value + symbol->got_plt_index;
   *p = addr;
 }
 
@@ -300,10 +300,10 @@ static void AddPLTEntry(Linker* linker, LinkerSymbol* symbol,
   BufferAppendWordLE(&contents->data.buffered, 0);
   BufferAppendWordLE(&contents->data.buffered, 0);
   
-  // movc t1, #got_index
+  // movc t1, #got_plt_index
   word = 0xc0000000 | PCODE_OP(movxc) << 24 | PCODE_TMP1_REG << 16;
   BufferAppendWordLE(&contents->data.buffered, word);
-  BufferAppendWordLE(&contents->data.buffered, symbol->got_index -
+  BufferAppendWordLE(&contents->data.buffered, symbol->got_plt_index -
                      dynamic->global_offset_table.num_resolver_data_entries);
   BufferAppendWordLE(&contents->data.buffered, 0);
   
@@ -368,7 +368,7 @@ static void FixupPLTEntry(ProcedureLinkageTable* plt,
                           uint64_t plt_address) {
   uint64_t offset = symbol->plt_index * (int)plt->entry_size;
   uint64_t entry_address = got_address +
-      symbol->got_index * got->entry_size;
+      symbol->got_plt_index * got->entry_size;
   
   // The first instruction is a cjmp instruction
   // that contains a PC-relative offset to the GOT entry.

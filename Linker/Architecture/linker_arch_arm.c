@@ -131,12 +131,6 @@ static uint64_t GOTEntryAddress(Linker* linker, LinkerSymbol* symbol) {
       symbol->got_index < 0) {
     return 0;
   }
-  if (symbol->plt_index >= 0 &&
-      linker->dynamic_linker->got_plt_group != NULL) {
-    return linker->dynamic_linker->got_plt_group->address +
-           (uint64_t)symbol->got_index *
-               linker->dynamic_linker->global_offset_table.entry_size;
-  }
   if (linker->dynamic_linker->got_group != NULL) {
     return linker->dynamic_linker->got_group->address +
            (uint64_t)symbol->got_index *
@@ -179,7 +173,7 @@ static void HandlePICRelocation(
     case R_ARM_PLT32:
       if (symbol != NULL &&
           (!symbol->defined || symbol->section == NULL)) {
-        symbol->got_index = append_func_to_got(dynamic, symbol);
+        symbol->got_plt_index = append_func_to_got(dynamic, symbol);
         symbol->plt_index = append_to_plt(dynamic, symbol);
       }
       break;
@@ -187,7 +181,7 @@ static void HandlePICRelocation(
     case R_ARM_CALL:
       if (symbol != NULL && symbol->plt_index < 0 &&
           (!symbol->defined || symbol->section == NULL)) {
-        symbol->got_index = append_func_to_got(dynamic, symbol);
+        symbol->got_plt_index = append_func_to_got(dynamic, symbol);
         symbol->plt_index = append_to_plt(dynamic, symbol);
       }
       break;
@@ -428,7 +422,7 @@ static void FixupGOTEntry(Linker* linker, LinkerSymbol* symbol,
   (void)symbol;
   // Lazy binding: GOT entry initially points to the PLT resolver stub.
   // Store the full linked PLT address; the dynamic linker applies relocs.
-  uint32_t* p = (uint32_t*)got_plt_buffer->value + symbol->got_index;
+  uint32_t* p = (uint32_t*)got_plt_buffer->value + symbol->got_plt_index;
   *p = (uint32_t)(plt_address & 0xffffffffu);
 }
 
@@ -470,7 +464,7 @@ static void FixupPLTEntry(ProcedureLinkageTable* plt, GlobalOffsetTable* got,
   uint64_t offset =
       (uint64_t)symbol->plt_index * (uint64_t)plt->entry_size;
   uint64_t entry_address =
-      got_address + (uint64_t)symbol->got_index * (uint64_t)got->entry_size;
+      got_address + (uint64_t)symbol->got_plt_index * (uint64_t)got->entry_size;
   uint64_t trampoline_address = plt_address + offset;
   uint32_t* p = (uint32_t*)(plt_buffer->value + offset);
 

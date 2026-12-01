@@ -26,6 +26,7 @@ LinkerSymbol* NewLinkerSymbol(ELFSymbol* elf_sym, ObjectFile* file) {
   symbol->address = 0;
   symbol->size = elf_sym->size;
   symbol->got_index = -1;
+  symbol->got_plt_index = -1;
   symbol->plt_index = -1;
   symbol->index = -1;
   symbol->dynamic_index = -1;
