@@ -2354,14 +2354,23 @@ static TargetInstruction* LowerModulo(AARCH64Generator* g, IRNode* node,
   IRNode* op2 = node->inputs.value.p[1];
   TargetInstruction* lhs = Materialize(g, op1);
   TargetInstruction* rhs = Materialize(g, op2);
+  int size = node->type->size > 4 ? kSize64Bit : kSize32Bit;
+  /*
+   * Keep the dividend in its own vreg across the divide. msub's Ra must still
+   * hold the original lhs when the remainder is formed (lhs - quot*rhs). If
+   * RA reuses the dividend's physreg as the udiv dest or drops its last-use
+   * at the divide, Ra can become a stale register and `%` yields garbage
+   * (seen in co::MakeTimer: timerfd deadlines collapsed to "now").
+   */
+  TargetInstruction* lhs_hold = movi(g, size, lhs);
   TargetInstruction* quotient_tmp = Emit(g, NewInstruction(AARCH64_OP(tmp)));
   // The divide takes the width of the operation, not of `lhs`: an int
   // argument arrives in a 64-bit register whose upper half is undefined.
-  TargetInstruction* divide = Emit(
-      g, SetInstructionSize(NewInstruction2(div_opcode, lhs, rhs),
-                            node->type->size > 4 ? kSize64Bit : kSize32Bit));
+  TargetInstruction* divide =
+      Emit(g, SetInstructionSize(NewInstruction2(div_opcode, lhs_hold, rhs),
+                                 size));
   divide->dest = quotient_tmp;
-  return NewInstruction3(AARCH64_OP(msub), quotient_tmp, rhs, lhs);
+  return NewInstruction3(AARCH64_OP(msub), quotient_tmp, rhs, lhs_hold);
 }
 
 

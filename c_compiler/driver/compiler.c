@@ -4457,6 +4457,11 @@ static Symbol* CompileCXXThreadLifetimeFunction(Syntax* syntax, const char* name
       NewSymbol(name, func_type, local ? STO(static) : STO(extern));
   sym->flags.is_defined = true;
   sym->flags.is_local = local;
+  /* Match cxx_tls.c: impls are weakly referenced so multiple TUs that emit
+   * thread_local inits can link (daveld keeps one weak definition). */
+  if (!local) {
+    sym->flags.is_weak = true;
+  }
   TypeRecordChain(func_type, void_type);
   func_type->info.function.symbol = sym;
   func_type->info.function.body =

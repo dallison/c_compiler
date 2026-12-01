@@ -177,6 +177,8 @@
 #undef SYS_SHUTDOWN
 #undef SYS_SETSOCKOPT
 #undef SYS_GETSOCKOPT
+#undef SYS_GETSOCKNAME
+#undef SYS_GETPEERNAME
 #undef SYS_PIPE
 #undef SYS_FCNTL
 #undef SYS_GETPID
@@ -244,6 +246,8 @@
 #define SYS_SHUTDOWN SYS_shutdown
 #define SYS_SETSOCKOPT SYS_setsockopt
 #define SYS_GETSOCKOPT SYS_getsockopt
+#define SYS_GETSOCKNAME SYS_getsockname
+#define SYS_GETPEERNAME SYS_getpeername
 #define SYS_PIPE SYS_pipe2
 #define SYS_FCNTL SYS_fcntl
 #define SYS_GETPID SYS_getpid

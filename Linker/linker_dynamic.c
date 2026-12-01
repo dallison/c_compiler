@@ -24,6 +24,13 @@
 #include <unistd.h>
 #include <string.h>
 
+/* Host-side .dynsym build record (not the on-disk ELF symbol). */
+typedef struct DynamicSymbolFixup {
+  ELF_Word name_offset;
+  uint32_t hash;
+  LinkerSymbol* symbol;
+} DynamicSymbolFixup;
+
 static int DynamicPointerSize(const Linker* linker) {
   return linker->ops->is_64_bit ? 8 : 4;
 }
@@ -166,17 +173,18 @@ static void AssignTLSGOTIndices(DynamicLinker* dynamic) {
   }
 }
 
-// NOTE: the function's GOT offset is relative to the end of
-// the data GOT entries.  We don't know how many data entries
-// there are yet, so the actual offset will need be calculated later.
+// NOTE: function entries live in .got.plt, separate from .got data entries.
+// Track them in got_plt_index so taking the address of a PLT-called function
+// (ADR_GOT_PAGE / GOTPCREL) gets its own .got slot rather than indexing .got
+// with a .got.plt index.
 static int GetFunctionGOTOffset(DynamicLinker* s, LinkerSymbol* symbol) {
-  if (symbol->plt_index == -1) {
-    // LinkerSymbol is not in Global Offset Table, add it.
+  if (symbol->got_plt_index == -1) {
+    // LinkerSymbol is not in .got.plt, add it.
     VectorAppend(&s->global_offset_table.function_entries, symbol);
-    symbol->got_index = (int)s->global_offset_table.function_entries.length - 1 +
+    symbol->got_plt_index = (int)s->global_offset_table.function_entries.length - 1 +
       s->global_offset_table.num_resolver_data_entries;
   }
-  return symbol->got_index;
+  return symbol->got_plt_index;
 }
 
 static int GetPLTOffset(DynamicLinker* s, LinkerSymbol* symbol) {
@@ -617,6 +625,7 @@ void DynamicLinkerBuildPLTRelocations(struct Linker* linker) {
   // The buffer already has all the space we need but it is not populated.
   // Since we now know the symbol indexes we can create the relocation
   // entries in the table, overwriting the memory previously allocated.
+  Vector* fixups = &dynamic->dynamic_symbol_fixups;
   for (size_t i = 0; i < dynamic->plt_relocations.length; i++) {
     Relocation* reloc = dynamic->plt_relocations.value.p[i];
     int symbol_index;
@@ -625,7 +634,45 @@ void DynamicLinkerBuildPLTRelocations(struct Linker* linker) {
     } else {
       symbol_index = reloc->symbol->dynamic_index;
     }
-    // assert(symbol_index != -1);
+    /*
+     * PLT/JUMP_SLOT must name a .dynsym entry. Duplicate LinkerSymbol
+     * objects (COMDAT / invented templates) can leave the PLT's copy
+     * without dynamic_index while a same-named entry sits in fixups.
+     * A raw -1 used to become r_info symbol 0xffffffff and crash ld.so.
+     */
+    if (symbol_index < 0 && reloc->symbol != NULL &&
+        reloc->symbol->name.value != NULL) {
+      for (size_t fi = 1; fi < fixups->length; fi++) {
+        DynamicSymbolFixup* f = fixups->value.p[fi];
+        if (f->symbol != NULL && f->symbol->name.value != NULL &&
+            strcmp(f->symbol->name.value, reloc->symbol->name.value) == 0) {
+          symbol_index = (int)fi;
+          reloc->symbol->dynamic_index = symbol_index;
+          break;
+        }
+      }
+    }
+    if (symbol_index < 0) {
+      /*
+       * Local/invented symbols can get a PLT slot without a .dynsym row.
+       * Prefer a relative reloc to the known definition over a poison
+       * JUMP_SLOT (sym 0xffffffff) or a null-symbol JUMP_SLOT (sym 0).
+       */
+      if (reloc->symbol != NULL && reloc->symbol->defined &&
+          !reloc->symbol->from_dynamic_library) {
+        StoreDynamicRelocation(
+            linker, contents, i,
+            reloc->offset + dynamic->got_plt_group->address, 0,
+            (int64_t)reloc->symbol->address, R_AARCH64_RELATIVE);
+        continue;
+      }
+      fprintf(stderr,
+              "daveld: warning: PLT reloc for '%s' has no dynsym index\n",
+              reloc->symbol != NULL && reloc->symbol->name.value != NULL
+                  ? reloc->symbol->name.value
+                  : "?");
+      symbol_index = 0;
+    }
     StoreDynamicRelocation(
         linker, contents, i,
         reloc->offset + dynamic->got_plt_group->address, symbol_index, 0,
@@ -1131,13 +1178,7 @@ typedef struct  {
   size_t symbol_size;
 } DynamicSymbolTableInfo;
 
-// Build metadata is kept out of the on-disk .dynsym buffer because an ELF32
-// symbol is too small to temporarily hold a host pointer.
-typedef struct {
-  ELF_Word name_offset;
-  uint32_t hash;
-  LinkerSymbol* symbol;
-} DynamicSymbolFixup;
+/* DynamicSymbolFixup is defined near the top of this file. */
 
 
 

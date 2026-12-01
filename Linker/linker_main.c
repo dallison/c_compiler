@@ -77,6 +77,10 @@ String* Link(int argc, char** argv) {
       } else if (strcmp(argv[i], "-dynamic") == 0) {
         linker.fully_static = false;
         option_ok = true;
+      } else if (strcmp(argv[i], "-pthread") == 0 ||
+                 strcmp(argv[i], "-pthreads") == 0) {
+        /* Host packages pass -pthread; DaveOS libc is already threaded. */
+        option_ok = true;
       } else if (strcmp(argv[i], "-whole-archive") == 0) {
         whole_archive = true;
         option_ok = true;
@@ -280,7 +284,7 @@ String* Link(int argc, char** argv) {
     String* lib = library_searches.value.p[i];
     bool found = LinkerAddLibrary(&linker, lib->value);
     if (!found) {
-      fprintf(stderr, "Unable to find library %s\n", &argv[i][2]);
+      fprintf(stderr, "Unable to find library %s\n", lib->value);
       num_errors++;
     }
     StringDelete(lib);

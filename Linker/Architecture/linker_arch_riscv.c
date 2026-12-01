@@ -96,7 +96,7 @@ static void HandlePICRelocation(DynamicLinker* dynamic, LinkerSymbol* symbol,
     case R_RISCV_CALL_PLT:
       if (symbol != NULL) {
         // Add GOT entry for function address.
-        symbol->got_index = append_func_to_got(dynamic, symbol);
+        symbol->got_plt_index = append_func_to_got(dynamic, symbol);
         
         // Add PLT entry for call to GOT.
         symbol->plt_index = append_to_plt(dynamic, symbol);
@@ -596,7 +596,7 @@ static void FixupGOTEntry(Linker* linker, LinkerSymbol* symbol,
   // the symbol resolver code.
   (void)plt_entry_size;
   size_t pointer_size = IsRV32(linker) ? 4 : 8;
-  size_t offset = (size_t)symbol->got_index * pointer_size;
+  size_t offset = (size_t)symbol->got_plt_index * pointer_size;
   if (pointer_size == 4) {
     if (plt_address > UINT32_MAX) {
       LinkerError(NULL, "RISC-V32 PLT address exceeds 32 bits");
@@ -763,7 +763,7 @@ static void FixupPLTEntry(ProcedureLinkageTable* plt,
                           uint64_t plt_address) {
   uint64_t offset = symbol->plt_index * (int)plt->entry_size;
   uint64_t entry_address = got_address +
-      symbol->got_index * got->entry_size;
+      symbol->got_plt_index * got->entry_size;
   
   // The first two instructions in the plt trampoline are:
   // 1:  auipc   t3, %pcrel_hi(function@.got.plt)

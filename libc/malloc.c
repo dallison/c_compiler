@@ -276,6 +276,11 @@ static DaveBlock* UserPointerBlock(void* pointer) {
 }
 
 static unsigned FloorLog2(size_t value) {
+  /* clz(0) is undefined; a corrupted size_and_flags of 0 must not turn into
+   * first-level index (unsigned)-1 and blow the bin table address. */
+  if (value == 0) {
+    return 0;
+  }
 #if defined(__DAVECC__)
   return (unsigned)(sizeof(size_t) * 8 - 1 -
                     __davecc_clz(value, sizeof(size_t) * 8));
@@ -752,6 +757,11 @@ void Free(void* pointer) {
   pointer = ResolveAlignedPointer(pointer);
   DaveBlock* block = UserPointerBlock(pointer);
   size_t size = BlockSize(block);
+  /* Reject clearly corrupt headers (e.g. kstack overflow into metadata)
+   * before InsertFreeBlock/MapBlockSize can compute a non-canonical VA. */
+  if (size < DAVE_MIN_BLOCK_SIZE && !BlockIsDirect(block)) {
+    return;
+  }
 
   if (BlockIsDirect(block)) {
 #if defined(__DAVECC_NATIVE_LINUX__) || defined(__DAVECC_DAVEOS__)

@@ -147,7 +147,7 @@ static void HandlePICRelocation(
 
     case R_AARCH64_CALL_PLT:
       if (symbol != NULL) {
-        symbol->got_index = append_func_to_got(dynamic, symbol);
+        symbol->got_plt_index = append_func_to_got(dynamic, symbol);
         symbol->plt_index = append_to_plt(dynamic, symbol);
       }
       break;
@@ -158,9 +158,32 @@ static void HandlePICRelocation(
     case R_AARCH64_CALL26:
       if (symbol != NULL &&
           (!symbol->defined || symbol->from_dynamic_library)) {
-        symbol->got_index = append_func_to_got(dynamic, symbol);
+        symbol->got_plt_index = append_func_to_got(dynamic, symbol);
         symbol->plt_index = append_to_plt(dynamic, symbol);
         reloc->type = R_AARCH64_CALL_PLT;
+      }
+      break;
+
+    /*
+     * Non-PIC `adrp/add` to an external data symbol (e.g. stderr in
+     * libcdaveos.so) must go through the GOT. Leaving ADR_PREL with S==0
+     * encodes `adrp …, #0` and the following load from that address SEGV
+     * (AdAstra / toolbelt::Logger).
+     */
+    case R_AARCH64_ADR_PREL_PG_HI21:
+    case R_AARCH64_ADR_PREL_PG_HI21_NC:
+      if (symbol != NULL &&
+          (!symbol->defined || symbol->from_dynamic_library)) {
+        symbol->got_index = append_data_to_got(dynamic, symbol);
+        reloc->type = R_AARCH64_ADR_GOT_PAGE;
+      }
+      break;
+
+    case R_AARCH64_ADD_ABS_LO12_NC:
+      if (symbol != NULL &&
+          (!symbol->defined || symbol->from_dynamic_library)) {
+        symbol->got_index = append_data_to_got(dynamic, symbol);
+        reloc->type = R_AARCH64_LD64_GOT_LO12_NC;
       }
       break;
 
@@ -571,8 +594,12 @@ static void ApplyRelocation(Linker* linker, ObjectFile* file, Relocation* reloc,
         LinkerError(file, "Misaligned GOT slot for LD64_GOT_LO12_NC");
         return;
       }
+      /* Preserve Rt/Rn.  Force LDR Xt,[Xn,#imm] so PIC conversion of
+       * ADD_ABS_LO12_NC → LD64_GOT_LO12_NC rewrites the ADD opcode. */
       uint32_t instruction = *(uint32_t*)target_address;
-      instruction &= ~0x003ffc00u;
+      uint32_t rt = instruction & 0x1fu;
+      uint32_t rn = (instruction >> 5) & 0x1fu;
+      instruction = 0xf9400000u | (rn << 5) | rt;
       instruction |= (uint32_t)((lo12 >> 3) << 10);
       *(uint32_t*)target_address = instruction;
       return;
@@ -820,9 +847,8 @@ static void FixupGOTEntry(Linker* linker, LinkerSymbol* symbol,
                           Buffer* got_plt_buffer,
                           uint64_t plt_address, int plt_entry_size) {
   (void)linker;
-  (void)symbol;
   (void)plt_entry_size;
-  uint64_t* p = (uint64_t*)got_plt_buffer->value + symbol->got_index;
+  uint64_t* p = (uint64_t*)got_plt_buffer->value + symbol->got_plt_index;
   *p = plt_address;
 }
 
@@ -862,7 +888,7 @@ static void FixupPLTEntry(ProcedureLinkageTable* plt, GlobalOffsetTable* got,
                           uint64_t got_address, uint64_t plt_address) {
   uint64_t offset = (uint64_t)symbol->plt_index * (uint64_t)plt->entry_size;
   uint64_t entry_address =
-      got_address + (uint64_t)symbol->got_index * (uint64_t)got->entry_size;
+      got_address + (uint64_t)symbol->got_plt_index * (uint64_t)got->entry_size;
   uint64_t trampoline_address = plt_address + offset;
   uint32_t* p = (uint32_t*)(plt_buffer->value + offset);
 
