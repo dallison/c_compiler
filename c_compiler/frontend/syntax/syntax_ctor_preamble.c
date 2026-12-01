@@ -946,3 +946,65 @@ void SyntaxInsertCXXConstructorPreamble(Syntax* syntax, TypeRecord* func,
   InsertCXXMemberInitializers(syntax, func, owner, init_list,
                               member_copy_source, body, &insert_at, location);
 }
+
+// Records in `init_list` the mem-initializer constructing the base
+// `base_struct` of `func`'s class from `actuals` (consumed).
+static void AddCXXInheritedBaseInitializer(Syntax* syntax, TypeRecord* func,
+                                           Struct* base_struct,
+                                           Vector* actuals,
+                                           CXXConstructorInitList* init_list,
+                                           SourceLocation location) {
+  Struct* owner = func->info.function.cxx_member_owner;
+  for (size_t i = 0; i < owner->bases.length; i++) {
+    CXXBaseSpecifier* base = owner->bases.value.p[i];
+    if (base == NULL || base->is_virtual ||
+        !TypeIsStructOrUnion(base->type) ||
+        base->type->info.struct_info != base_struct) {
+      continue;
+    }
+    ASTNode* call = NewCXXBaseSpecialMemberCall(
+        syntax, func, base, /*destructor=*/false,
+        /*complete_object=*/false, actuals, location);
+    if (call != NULL) {
+      VectorAppend(&init_list->base_specs, base);
+      VectorAppend(&init_list->base_statements, call);
+    }
+    return;
+  }
+  for (size_t i = 0; i < owner->virtual_bases.length; i++) {
+    CXXVirtualBaseInfo* base = owner->virtual_bases.value.p[i];
+    if (base == NULL || !TypeIsStructOrUnion(base->type) ||
+        base->type->info.struct_info != base_struct) {
+      continue;
+    }
+    ASTNode* call = NewCXXVirtualBaseSpecialMemberCall(
+        syntax, func, base, /*destructor=*/false, actuals, location);
+    if (call != NULL) {
+      VectorAppend(&init_list->virtual_base_specs, base);
+      VectorAppend(&init_list->virtual_base_statements, call);
+    }
+    return;
+  }
+  VectorDeleteWithContents(actuals, (VectorElementDestructor)ASTNodeDelete,
+                           /*free_element=*/false);
+}
+
+void SyntaxInsertCXXInheritingConstructorPreamble(
+    Syntax* syntax, TypeRecord* func, Struct* base_struct, Vector* actuals,
+    Vector* body, SourceLocation location) {
+  // The base call names `this` through scope lookup, which must find this
+  // constructor's own parameters even when the body is synthesized while
+  // another function is being parsed.
+  ParserContext old_context = syntax->context;
+  syntax->context = kParsingBlockScope;
+  SyntaxOpenScope(syntax);
+  AddFunctionScopeSymbols(syntax, func);
+  CXXConstructorInitList init_list;
+  SyntaxCXXConstructorInitListInit(&init_list);
+  AddCXXInheritedBaseInitializer(syntax, func, base_struct, actuals,
+                                 &init_list, location);
+  SyntaxInsertCXXConstructorPreamble(syntax, func, body, &init_list, location);
+  SyntaxCXXConstructorInitListDestruct(&init_list);
+  SyntaxCloseScope(syntax);
+  syntax->context = old_context;
+}

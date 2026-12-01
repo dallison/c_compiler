@@ -296,6 +296,9 @@ typedef struct FunctionInfoExtra {
   struct ASTNode* explicit_condition;  // Deferred value-dependent explicit(bool). // @wire 48
   String* deleted_reason;  // Optional C++26 `= delete("reason")`.  // @wire 52
   Vector contract_assertions;  // ContractAssertion* in source order. // @wire 53
+  // For a constructor declared by `using Base::Base`, the base constructor it
+  // forwards its parameters to.
+  Symbol* inherited_constructor;  // @wire 56
 } FunctionInfoExtra;
 
 // Function info.  Serialized as an inline sub-message of TypeRecord (see

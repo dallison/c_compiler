@@ -1558,6 +1558,20 @@ static void AppendCXXUnqualifiedName(String* out, Symbol* symbol) {
     if (owner == NULL || owner->tag_name == NULL) {
       AppendCXXNameComponent(out, symbol->name.value);
     }
+    // An inheriting constructor is `CI1 <base class>`, so it never collides
+    // with a constructor of the same parameter types declared by the class.
+    Symbol* inherited =
+        FunctionExtraOf(&func->info.function)->inherited_constructor;
+    Struct* base = inherited != NULL && inherited->type != NULL &&
+                           TypeIsFunction(inherited->type)
+                       ? inherited->type->info.function.cxx_member_owner
+                       : NULL;
+    if (base != NULL && base->tag_symbol != NULL &&
+        base->tag_symbol->type != NULL) {
+      StringAppend(out, "CI1");
+      AppendCXXTypeEncoding(out, base->tag_symbol->type);
+      return;
+    }
     StringAppend(out, "C1");
     return;
   }

@@ -12383,6 +12383,19 @@ void TypeEnsureTemplateMemberFunctionDefinition(Syntax* syntax, Symbol* symbol) 
       return;
     }
   }
+  if (FunctionExtraOf(&symbol->type->info.function)->inherited_constructor !=
+      NULL) {
+    TypeParser parser;
+    TypeParserInit(&parser, syntax->lex, syntax, STO(implicit),
+                   syntax->context);
+    SynthesizeInheritingConstructorBody(&parser, symbol);
+    TypeParserDestruct(&parser);
+    if (syntax->parsing_template_declaration &&
+        symbol->type->info.function.body != NULL) {
+      CompilerQueuePendingFunctionDefinition(symbol);
+    }
+    return;
+  }
   if (symbol->type->info.function.is_defaulted &&
       (symbol->type->info.function.is_implicitly_declared ||
        symbol->type->info.function.is_explicitly_defaulted)) {

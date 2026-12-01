@@ -1031,6 +1031,7 @@ static void TypeRecordCopyFunctionExtra(TypeRecord* to, TypeRecord* from) {
           ? NewStringWithLength(source->deleted_reason->value,
                                 source->deleted_reason->length)
           : NULL;
+  extra->inherited_constructor = source->inherited_constructor;
   TypeRecordCopyContractAssertions(to, from);
 }
 

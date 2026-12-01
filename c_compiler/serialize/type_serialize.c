@@ -237,6 +237,7 @@ enum {
   kFn_contract_assertions = 53,
   kFn_has_coroutine_syntax = 54,
   kFn_has_constexpr_if = 55,
+  kFn_inherited_constructor = 56,
 };
 
 //
@@ -1491,6 +1492,8 @@ static void WriteFunctionInfo(SerializeContext* ctx, WireBuffer* out,
             f->cxx_member_owner);
   SWriteRef(ctx, out, kFn_template_origin, kSerialKindSymbol,
             f->template_origin);
+  SWriteRef(ctx, out, kFn_inherited_constructor, kSerialKindSymbol,
+            FunctionExtraOf(f)->inherited_constructor);
   WireWriteInt32(out, kFn_template_parameter_count,
                  FunctionExtraOf(f)->template_parameter_count);
   WireWriteInt32(out, kFn_template_parameter_base,
@@ -1699,6 +1702,13 @@ static void ReadFunctionInfo(DeserializeContext* ctx, WireBuffer* in,
       case kFn_template_origin:
         f->template_origin = (Symbol*)SReadRef(ctx, in, kSerialKindSymbol);
         break;
+      case kFn_inherited_constructor: {
+        Symbol* inherited = (Symbol*)SReadRef(ctx, in, kSerialKindSymbol);
+        if (inherited != NULL) {
+          FunctionMutableExtra(f)->inherited_constructor = inherited;
+        }
+        break;
+      }
       case kFn_template_parameter_count: {
         int32_t v = 0;
         WireReadInt32(in, &v);

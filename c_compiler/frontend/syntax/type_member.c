@@ -176,7 +176,13 @@ static bool pending_inline_constructor_preambles_initialized = false;
 static Vector template_constructor_initializers;
 static bool template_constructor_initializers_initialized = false;
 
+// Pairs (clone, base constructor template) for constructor templates brought
+// in by `using Base::Base`.  A clone shares the base template's prototype, so
+// its instantiations use the base template's mem-initializers.
+static Vector inherited_constructor_template_aliases;
+
 void TypeReleaseConstructorCaches(void) {
+  VectorDestruct(&inherited_constructor_template_aliases);
   if (pending_inline_constructor_preambles_initialized) {
     for (size_t i = 0; i < pending_inline_constructor_preambles.length; i++) {
       PendingInlineConstructorPreamble* pending =
@@ -231,6 +237,7 @@ static bool CXXMemberExplicitParameterListsEqual(StructMember* left,
                                                  StructMember* right);
 static StructMember* FindConstrainedMemberOverload(StructMember* first,
                                                    Symbol* candidate);
+static void SetMemberFunctionAsmName(Symbol* symbol);
 
 bool StructMemberIsNestedType(StructMember* member) {
   return member != NULL && member->symbol != NULL &&
@@ -866,10 +873,11 @@ static StructMember* CloneCXXMemberUsingMember(StructMember* member,
 
 // Adds a member selected by a class-scope using-declaration, preserving normal
 // hiding when the derived class already declares the same constructor signature.
-static void AddCXXMemberUsingFunction(TypeParser* parser, Struct* owner,
+// Returns false when `member` was not added (and has been deleted).
+static bool AddCXXMemberUsingFunction(TypeParser* parser, Struct* owner,
                                       StructMember* member) {
   if (member == NULL) {
-    return;
+    return false;
   }
   StructMember* existing = FindOwnStructMember(owner, &member->symbol->name);
   if (existing != NULL) {
@@ -886,7 +894,7 @@ static void AddCXXMemberUsingFunction(TypeParser* parser, Struct* owner,
           // A constructor already declared by the derived class hides an
           // inherited constructor with the same explicit parameter types.
           StructMemberDelete(member);
-          return;
+          return false;
         }
       }
     }
@@ -898,7 +906,7 @@ static void AddCXXMemberUsingFunction(TypeParser* parser, Struct* owner,
                   member_name.value);
       StringDestruct(&member_name);
       StructMemberDelete(member);
-      return;
+      return false;
     }
     // SFINAE pairs such as `insert(T&&)` with `int = enable_if<C>` versus
     // `int&...` share a call signature.  They are still distinct overloads.
@@ -910,12 +918,59 @@ static void AddCXXMemberUsingFunction(TypeParser* parser, Struct* owner,
                   member_name.value);
       StringDestruct(&member_name);
       StructMemberDelete(member);
-      return;
+      return false;
     }
     AppendStructMemberOverload(parser, owner, existing, member);
   } else {
     AddStructMember(parser, owner, member);
   }
+  return true;
+}
+
+// A constructor declared by the class also hides an inherited constructor
+// brought in by an earlier using-declaration.  `member` takes the place of the
+// hidden constructor in `str`; returns false when there is none.
+static bool ReplaceHiddenInheritingConstructor(TypeParser* parser, Struct* str,
+                                               StructMember* first,
+                                               StructMember* member) {
+  StructMember* previous = NULL;
+  for (StructMember* hidden = first; hidden != NULL;
+       previous = hidden, hidden = hidden->overload_next) {
+    TypeRecord* func = hidden->symbol != NULL ? hidden->symbol->type : NULL;
+    if (!hidden->is_using_declaration || !TypeIsFunction(func) ||
+        FunctionExtraOf(&func->info.function)->inherited_constructor == NULL ||
+        !CXXMemberExplicitParameterListsEqual(hidden, member)) {
+      continue;
+    }
+    for (size_t i = 0; i < str->members.length; i++) {
+      if (str->members.value.p[i] == hidden) {
+        str->members.value.p[i] = member;
+        break;
+      }
+    }
+    member->index = hidden->index;
+    member->overload_next = hidden->overload_next;
+    member->symbol->member_lookup_class = str;
+    member->symbol->flags.is_overloaded = hidden->symbol->flags.is_overloaded;
+    StructMember* head = first;
+    if (previous != NULL) {
+      previous->overload_next = member;
+    } else {
+      head = member;
+    }
+    // The lookup tables' keys may point into the hidden member's name.
+    MapKeyType key;
+    key.p = &hidden->symbol->name;
+    MapRemove(&str->symbol_table, key);
+    key.p = hidden->symbol->name.value;
+    MapRemove(&str->symbol_name_table, key);
+    StructInsertMemberIntoTables(str, head);
+    RegisterCXXVirtualMember(parser, str, member);
+    SetMemberFunctionAsmName(member->symbol);
+    StructMemberDelete(hidden);
+    return true;
+  }
+  return false;
 }
 
 static void ImportCXXMemberUsingDeclaration(TypeParser* parser, Struct* owner,
@@ -989,6 +1044,22 @@ static void ImportCXXMemberUsingDeclaration(TypeParser* parser, Struct* owner,
   bool imported = false;
   for (StructMember* member = first; member != NULL;
        member = member->overload_next) {
+    if (inherits_constructor && member->is_member_function &&
+        member->symbol != NULL && member->symbol->type != NULL &&
+        TypeIsFunction(member->symbol->type) &&
+        member->symbol->type->info.function.is_constructor) {
+      Symbol* inheriting =
+          NewCXXInheritingConstructor(owner, member->symbol, location);
+      if (inheriting != NULL) {
+        StructMember* constructor = NewStructMember(inheriting);
+        constructor->is_member_function = true;
+        constructor->is_using_declaration = true;
+        constructor->access = access;
+        AddCXXMemberUsingFunction(parser, owner, constructor);
+        imported = true;
+        continue;
+      }
+    }
     int byte_offset = base_offset + member_offset;
     if (member->is_member_function) {
       byte_offset = base_offset + CXXBaseOffsetForMember(base_struct, member);
@@ -997,14 +1068,18 @@ static void ImportCXXMemberUsingDeclaration(TypeParser* parser, Struct* owner,
         CloneCXXMemberUsingMember(member, access, byte_offset);
     if (clone != NULL) {
       clone->symbol->location = location;
-      // An inherited constructor is found under the base class's name, but it
-      // participates in overload resolution as a constructor of the derived
-      // class.  Keep the cloned function type (and therefore its base-subobject
-      // `this` adjustment), while publishing it under the derived class name.
-      if (clone->is_member_function && clone->symbol->type != NULL &&
+      // An inherited constructor template or C variadic constructor is found
+      // under the base class's name, but it participates in overload
+      // resolution as a constructor of the derived class.  Keep the cloned
+      // function type (and therefore its base-subobject `this` adjustment),
+      // while publishing it under the derived class name.  It constructs only
+      // the base subobject.
+      bool inherited_constructor =
+          clone->is_member_function && clone->symbol->type != NULL &&
           TypeIsFunction(clone->symbol->type) &&
           clone->symbol->type->info.function.is_constructor &&
-          inherits_constructor && owner->tag_name != NULL) {
+          inherits_constructor && owner->tag_name != NULL;
+      if (inherited_constructor) {
         StringSetString(&clone->symbol->name, owner->tag_name);
         // An inherited Base(const Base&) is not a copy constructor of the
         // derived class; leaving that kind set suppresses the implicit one.
@@ -1020,7 +1095,12 @@ static void ImportCXXMemberUsingDeclaration(TypeParser* parser, Struct* owner,
           SymbolSetType(clone->symbol, func);
         }
       }
-      AddCXXMemberUsingFunction(parser, owner, clone);
+      Symbol* clone_symbol = clone->symbol;
+      if (AddCXXMemberUsingFunction(parser, owner, clone) &&
+          inherited_constructor && clone_symbol->flags.is_template) {
+        VectorAppend(&inherited_constructor_template_aliases, clone_symbol);
+        VectorAppend(&inherited_constructor_template_aliases, member->symbol);
+      }
       imported = true;
     }
   }
@@ -2062,6 +2142,13 @@ static TemplateConstructorInitializers* FindTemplateConstructorInitializersEntry
       return stored;
     }
   }
+  for (size_t i = 0; i + 1 < inherited_constructor_template_aliases.length;
+       i += 2) {
+    if (inherited_constructor_template_aliases.value.p[i] == symbol) {
+      return FindTemplateConstructorInitializersEntry(
+          inherited_constructor_template_aliases.value.p[i + 1]);
+    }
+  }
   return NULL;
 }
 
@@ -3052,7 +3139,10 @@ static bool ParseClassSpecialMember(TypeParser* parser, Struct* str,
   member->is_member_function = true;
   member->access = access;
   StructMember* existing = FindOwnStructMember(str, &member_name);
-  if (existing != NULL) {
+  if (existing == NULL) {
+    AddStructMember(parser, str, member);
+  } else if (!ReplaceHiddenInheritingConstructor(parser, str, existing,
+                                                 member)) {
     if (!CanOverloadStructMember(existing, member)) {
       String diagnostic_name;
       StringInit(&diagnostic_name, NULL);
@@ -3078,8 +3168,6 @@ static bool ParseClassSpecialMember(TypeParser* parser, Struct* str,
       return true;
     }
     AppendStructMemberOverload(parser, str, existing, member);
-  } else {
-    AddStructMember(parser, str, member);
   }
   StringDestruct(&member_name);
   if (func->info.function.is_defaulted) {

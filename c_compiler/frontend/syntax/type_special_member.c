@@ -1897,6 +1897,115 @@ static void AppendCXXSyntheticFormal(TypeRecord* func, Symbol* formal) {
   VectorAppend(&func->info.function.prototype, formal);
 }
 
+// The index of constructor `func`'s first parameter after `this` and the
+// complete-object flag.
+static size_t CXXConstructorFirstExplicitFormal(TypeRecord* func) {
+  Vector* prototype = &func->info.function.prototype;
+  if (prototype->length > 1) {
+    Symbol* flag = prototype->value.p[1];
+    if (flag != NULL && flag->flags.invented &&
+        StringEqual(&flag->name, "__complete_object")) {
+      return 2;
+    }
+  }
+  return 1;
+}
+
+Symbol* NewCXXInheritingConstructor(Struct* owner, Symbol* base_constructor,
+                                    SourceLocation location) {
+  if (owner == NULL || owner->tag_name == NULL || base_constructor == NULL ||
+      base_constructor->flags.is_template || base_constructor->type == NULL ||
+      !TypeIsFunction(base_constructor->type)) {
+    return NULL;
+  }
+  FunctionInfo* base_info = &base_constructor->type->info.function;
+  if (!base_info->is_constructor || base_info->varargs ||
+      base_info->cxx_member_owner == NULL ||
+      base_info->has_explicit_object_parameter) {
+    return NULL;
+  }
+  TypeRecord* func = NewFunctionTypeRecord();
+  FunctionInfo* info = &func->info.function;
+  info->is_constructor = true;
+  info->is_inline = true;
+  info->is_constexpr = base_info->is_constexpr;
+  info->is_explicit = base_info->is_explicit;
+  info->is_deleted = base_info->is_deleted;
+  info->is_noexcept = base_info->is_noexcept;
+  info->has_exception_specifier = base_info->has_exception_specifier;
+  TypeRecordChain(func, InternCXXSyntheticType(
+                            NewTypeRecordWithSize(kTypeVoid, kQualPlain)));
+  bool callable_without_arguments = true;
+  for (size_t i = CXXConstructorFirstExplicitFormal(base_constructor->type);
+       i < base_info->prototype.length; i++) {
+    Symbol* formal = base_info->prototype.value.p[i];
+    if (SymbolExtraOf(formal)->default_argument == NULL) {
+      callable_without_arguments = false;
+    }
+    AppendCXXSyntheticFormal(func, SymbolClone(formal));
+  }
+  // An inherited default constructor stands in for the implicit default
+  // constructor of a class that declares none, which is not user-provided:
+  // value-initialization zero-fills the object before running it.
+  if (!callable_without_arguments) {
+    info->is_user_declared = base_info->is_user_declared;
+    info->is_user_provided = base_info->is_user_provided;
+  }
+  TypeRecordAddCXXThisParameter(func, owner, location);
+  FunctionMutableExtra(info)->inherited_constructor = base_constructor;
+
+  Symbol* symbol = NewSymbol(owner->tag_name->value, func, STO(implicit));
+  symbol->location = location;
+  symbol->namespace_ =
+      owner->tag_symbol != NULL ? owner->tag_symbol->namespace_ : NULL;
+  info->symbol = symbol;
+  if (!info->is_deleted) {
+    symbol->value.func_defn = symbol;
+  }
+  return symbol;
+}
+
+void SynthesizeInheritingConstructorBody(TypeParser* parser, Symbol* symbol) {
+  if (parser == NULL || symbol == NULL || symbol->type == NULL ||
+      !TypeIsFunction(symbol->type)) {
+    return;
+  }
+  TypeRecord* func = symbol->type;
+  Symbol* inherited =
+      FunctionExtraOf(&func->info.function)->inherited_constructor;
+  if (inherited == NULL || inherited->type == NULL ||
+      func->info.function.cxx_member_owner == NULL ||
+      func->info.function.is_deleted || func->info.function.body != NULL) {
+    return;
+  }
+  Syntax* syntax = parser->syntax;
+  SourceLocation location = symbol->location;
+  symbol->flags.is_defined = true;
+  symbol->flags.is_inline_defn = true;
+  symbol->flags.is_weak = true;
+  symbol->value.func_defn = symbol;
+  func->info.function.definition = true;
+
+  // Each parameter is forwarded as `static_cast<T&&>(param)`.
+  Vector* actuals = NewVector();
+  for (size_t i = CXXConstructorFirstExplicitFormal(func);
+       i < func->info.function.prototype.length; i++) {
+    Symbol* formal = func->info.function.prototype.value.p[i];
+    VectorAppend(actuals, CXXMoveMemberwiseSource(
+                              NewIdentifierASTNode(formal, location),
+                              formal->type, location));
+  }
+  Vector* body = NewVector();
+  SyntaxInsertCXXInheritingConstructorPreamble(
+      syntax, func, inherited->type->info.function.cxx_member_owner, actuals,
+      body, location);
+  func->info.function.body = NewCompoundStatementASTNode(body, location);
+  VectorAppend(&compiler->declaration_asts, func->info.function.body);
+  if (!syntax->parsing_template_declaration) {
+    QueueInlineMemberFunctionDefinition(symbol);
+  }
+}
+
 static bool CXXStructHasAnyConstructor(Struct* str) {
   if (str == NULL || str->tag_name == NULL) {
     return false;

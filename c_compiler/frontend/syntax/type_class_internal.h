@@ -96,6 +96,16 @@ void AppendCXXSingleMemberDestructorCalls(TypeRecord* func,
 void SynthesizeDefaultedMemberFunctionBody(TypeParser* parser, Symbol* symbol);
 void SynthesizeExplicitlyDefaultedMemberFunctionBodies(TypeParser* parser,
                                                        Struct* str);
+// [class.inhctor.init] The constructor of `owner` that `using Base::Base`
+// declares for the non-template, non-variadic base constructor
+// `base_constructor`: it takes the same parameters, and its body (synthesized
+// on first use) initializes the base from them.
+Symbol* NewCXXInheritingConstructor(Struct* owner, Symbol* base_constructor,
+                                    SourceLocation location);
+// Defines inheriting constructor `symbol` like the implicit default
+// constructor, except that its base is constructed from the forwarded
+// parameters.
+void SynthesizeInheritingConstructorBody(TypeParser* parser, Symbol* symbol);
 Symbol* NewCXXConversionOperatorSymbol(TypeParser* parser, Struct* owner,
                                        TypeRecord* return_type,
                                        SourceLocation location, bool is_virtual);

@@ -373,6 +373,12 @@ void SyntaxResolveCXXConstructorInitializerList(
 void SyntaxInsertCXXConstructorPreamble(
     Syntax* syntax, TypeRecord* func, Vector* body,
     CXXConstructorInitList* init_list, SourceLocation location);
+// Inserts into `body` the preamble of inheriting constructor `func`: that of
+// the implicit default constructor, except that the base `base_struct` it was
+// inherited from is constructed from `actuals` (consumed).
+void SyntaxInsertCXXInheritingConstructorPreamble(
+    Syntax* syntax, TypeRecord* func, Struct* base_struct, Vector* actuals,
+    Vector* body, SourceLocation location);
 // True while an inline constructor's member initializers are still waiting
 // for its class to be completed before being inserted into its body.
 bool ConstructorPreambleIsPending(TypeRecord* func);

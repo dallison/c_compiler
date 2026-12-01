@@ -72,7 +72,7 @@ static StructMember* MemberTemplateOverloadCandidate(StructMember* candidate, Ve
 static void DeleteTemporaryMemberTemplateCandidates(Vector* members, StructMember* keep);
 static StructMember* InstantiateSelectedMemberTemplateCandidate( StructMember* selected);
 static bool MemberExplicitParametersEqual(StructMember* left, StructMember* right);
-static bool DerivedConstructorHidesInherited(StructMember* derived, StructMember* inherited);
+static bool DerivedConstructorHidesInherited(StructMember* derived, StructMember* inherited, VectorASTNode* node);
 static bool CallHasBracedInitActual(VectorASTNode* node);
 static bool CandidateIsInitializerListConstructor(StructMember* candidate);
 static bool CallActualsContainUndeducedAuto(Vector* actuals);
@@ -2222,8 +2222,12 @@ static bool MemberExplicitParametersEqual(StructMember* left,
   return true;
 }
 
+/* [over.match.best]/2.7: a constructor of the derived class is better than an
+ * inherited one when the parameters receiving the call's arguments have the
+ * same types (`H(int)` over an inherited `B(int, int = 2)` for `H h(1)`). */
 static bool DerivedConstructorHidesInherited(StructMember* derived,
-                                             StructMember* inherited) {
+                                             StructMember* inherited,
+                                             VectorASTNode* node) {
   if (derived == NULL || inherited == NULL || derived->is_using_declaration ||
       !inherited->is_using_declaration || derived->symbol == NULL ||
       inherited->symbol == NULL || derived->symbol->type == NULL ||
@@ -2234,7 +2238,32 @@ static bool DerivedConstructorHidesInherited(StructMember* derived,
       !inherited->symbol->type->info.function.is_constructor) {
     return false;
   }
-  return MemberExplicitParametersEqual(derived, inherited);
+  if (MemberExplicitParametersEqual(derived, inherited)) {
+    return true;
+  }
+  if (node == NULL || node->children == NULL ||
+      FunctionExtraOf(&inherited->symbol->type->info.function)
+              ->inherited_constructor == NULL) {
+    return false;
+  }
+  // Both are constructors of the derived class, so the call's actuals
+  // (including any complete-object flag) line up with formals from index 1.
+  Vector* derived_params = &derived->symbol->type->info.function.prototype;
+  Vector* inherited_params = &inherited->symbol->type->info.function.prototype;
+  size_t count = node->children->length;
+  if (derived_params->length < count + 1 ||
+      inherited_params->length < count + 1) {
+    return false;
+  }
+  for (size_t i = 1; i <= count; i++) {
+    Symbol* derived_param = derived_params->value.p[i];
+    Symbol* inherited_param = inherited_params->value.p[i];
+    if (derived_param == NULL || inherited_param == NULL ||
+        !TypeEqual(derived_param->type, inherited_param->type)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 /* [over.match.funcs]/9: a constructor inherited from C whose first parameter
@@ -2250,17 +2279,33 @@ static bool InheritedConstructorExcludedForSingleArgument(
     return false;
   }
   FunctionInfo* info = &candidate->symbol->type->info.function;
-  if (!info->is_constructor || info->prototype.length < 2) {
+  if (!info->is_constructor) {
     return false;
   }
-  Symbol* first = info->prototype.value.p[1];
+  // A constructor declared by `using C::C` takes the derived class's `this`
+  // (and complete-object flag) but was inherited from C.
+  Symbol* inherited = FunctionExtraOf(info)->inherited_constructor;
+  Struct* from = inherited != NULL && inherited->type != NULL
+                     ? inherited->type->info.function.cxx_member_owner
+                     : info->cxx_member_owner;
+  size_t first_index = 1;
+  if (info->prototype.length > 1) {
+    Symbol* flag = info->prototype.value.p[1];
+    if (flag != NULL && StringEqual(&flag->name, "__complete_object")) {
+      first_index = 2;
+    }
+  }
+  if (info->prototype.length <= first_index) {
+    return false;
+  }
+  Symbol* first = info->prototype.value.p[first_index];
   if (first == NULL || first->type == NULL || !TypeIsReference(first->type)) {
     return false;
   }
   TypeRecord* referenced = first->type->next;
   return referenced != NULL && TypeIsStructOrUnion(referenced) &&
-         referenced->info.struct_info != NULL &&
-         referenced->info.struct_info == info->cxx_member_owner;
+         referenced->info.struct_info != NULL && from != NULL &&
+         referenced->info.struct_info == from;
 }
 
 static bool CallHasBracedInitActual(VectorASTNode* node) {
@@ -2511,7 +2556,7 @@ static void RankNonTemplateMemberCandidates(
       bool candidate_better =
           (cv_diff > 0 && seq_diff >= 0) || (cv_diff >= 0 && seq_diff > 0) ||
           (cv_diff == 0 && seq_diff == 0 &&
-           DerivedConstructorHidesInherited(candidate, peer));
+           DerivedConstructorHidesInherited(candidate, peer, node));
       if (!candidate_better) {
         dominates = false;
         break;
@@ -2543,9 +2588,9 @@ static void ApplyMemberNonTemplateEqualScoreTie(
     // The existing best overload stays preferred.
   } else if (penalty != best_penalty) {
     *ambiguous = true;
-  } else if (DerivedConstructorHidesInherited(*best, candidate)) {
+  } else if (DerivedConstructorHidesInherited(*best, candidate, node)) {
     // The derived constructor hides this inherited one.
-  } else if (DerivedConstructorHidesInherited(candidate, *best)) {
+  } else if (DerivedConstructorHidesInherited(candidate, *best, node)) {
     *best = candidate;
     *ambiguous = false;
   } else if ((*best)->symbol == NULL || candidate->symbol == NULL ||
@@ -2581,11 +2626,11 @@ static void ApplyMemberTemplateEqualScoreTie(StructMember* effective,
     *ambiguous = true;
     return;
   }
-  if (DerivedConstructorHidesInherited(*best, effective)) {
+  if (DerivedConstructorHidesInherited(*best, effective, node)) {
     // The derived constructor hides this inherited one.
     return;
   }
-  if (DerivedConstructorHidesInherited(effective, *best)) {
+  if (DerivedConstructorHidesInherited(effective, *best, node)) {
     *best = effective;
     *ambiguous = false;
     return;
