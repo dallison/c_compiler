@@ -835,7 +835,11 @@ static bool TypeNeedsPendingLayout(TypeRecord* type) {
       !TypeIsStructOrUnion(type)) {
     return false;
   }
+  // A class whose member list is still being parsed has only the members
+  // seen so far (`std::map<K, V>` named inside `struct V` lays out its
+  // `pair<const K, V>` before V is complete).
   return !TypeIsCompleteClass(type) ||
+         type->info.struct_info->being_defined ||
          type->info.struct_info->layout_pending_completion;
 }
 
