@@ -14437,7 +14437,11 @@ static bool EvaluateConstexprConstructorCall(ConstEvalContext* ctx,
     VectorASTNode* copy = (VectorASTNode*)node;
     if (!EvaluateConstexprObjectAddress(ctx, copy->children->value.p[0],
                                         &destination) ||
-        !EvaluateConstexprCall(ctx, elided_source, &value) ||
+        !(elided_source->op == AST_OP(call) ||
+                  elided_source->op == AST_OP(inline_call)
+              ? EvaluateConstexprCall(ctx, elided_source, &value)
+              : EvaluateConstexprValue(ctx, elided_source, destination->type,
+                                       &value)) ||
         !value.is_object ||
         !ConstexprStructCopySlots(ctx, value.object, destination)) {
       return false;

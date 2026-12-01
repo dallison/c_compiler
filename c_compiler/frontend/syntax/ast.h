@@ -563,10 +563,13 @@ int64_t ASTNodeConstantValue(ASTNode* node);
 bool ASTIsCallNode(ASTNode* node);
 bool ASTIsInlinedConstructor(ASTNode* node);
 bool ASTIsInlinedDestructor(ASTNode* node);
-// For a copy or move constructor call `T(&dst, (T){prvalue})`, where the
-// prvalue is a call returning T and dst is a complete object, the prvalue:
-// it initializes dst directly, and the compound literal is never
-// materialized ([dcl.init.general]).  NULL for any other node.
+// For a copy or move constructor call `T(&dst, (T){prvalue})` or
+// `T(&dst, (temp.T(args), temp))`, where dst is a complete object, the prvalue
+// that initializes dst directly ([dcl.init.general]): a call returning T,
+// whose compound literal is never materialized; the compound literal itself
+// when it is constructed rather than copied (member by member, or by a
+// constructor call); or the temporary construction, whose temporary is never
+// materialized.  NULL for any other node.
 ASTNode* ASTCXXElidedCopyConstructorSource(ASTNode* node);
 
 // A unary AST node with a single child.

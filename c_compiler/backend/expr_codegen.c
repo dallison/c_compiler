@@ -4239,7 +4239,12 @@ static IRNode* GenerateFunctionCall(Generator* gen, VectorASTNode* node) {
       destination = GenerateExpression(gen, node->children->value.p[0]);
     }
     gen->current_struct_address = destination;
-    IRNode* result = GenerateExpression(gen, elided_source);
+    ASTNode* constructor = NULL;
+    IRNode* result = GenerateExpression(
+        gen, CXXDesignatedInitFunctionalCastConstructor(elided_source,
+                                                        &constructor)
+                 ? constructor
+                 : elided_source);
     gen->current_struct_address = old_struct_address;
     return result;
   }

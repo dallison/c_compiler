@@ -1169,24 +1169,135 @@ static bool ASTIsCompleteObjectAddress(ASTNode* address) {
           object->op == AST_OP(arrow) || object->op == AST_OP(contents));
 }
 
+// Does `init`, an initializer of a whole object, construct that object in
+// place: a constructor call, possibly as `(temp.T(args), temp)`?
+static bool ASTInitializerConstructsInPlace(ASTNode* init) {
+  while (init != NULL &&
+         (init->op == AST_OP(expr_init) || init->op == AST_OP(cast) ||
+          init->op == AST_OP(comma))) {
+    if (init->op == AST_OP(expr_init)) {
+      init = ((ExpressionInitializerASTNode*)init)->expr;
+    } else if (init->op == AST_OP(cast)) {
+      init = ((CastASTNode*)init)->expr;
+    } else {
+      init = ((BinaryASTNode*)init)->left;
+    }
+  }
+  if (ASTIsInlinedConstructor(init)) {
+    return true;
+  }
+  if (init == NULL || init->op != AST_OP(call)) {
+    return false;
+  }
+  ASTNode* callee = ((VectorASTNode*)init)->left;
+  return callee != NULL && TypeIsFunction(callee->type) &&
+         callee->type->info.function.is_constructor;
+}
+
+// Is the class compound literal built by constructing it rather than by
+// copying another object of its class: member by member (`T{}` of a class
+// without a user-provided default constructor, aggregate initialization), or
+// by a constructor call?  Code generation can then build it in any storage.
+static bool ASTClassLiteralIsConstructed(CompoundLiteralASTNode* literal) {
+  ASTNode* init = literal->initializer;
+  if (init == NULL || init->op != AST_OP(braced_init)) {
+    return false;
+  }
+  Vector* initializers = ((BracedInitializerASTNode*)init)->initializers;
+  bool member_wise = true;
+  for (size_t i = 0; initializers != NULL && i < initializers->length; i++) {
+    ASTNode* element = initializers->value.p[i];
+    if (element == NULL || element->op != AST_OP(designated_init)) {
+      return false;
+    }
+    Vector* designators = ((DesignatedInitializerASTNode*)element)->designators;
+    if (designators == NULL || designators->length == 0) {
+      member_wise = false;
+    }
+  }
+  if (member_wise) {
+    return true;
+  }
+  if (initializers->length != 1) {
+    return false;
+  }
+  DesignatedInitializerASTNode* only = initializers->value.p[0];
+  return ASTSameClass(only->base.type, literal->base.type) &&
+         ASTInitializerConstructsInPlace(only->init);
+}
+
+// Is `expr` the prvalue `(temp.T(args), temp)`: a temporary of `type` built
+// by a constructor call and then yielded?
+static bool ASTIsTemporaryConstruction(ASTNode* expr, TypeRecord* type) {
+  if (expr == NULL || expr->op != AST_OP(comma) ||
+      expr->value_category != kValueCategoryPrvalue) {
+    return false;
+  }
+  ASTNode* constructor = ((BinaryASTNode*)expr)->left;
+  ASTNode* result = ((BinaryASTNode*)expr)->right;
+  if (result == NULL || result->op != AST_OP(identifier)) {
+    return false;
+  }
+  Symbol* temp = ((IdentifierASTNode*)result)->symbol;
+  if (temp == NULL || !temp->flags.is_temp || !ASTSameClass(temp->type, type)) {
+    return false;
+  }
+  if (ASTIsInlinedConstructor(constructor)) {
+    return ((InlineCallASTNode*)constructor)->cxx_receiver == temp;
+  }
+  if (!ASTInitializerConstructsInPlace(constructor)) {
+    return false;
+  }
+  VectorASTNode* call = (VectorASTNode*)constructor;
+  ASTNode* receiver = call->children != NULL && call->children->length > 0
+                          ? call->children->value.p[0]
+                          : NULL;
+  if (receiver != NULL && receiver->op == AST_OP(address)) {
+    receiver = ((UnaryASTNode*)receiver)->sub;
+  }
+  return receiver != NULL && receiver->op == AST_OP(identifier) &&
+         ((IdentifierASTNode*)receiver)->symbol == temp;
+}
+
 ASTNode* ASTCXXElidedCopyConstructorSource(ASTNode* node) {
   if (node == NULL || node->op != AST_OP(call) || !CompilerIsCXX()) {
     return NULL;
   }
   VectorASTNode* call = (VectorASTNode*)node;
   if (call->left == NULL || call->left->op != AST_OP(identifier) ||
-      call->children == NULL || call->children->length != 2) {
+      call->children == NULL) {
     return NULL;
   }
   Symbol* callee = ((IdentifierASTNode*)call->left)->symbol;
   if (callee == NULL || !TypeIsFunction(callee->type) ||
-      !callee->type->info.function.is_constructor ||
-      callee->type->info.function.prototype.length != 2) {
+      !callee->type->info.function.is_constructor) {
     return NULL;
   }
-  Symbol* source_formal = callee->type->info.function.prototype.value.p[1];
+  // A class with virtual bases passes a complete-object flag after `this`;
+  // only a complete object is initialized from the prvalue directly.
+  Vector* prototype = &callee->type->info.function.prototype;
+  size_t source_index = 1;
+  if (prototype->length == 3 && call->children->length == 3) {
+    Symbol* flag = prototype->value.p[1];
+    ASTNode* complete_object = call->children->value.p[1];
+    if (flag == NULL || !StringEqual(&flag->name, "__complete_object") ||
+        complete_object == NULL || complete_object->op != AST_OP(number) ||
+        ((ConstantASTNode*)complete_object)->value.ivalue == 0) {
+      return NULL;
+    }
+    source_index = 2;
+  } else if (prototype->length != 2 || call->children->length != 2) {
+    return NULL;
+  }
+  Symbol* source_formal = prototype->value.p[source_index];
   ASTNode* address = call->children->value.p[0];
-  ASTNode* actual = call->children->value.p[1];
+  ASTNode* actual = call->children->value.p[source_index];
+  if (source_formal != NULL && TypeIsReference(source_formal->type) &&
+      ASTIsCompleteObjectAddress(address) && TypeIsPointer(address->type) &&
+      ASTSameClass(address->type->next, source_formal->type->next) &&
+      ASTIsTemporaryConstruction(actual, address->type->next)) {
+    return actual;
+  }
   if (source_formal == NULL || !TypeIsReference(source_formal->type) ||
       !ASTIsCompleteObjectAddress(address) || actual == NULL ||
       actual->op != AST_OP(compound_literal) ||
@@ -1194,6 +1305,9 @@ ASTNode* ASTCXXElidedCopyConstructorSource(ASTNode* node) {
       !ASTSameClass(address->type->next, actual->type) ||
       !ASTSameClass(source_formal->type->next, actual->type)) {
     return NULL;
+  }
+  if (ASTClassLiteralIsConstructed((CompoundLiteralASTNode*)actual)) {
+    return actual;
   }
   ASTNode* init = ((CompoundLiteralASTNode*)actual)->initializer;
   if (init == NULL || init->op != AST_OP(braced_init) ||

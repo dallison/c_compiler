@@ -615,6 +615,15 @@ static bool CollectCXXTemporarySymbols(ASTNode* node, void* data, int child_id,
       return true;
     }
   } else {
+    // A temporary construction that a copy constructor's destination is built
+    // from directly never materializes its temporary.
+    Symbol* elided = node->op == AST_OP(call)
+                         ? CXXTemporaryConstructionResultSymbol(
+                               ASTCXXElidedCopyConstructorSource(node))
+                         : NULL;
+    if (elided != NULL && !VectorContainsPointer(&collection->elided, elided)) {
+      VectorAppend(&collection->elided, elided);
+    }
     return true;
   }
   if (CXXTemporaryNeedsDestructor(sym)) {
