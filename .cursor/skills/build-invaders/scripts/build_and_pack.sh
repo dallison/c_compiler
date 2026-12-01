@@ -8,6 +8,9 @@ WORK="$ROOT/games/build"
 DAVECC="${DAVECC:-$ROOT/bazel-bin/davecc}"
 SSD="${SSD:-$HOME/bbc_micro/games.ssd}"
 ADL="${ADL:-$HOME/bbc_micro/games.adl}"
+# Lunar does not fit on games.adl (ADFS-L is full) and is too big for the DFS
+# relocation stub, so it gets its own ADFS disc, loaded straight at &E00.
+ADL2="${ADL2:-$HOME/bbc_micro/games2.adl}"
 TARGET=6502-acorn-bbc-davecc
 
 if [[ ! -x "$DAVECC" ]]; then
@@ -35,6 +38,7 @@ asm "$ROOT/games/galaga_fx.s" "$WORK/galaga_fx.o"
 asm "$ROOT/games/centipede_fx.s" "$WORK/centipede_fx.o"
 asm "$ROOT/games/pacman_fx.s" "$WORK/pacman_fx.o"
 asm "$ROOT/games/defender_fx.s" "$WORK/defender_fx.o"
+asm "$ROOT/games/lunar_fx.s" "$WORK/lunar_fx.o"
 
 build_game() {
   local src="$1" fx="$2" out="$3"
@@ -55,6 +59,7 @@ build_game galaga.cc galaga_fx.o galaga.elf
 build_game centipede.cc centipede_fx.o centipede.elf
 build_game pacman.cc pacman_fx.o pacman.elf
 build_game defender.cc defender_fx.o defender.elf
+build_game lunar.cc lunar_fx.o lunar.elf
 
 check_elf() {
   local elf="$1" name="$2"
@@ -83,6 +88,7 @@ check_elf "$WORK/galaga.elf" GALAGA
 check_elf "$WORK/centipede.elf" CENTI
 check_elf "$WORK/pacman.elf" PACMAN
 check_elf "$WORK/defender.elf" DEFEND
+check_elf "$WORK/lunar.elf" LUNAR
 
 # Blitter/sprite symbols that survived --gc-sections must stay below &3000
 # (readable while the shadow screen is mapped). Unused per-sprite sections
@@ -120,6 +126,30 @@ if over:
     sys.exit(1)
 ' "$WORK/low_syms_$elf.txt" "$elf"
   done
+fi
+
+# Lunar keeps its blitter in the first part of lunar_fx.s; everything it reads
+# while the shadow screen is mapped must sit below &3000 too.
+if command -v nm >/dev/null 2>&1; then
+  nm "$WORK/lunar.elf" | python3 -c '
+import sys
+low = ["ll_tex", "ts_pool", "pb_n", "pix_batch", "k_ll_earth", "ll_low_end"]
+found = {}
+for line in sys.stdin:
+    parts = line.split()
+    if len(parts) == 3 and parts[2] in low:
+        found[parts[2]] = int(parts[0], 16)
+missing = [n for n in low if n not in found]
+if missing:
+    print("lunar low symbols missing: " + " ".join(missing), file=sys.stderr)
+    sys.exit(1)
+high = max(found, key=found.get)
+print(f"lunar highest low symbol {high}=0x{found[high]:x}")
+over = sorted(n for n, a in found.items() if a >= 0x3000)
+if over:
+    print("lunar at or above &3000: " + " ".join(over), file=sys.stderr)
+    sys.exit(1)
+'
 fi
 
 python3 "$SUP/elf2ssd.py" "$SSD" \
@@ -162,6 +192,7 @@ PY
 
 echo "packed $SSD"
 echo "On the emulator (DFS): *CAT then *RUN INVADER / SNAKE / ASTERO / GALAX / GALAGA / CENTI / PACMAN / DEFEND."
+echo "(LUNAR is too big for the DFS reloc stub; it is on games2.adl only.)"
 
 # Double-sided 80-track ADFS-L (.adl): binaries in $, sources under $.Source.
 # Needs beebtools (pip install --user beebtools).
@@ -176,3 +207,12 @@ python3 "$SUP/elf2adl.py" "$ADL" \
 
 echo "packed $ADL"
 echo "On the emulator (ADFS): *ADFS then *CAT; *RUN INVADER / ... ; *DIR Source"
+
+# Second ADFS-L disc: Lunar Lander (binary + sources + shared sprite sources).
+python3 "$SUP/elf2adl.py" "$ADL2" \
+  "LUNAR=$WORK/lunar.elf" \
+  --source-root "$ROOT/games" \
+  --title "DAVECC2"
+
+echo "packed $ADL2"
+echo "On the emulator (ADFS, games2): *ADFS then *CAT; *RUN LUNAR; *DIR Source"

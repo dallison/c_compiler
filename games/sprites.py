@@ -17,6 +17,8 @@ lets them step 2 px at a time.
 Usage: python3 games/sprites.py > games/sprites.s
 """
 
+import math
+
 SQUID = (
     """
     ....WW....WW....
@@ -1723,6 +1725,225 @@ CE_SHIP = """
     ......WWWW......
     """
 
+# Lunar Lander: the LEM is drawn as vector shapes (pixel units, y down,
+# origin = rotation centre) and rasterised at every heading from upright to
+# 90 degrees right, 128 headings to the full circle. The art is left-right
+# symmetric, so lunar_fx.s mirrors these frames for left tilts. Everything
+# stays inside radius 12 so a 24x24 window holds any rotation.
+# Shapes are painted in order; later ones cover earlier ones.
+LL_HEADINGS = 128
+LL_WIN = 24
+
+
+def _ll_shapes():
+    shapes = []
+
+    def poly(colour, pts, mirror=False):
+        shapes.append(("poly", colour, pts))
+        if mirror:
+            shapes.append(("poly", colour, [(-x, y) for x, y in pts]))
+
+    def line(colour, a, b, width, mirror=False):
+        shapes.append(("line", colour, (a, b, width)))
+        if mirror:
+            shapes.append(("line", colour, ((-a[0], a[1]), (-b[0], b[1]), width)))
+
+    # Legs: main strut from the descent stage to the pad, a brace, a pad.
+    line(3, (5.2, 0.0), (7.9, 6.9), 1.2, mirror=True)
+    line(3, (3.4, 2.0), (7.4, 5.4), 0.85, mirror=True)
+    poly(3, [(6.4, 6.6), (9.2, 6.6), (8.8, 7.7), (6.8, 7.7)], mirror=True)
+    # Engine bell.
+    poly(1, [(-1.4, 1.8), (1.4, 1.8), (2.4, 4.8), (-2.4, 4.8)])
+    # Descent stage: gold octagonal box.
+    poly(2, [(-6.2, -3.0), (6.2, -3.0), (6.9, -2.0), (6.9, 1.2),
+             (6.0, 2.2), (-6.0, 2.2), (-6.9, 1.2), (-6.9, -2.0)])
+    # Ascent stage: a narrower faceted cabin.
+    poly(3, [(-4.4, -3.0), (4.4, -3.0), (5.2, -5.0), (4.6, -7.6),
+             (2.8, -9.2), (-2.8, -9.2), (-4.6, -7.6), (-5.2, -5.0)])
+    # Docking hatch and the twin antennas.
+    poly(3, [(-1.3, -9.0), (1.3, -9.0), (1.1, -10.6), (-1.1, -10.6)])
+    line(3, (2.6, -9.0), (4.2, -10.8), 0.8, mirror=True)
+    # Triangular front windows.
+    poly(0, [(-3.7, -7.8), (-1.2, -7.8), (-1.2, -5.6)], mirror=True)
+    # RCS thruster quads on the cabin shoulders.
+    poly(1, [(-6.9, -7.4), (-5.1, -7.4), (-5.1, -5.6), (-6.9, -5.6)], mirror=True)
+    return shapes
+
+
+def _ll_inside(shape, x, y):
+    kind, _, geo = shape
+    if kind == "poly":
+        inside = False
+        n = len(geo)
+        for i in range(n):
+            x1, y1 = geo[i]
+            x2, y2 = geo[(i + 1) % n]
+            if (y1 > y) != (y2 > y):
+                t = (y - y1) / (y2 - y1)
+                if x < x1 + t * (x2 - x1):
+                    inside = not inside
+        return inside
+    (ax, ay), (bx, by), w = geo
+    dx, dy = bx - ax, by - ay
+    t = max(0.0, min(1.0, ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy)))
+    px, py = ax + t * dx - x, ay + t * dy - y
+    return px * px + py * py <= (w / 2) ** 2
+
+
+def _ll_raster(theta, win):
+    """One win x win frame (rows of colours 0-3) at heading theta (radians,
+    clockwise). Supersampled 6x6; a pixel takes the commonest ink when that
+    ink covers enough of it, so 1 px struts survive every rotation."""
+    shapes = _ll_shapes()
+    c, s = math.cos(theta), math.sin(theta)
+    ss = 6
+    half = win / 2
+    out = []
+    for py in range(win):
+        row = []
+        for px in range(win):
+            cover = [0, 0, 0, 0]
+            for sy in range(ss):
+                for sx in range(ss):
+                    x = px + (sx + 0.5) / ss - half
+                    y = py + (sy + 0.5) / ss - half
+                    # Screen point back into LEM space (undo the rotation).
+                    lx = c * x + s * y
+                    ly = -s * x + c * y
+                    ink = None
+                    for shape in shapes:
+                        if _ll_inside(shape, lx, ly):
+                            ink = shape[1]
+                    if ink is not None:
+                        cover[ink] += 1
+            total = ss * ss
+            best = max((1, 2, 3), key=lambda k: cover[k])
+            painted = cover[1] + cover[2] + cover[3]
+            if cover[best] * 100 >= total * 30 and cover[best] >= cover[0] * 0.6:
+                row.append(best)
+            elif painted * 100 >= total * 45:
+                row.append(best)
+            else:
+                row.append(0)
+        out.append(row)
+    return out
+
+
+def ll_lem_frames():
+    n = LL_HEADINGS // 4 + 1
+    frames = []
+    for i in range(n):
+        big = _ll_raster(2 * math.pi * i / LL_HEADINGS, LL_WIN + 4)
+        if any(big[0]) or any(big[1]) or any(big[-1]) or any(big[-2]) or any(
+            r[0] or r[1] or r[-1] or r[-2] for r in big
+        ):
+            raise SystemExit("LEM frame %d does not fit the window" % i)
+        frames.append([r[2:-2] for r in big[2:-2]])
+    return frames
+
+
+def _ll_encode_rows(frame):
+    """Colour rows -> Mode 1 bytes, LL_WIN // 4 per row."""
+    out = []
+    for r in frame:
+        row = []
+        for b in range(0, LL_WIN, 4):
+            v = 0
+            for p in range(4):
+                c = r[b + p]
+                v |= ((c >> 1) & 1) << (7 - p)
+                v |= (c & 1) << (3 - p)
+            row.append(v)
+        out.append(row)
+    return out
+
+
+LL_ART = ".data.ll_art"
+
+
+def ll_emit_lem():
+    """Frames cropped to their inked byte columns. Each frame's data is a
+    (first row, rows) pair per column, then the columns' bytes top down.
+    Record: first byte column, byte columns, first row and rows of the
+    whole frame, data address."""
+    frames = ll_lem_frames()
+    recs = []
+    for i, f in enumerate(frames):
+        rows_b = _ll_encode_rows(f)
+        inked = [y for y in range(LL_WIN) if any(rows_b[y])]
+        cols = [c for c in range(LL_WIN // 4) if any(rows_b[y][c] for y in range(LL_WIN))]
+        c0, c1 = cols[0], cols[-1]
+        heads, body = [], []
+        for c in range(c0, c1 + 1):
+            ys = [y for y in range(LL_WIN) if rows_b[y][c]] or [inked[0]]
+            heads += [ys[0], ys[-1] - ys[0] + 1]
+            body += [rows_b[y][c] for y in range(ys[0], ys[-1] + 1)]
+        emit("k_ll_lem%d" % i, heads + body, section=LL_ART, flags="aw")
+        recs.append((c0, c1 - c0 + 1, inked[0], inked[-1] - inked[0] + 1, i))
+    print('.section "%s.k_ll_frames", "aw", @progbits' % LL_ART)
+    print(".global k_ll_frames")
+    print("k_ll_frames:")
+    for c0, nc, r0, nr, i in recs:
+        print("  .byte %d, %d, %d, %d" % (c0, nc, r0, nr))
+        print("  .hword k_ll_lem%d" % i)
+    print()
+
+
+# 1-bit glyphs for the lunar HUD and pad labels, a row per byte (bit 7
+# left): the Master's digits, then x, right, left, up and down arrows and
+# a blank. lunar_fx.s inks them in any colour.
+def ll_font():
+    extra = (
+        "00 00 66 3C 18 3C 66 00",  # x
+        "00 08 0C 7E 7E 0C 08 00",  # right
+        "00 10 30 7E 7E 30 10 00",  # left
+        "18 3C 7E 18 18 18 18 00",  # up
+        "18 18 18 18 7E 3C 18 00",  # down
+        "00 00 00 00 00 00 00 00",  # blank
+    )
+    return [int(h, 16) for g in DIGITS + extra for h in g.split()]
+
+
+# Earth hanging in the black sky: a lit crescent, 16x16.
+LL_EARTH = """
+    ......WWWW......
+    ....WWWWWW......
+    ...WWWWWR.......
+    ..WWWWWW........
+    .WWWWYW.........
+    .WWWWW..........
+    WWWYWW..........
+    WWWWWW..........
+    WWYWWW..........
+    WWWWWW..........
+    .WWWWW..........
+    .WWWWWW.........
+    ..WWWWWW........
+    ...WWWWWW.......
+    ....WWWWWW......
+    ......WWWW......
+"""
+
+# Lunar's own palette: 1 red, 2 yellow, 3 white.
+LL_COLOUR = {".": 0, "R": 1, "Y": 2, "W": 3}
+
+
+def ll_cell(art):
+    """Column-major Mode 1 bytes in lunar's palette."""
+    out = []
+    for r in rows(art):
+        row = []
+        for i in range(0, len(r), 4):
+            v = 0
+            for p, ch in enumerate(r[i : i + 4]):
+                c = LL_COLOUR[ch]
+                v |= ((c >> 1) & 1) << (7 - p)
+                v |= (c & 1) << (3 - p)
+            row.append(v)
+        out.append(row)
+    return column_major(out)
+
+
 # The Master's 8x8 digits, a row per byte (bit 7 left), so the HUD digits
 # drawn from here match the OS text beside them.
 DIGITS = (
@@ -1934,14 +2155,20 @@ def pm_wall_tile(mask):
     return cell2("\n".join(lines))
 
 
-def emit(name, data, per_line=8):
+def emit(name, data, per_line=8, section=".text.blitter", flags="ax"):
     # One section per bitmap so --gc-sections can drop Invaders/Snake art
     # from ASTERO (shared sprites.o was blowing the DFS HIMEM load budget).
-    print('.section ".text.blitter.%s", "ax", @progbits' % name)
+    # Art only read while the shadow screen is unmapped can go in .data,
+    # which links after all the code (the linker keeps each file's .text
+    # sections together, so another .text name would still land low).
+    print('.section "%s.%s", "%s", @progbits' % (section, name, flags))
     print(".global %s" % name)
     print("%s:" % name)
+    # Decimal and tightly packed: sprites.s is shipped on the ADFS disc and
+    # space there is tight.
+    per_line = max(per_line, 24)
     for i in range(0, len(data), per_line):
-        print("  .byte " + ", ".join("0x%02x" % b for b in data[i : i + per_line]))
+        print(".byte " + ",".join("%d" % b for b in data[i : i + per_line]))
     print()
 
 
@@ -2089,6 +2316,11 @@ def main():
     emit("k_pm_power", cell2(PM_POWER))
     emit("k_pm_gate", cell2(PM_GATE))
     emit("k_pm_wall", [b for m in range(16) for b in pm_wall_tile(m)], per_line=12)
+    # Lunar Lander (Mode 1): rotated LEM frames (read while the shadow
+    # screen is unmapped, so linked high), 1-bit HUD/label font, Earth.
+    ll_emit_lem()
+    emit("k_ll_font", ll_font(), section=LL_ART, flags="aw")
+    emit("k_ll_earth", ll_cell(LL_EARTH))
 
 
 if __name__ == "__main__":

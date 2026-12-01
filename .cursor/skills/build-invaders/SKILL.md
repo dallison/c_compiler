@@ -148,3 +148,22 @@ smart bomb, H hyperspace, Escape quits. A tick is one vsync; the build prints
 
 Tell the user to reload the disc / `*RUN DEFEND` (or any game on `games.ssd`).
 Do not commit `games/build/` artifacts unless asked.
+
+## Lunar Lander (`games2.adl`)
+
+**Lunar** (`games/lunar.cc`, `lunar_fx.s`, `lunar.h`; ADFS name `LUNAR`) is a shadow
+mode 1 (`bbc::mode(129)`) lander with a 1024-pixel wrapping, scrolling landscape, 33
+pre-rendered LEM frames (plus mirror) for smooth rotation, flame, stars, an Earth, a
+fuel bar and debris. It does not fit on `games.adl` (ADFS-L is full) and its image is too
+big for the DFS relocation stub (the whole file would have to end below &7C00 at &1F00),
+so `build_and_pack.sh` packs it alone onto `~/bbc_micro/games2.adl` (override with
+`ADL2=`), stored unwrapped at load &E00 (a Master's ADFS PAGE) via `NATIVE_E00` in
+`6502 support/elf2adl.py`. It is not on `games.ssd`. Run it with `*ADFS`, `*RUN LUNAR`.
+
+- C++20 coroutines (view / pilot / panel jobs) own the flow; everything heavy (rotation
+  composer, strip-based scrolling blitter, terrain/level generation, touchdown rating, HUD)
+  is in `lunar_fx.s`. Low (shadow-mapped) code ends at `ll_low_end`, checked to be < &3000.
+- The image ends near &7AA0 (about 350 bytes under &7C00): C++ growth costs real room.
+- davecc quirk: `play_pool + play_used` in the coroutine `operator new` was miscompiled
+  (it added the variable's address); read `play_used` into a local first.
+- `sprites.s` is now emitted as packed decimal `.byte` lines to save disc space.

@@ -51,7 +51,12 @@ GAMES = (
     ("CENTI", "centipede", "Centi", ("centipede.cc", "centipede.h", "centipede_fx.s")),
     ("PACMAN", "pacman", "Pacman", ("pacman.cc", "pacman.h", "pacman_fx.s")),
     ("DEFEND", "defender", "Defend", ("defender.cc", "defender.h", "defender_fx.s")),
+    ("LUNAR", "lunar", "Lunar", ("lunar.cc", "lunar.h", "lunar_fx.s")),
 )
+
+# Too big to be loaded high and relocated (the whole file must end below &7C00
+# at &1F00). ADFS on a Master has PAGE = &E00, so these load straight at &E00.
+NATIVE_E00 = {"LUNAR"}
 
 # Shared art / generator parked under $.Source.Shared (10-char ADFS names).
 SHARED = (
@@ -85,6 +90,9 @@ SOURCE_LEAF = {
     "defender.cc": "DefendCC",
     "defender.h": "DefendH",
     "defender_fx.s": "DefendFx",
+    "lunar.cc": "LunarCC",
+    "lunar.h": "LunarH",
+    "lunar_fx.s": "LunarFx",
 }
 
 
@@ -119,7 +127,8 @@ def parse_named_elf(spec: str):
     execute, load, image = read_elf(path)
     if load > 0xFFFF or execute > 0xFFFF:
         raise SystemExit("%s: BBC load/exec address is above 64K" % path)
-    image, load, execute = maybe_wrap_tape_e00(execute, load, image)
+    if name not in NATIVE_E00:
+        image, load, execute = maybe_wrap_tape_e00(execute, load, image)
     return name, image, load, execute, path
 
 
