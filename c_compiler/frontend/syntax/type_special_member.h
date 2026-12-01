@@ -21,6 +21,11 @@ bool CXXTypeBitCastableInConstantExpression(TypeRecord* type);
 // first declaration.  `is_user_provided` is only set once a body is parsed, so
 // this also covers `T();` defined later or in another translation unit.
 bool CXXFunctionIsUserProvided(const FunctionInfo* info);
+// True when some user-provided default constructor in the overload set for
+// `record_type` has only defaulted parameters after the complete-object slot.
+// Defined in syntax_ctor_preamble.c.
+bool CXXConstructorSetHasUserProvidedDefault(TypeRecord* record_type,
+                                             StructMember* constructor);
 
 bool CXXTypeSpecialMemberIsTrivial(TypeRecord* type, CXXSpecialMemberKind kind);
 bool CXXTypeSpecialMemberIsDeleted(TypeRecord* type, CXXSpecialMemberKind kind);

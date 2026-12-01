@@ -1521,6 +1521,8 @@ static ASTNode* BuildCXXObjectNew(
       NewBinaryASTNode(AST_OP(assign), result_type, location,
                        temp_lhs, result);
   ASTNode* init;
+  // Zero-fills the storage before a value-initializing constructor call.
+  ASTNode* zero = NULL;
   if (ctor_actuals != NULL) {
     if (TypeContainsTemplateParameter(allocated_type)) {
       init = NewAssign(
@@ -1529,9 +1531,22 @@ static ASTNode* BuildCXXObjectNew(
           NewBracedInitializerASTNode(ctor_actuals, NULL, location),
           allocated_type, location);
       init->flags |= kASTDependentNewInitializer;
+      if (value_init) {
+        init->flags |= kASTDependentNewValueInit;
+      }
     } else {
       init = NewCXXConstructorCallForPointer(allocated_type, temp, ctor_actuals,
                                              location);
+      if (value_init) {
+        ASTNode* target =
+            NewUnaryASTNode(AST_OP(contents), allocated_type, location,
+                            NewIdentifierASTNode(temp, location));
+        target->flags |= kASTNeedAddress;
+        zero = NewBinaryASTNode(
+            AST_OP(init), allocated_type, location, target,
+            NewBracedInitializerASTNode(NewVector(), NULL, location));
+        zero->flags |= kASTValueInitMemzero;
+      }
     }
   } else if (aggregate_initializer != NULL) {
     init = NewCXXNewInitialization(
@@ -1571,6 +1586,9 @@ static ASTNode* BuildCXXObjectNew(
       allocated_type_dependent || TypeIsStructOrUnion(allocated_type) ||
       (scalar_initializer != NULL && scalar_initializer->op != AST_OP(number));
   Vector* init_body = NewVector();
+  if (zero != NULL) {
+    VectorAppend(init_body, NewExpressionStatement(zero, location));
+  }
   if (deallocate_on_throw && init_may_throw) {
     // Free the storage if the initialization throws.
     Vector* init_statements = NewVector();
@@ -1865,6 +1883,14 @@ ASTNode* ParseCXXNewExpression(Syntax* syntax, TokenClass followers,
       // storage (types such as ArenaBlock have const members and no assignment).
       ctor_actuals = TakeCXXNewInitializerArguments(
           syntax, &placeholder_actuals, initializer_open, followers);
+      // `new T()` / `new T{}` value-initializes: without a user-provided
+      // default constructor the object is zero-filled before it runs.  A
+      // dependent type decides that when it is instantiated.
+      value_init = ctor_actuals->length == 0 &&
+                   (allocated_type_dependent ||
+                    !CXXConstructorSetHasUserProvidedDefault(
+                        allocated_type,
+                        FindCXXConstructorForType(allocated_type)));
     }
   } else if (ctor_actuals == NULL &&
              FindCXXConstructorForType(allocated_type) != NULL) {

@@ -455,6 +455,49 @@ static VectorASTNode* CXXTemporaryConstructionCall(ASTNode* expr) {
              : NULL;
 }
 
+bool CXXValueInitializationZeroFills(TypeRecord* type) {
+  if (!TypeIsStructOrUnion(type) || type->info.struct_info == NULL ||
+      type->info.struct_info->tag_name == NULL) {
+    return false;
+  }
+  size_t first_user_formal =
+      StructHasVirtualBases(type->info.struct_info) ? 2 : 1;
+  bool user_provided_default = false;
+  bool usable_implicit_default = false;
+  for (StructMember* candidate = FindCXXMemberOverloadHead(
+           type->info.struct_info, type->info.struct_info->tag_name);
+       candidate != NULL && !user_provided_default;
+       candidate = candidate->overload_next) {
+    if (candidate->symbol == NULL || candidate->symbol->type == NULL ||
+        !TypeIsFunction(candidate->symbol->type)) {
+      continue;
+    }
+    FunctionInfo* info = &candidate->symbol->type->info.function;
+    if (!info->is_constructor || info->is_deleted ||
+        FunctionExtraOf(info)->template_parameter_count > 0 ||
+        info->prototype.length < first_user_formal) {
+      continue;
+    }
+    bool callable_without_arguments = true;
+    for (size_t i = first_user_formal; i < info->prototype.length; i++) {
+      Symbol* formal = info->prototype.value.p[i];
+      if (formal == NULL || SymbolExtraOf(formal)->default_argument == NULL) {
+        callable_without_arguments = false;
+        break;
+      }
+    }
+    if (!callable_without_arguments) {
+      continue;
+    }
+    if (CXXFunctionIsUserProvided(info)) {
+      user_provided_default = true;
+    } else {
+      usable_implicit_default = true;
+    }
+  }
+  return !user_provided_default && usable_implicit_default;
+}
+
 // Contract: List-init non-aggregate class via `(temp.ctor(args...), temp)` when
 // [over.match.list] selects a constructor (CXXBracedInitTargetRank >= 0); returns
 // NULL otherwise so callers use member-wise / constexpr slot init. Moves braced
@@ -502,42 +545,9 @@ static ASTNode* LowerCXXBracedInitToConstructorCall(
   // it.
   bool value_initialize = false;
   if (braced->initializers == NULL || braced->initializers->length == 0) {
-    bool has_virtual_bases = StructHasVirtualBases(target->info.struct_info);
-    size_t first_user_formal = has_virtual_bases ? 2 : 1;
-    bool user_provided_default = false;
-    bool usable_implicit_default = false;
-    for (StructMember* candidate = constructor;
-         candidate != NULL && !user_provided_default;
-         candidate = candidate->overload_next) {
-      if (candidate->symbol == NULL || candidate->symbol->type == NULL ||
-          !TypeIsFunction(candidate->symbol->type)) {
-        continue;
-      }
-      FunctionInfo* info = &candidate->symbol->type->info.function;
-      if (!info->is_constructor || info->is_deleted ||
-          FunctionExtraOf(info)->template_parameter_count > 0 ||
-          info->prototype.length < first_user_formal) {
-        continue;
-      }
-      bool callable_without_arguments = true;
-      for (size_t i = first_user_formal; i < info->prototype.length; i++) {
-        Symbol* formal = info->prototype.value.p[i];
-        if (formal == NULL || SymbolExtraOf(formal)->default_argument == NULL) {
-          callable_without_arguments = false;
-          break;
-        }
-      }
-      if (!callable_without_arguments) {
-        continue;
-      }
-      if (CXXFunctionIsUserProvided(info)) {
-        user_provided_default = true;
-      } else {
-        usable_implicit_default = true;
-      }
-    }
-    value_initialize = !user_provided_default && usable_implicit_default;
-    if (value_initialize && !has_virtual_bases) {
+    value_initialize = CXXValueInitializationZeroFills(target);
+    if (value_initialize &&
+        !StructHasVirtualBases(target->info.struct_info)) {
       return NULL;
     }
   }

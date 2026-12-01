@@ -4807,7 +4807,8 @@ static Vector* ClonedNewInitializerPackReplacements(
  *     otherwise.
  *   * `new T()` value-init (flagged kASTDependentNewValueInit) becomes a
  *     default constructor call `receiver.T()` when T is a class with a
- *     constructor.  An aggregate is zero-initialized in place and then
+ *     constructor, preceded by a zero-fill unless that constructor is
+ *     user-provided.  An aggregate is zero-initialized in place and then
  *     default-constructed unless it is trivially copyable, which keeps
  *     `*receiver = (T){}`.  A scalar keeps `*receiver = 0`. */
 static ASTNode* RewriteClonedDependentNewInitializer(
@@ -4837,7 +4838,15 @@ static ASTNode* RewriteClonedDependentNewInitializer(
 
   if ((node->flags & kASTDependentNewValueInit) != 0) {
     if (is_class && CXXRecordHasDefaultConstructorMember(node->type)) {
-      // Class with a constructor: value-init runs the default constructor.
+      // Class with a constructor: value-init runs the default constructor,
+      // after zero-filling the object unless that constructor is
+      // user-provided.
+      Struct* str = node->type->info.struct_info;
+      if (!CXXConstructorSetHasUserProvidedDefault(
+              node->type, FindStructMember(str, str->tag_name))) {
+        return NewClonedInPlaceAggregateValueInit(
+            node->type, ASTNodeMove(assign->left), node->location);
+      }
       return NewClonedDependentConstructorCall(node->type,
                                                ASTNodeMove(assign->left),
                                                NewVector(), node->location);

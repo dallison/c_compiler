@@ -2334,7 +2334,11 @@ static ASTNode* CXXFunctionalConstructionFinishWithType(VectorASTNode* node,
   bool has_non_invented_constructor =
       CXXFunctionalConstructionHasNonInventedConstructor(constructor);
 
-  if (!has_non_invented_constructor && node->children->length == 0) {
+  // `T()` and `T{}` value-initialize; the braced lowering zero-fills the object
+  // when the default constructor is not user-provided.
+  if (node->children->length == 0 &&
+      (!has_non_invented_constructor ||
+       CXXValueInitializationZeroFills(type))) {
     ASTNode* initializer =
         NewBracedInitializerASTNode(NewVector(), NULL, node->base.location);
     return CXXFunctionalConstructionSpliceCompoundLiteralAndAnalyze(node, type,

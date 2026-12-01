@@ -110,6 +110,10 @@ ASTNode* SemanticMaterializeClassPrvalue(ASTNode* expr);
 ASTNode* LowerCXXBracedInitToTarget(ASTNode* braced, TypeRecord* target);
 ASTNode* LowerCXXBracedClassInitToConstructor(ASTNode* braced,
                                               TypeRecord* target);
+// Value-initializing a class ([dcl.init.general]/9) zero-fills it first when
+// its default constructor is usable but not user-provided: implicit, or
+// defaulted on its first declaration.
+bool CXXValueInitializationZeroFills(TypeRecord* type);
 
 // List-initialization and aggregate member initialization sometimes need
 // `std::vector<T>` to become `T*` (via `.data()`) when the target is still a
