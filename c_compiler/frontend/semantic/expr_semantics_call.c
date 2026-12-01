@@ -2274,6 +2274,13 @@ static ASTNode* CXXFunctionalConstructionLowerToConstructorComma(
       NewBinaryASTNode(AST_OP(dot), NULL, location, receiver, member);
 
   Vector* actuals = NewVector();
+  // The temporary is a complete object.
+  if (type->info.struct_info != NULL &&
+      StructHasVirtualBases(type->info.struct_info)) {
+    VectorAppend(actuals,
+                 NewIntConstantASTNode(
+                     1, NewTypeRecordWithSize(kTypeInt, kQualPlain), location));
+  }
   for (size_t i = 0; i < node->children->length; i++) {
     VectorAppend(actuals, ASTNodeMove(node->children->value.p[i]));
   }

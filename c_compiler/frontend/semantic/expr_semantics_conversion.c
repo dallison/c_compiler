@@ -1115,6 +1115,14 @@ int OverloadConversionRank(ASTNode* actual, TypeRecord* formal_type) {
   return OverloadConversionRankValue(actual, formal_type);
 }
 
+// The prototype index of a constructor's first source-level parameter: after
+// `this` and, in a class with virtual bases, the complete-object flag.
+static size_t ConstructorFirstUserFormal(TypeRecord* func) {
+  Vector* prototype = &func->info.function.prototype;
+  Symbol* flag = prototype->length > 1 ? prototype->value.p[1] : NULL;
+  return flag != NULL && StringEqual(&flag->name, "__complete_object") ? 2 : 1;
+}
+
 // Contract: Speculative constructor viability rank; temporarily sets
 // `g_suppress_user_defined_conversion_rank` while ranking the first parameter.
 static int ConvertingConstructorRank(StructMember* member, ASTNode* from,
@@ -1129,7 +1137,7 @@ static int ConvertingConstructorRank(StructMember* member, ASTNode* from,
     DiagnosticSuppressBegin();
     temporary = TypeCreateFunctionTemplateCandidate(
         &compiler->syntax, ctor_symbol, NULL, &actuals,
-        /*first_formal_arg=*/1);
+        ConstructorFirstUserFormal(ctor_symbol->type));
     DiagnosticSuppressEnd();
     VectorDestruct(&actuals);
     if (temporary == NULL || temporary->type == NULL ||
@@ -1144,13 +1152,14 @@ static int ConvertingConstructorRank(StructMember* member, ASTNode* from,
 
   int rank = -1;
   FunctionInfo* fi = &ctor_symbol->type->info.function;
+  size_t first = ConstructorFirstUserFormal(ctor_symbol->type);
   if (!fi->is_constructor || fi->is_deleted ||
       (fi->is_explicit && !allow_explicit) ||
       (member->symbol->flags.invented && !allow_invented) ||
-      fi->prototype.length < 1) {
+      fi->prototype.length < first) {
     goto done;
   }
-  if (fi->prototype.length == 1) {
+  if (fi->prototype.length == first) {
     // `T(...)`: an ellipsis conversion sequence, worse than any other
     // ([over.ics.rank]); the same weight overload scoring gives it.
     if (fi->varargs) {
@@ -1158,13 +1167,13 @@ static int ConvertingConstructorRank(StructMember* member, ASTNode* from,
     }
     goto done;
   }
-  for (size_t i = 2; i < fi->prototype.length; i++) {
+  for (size_t i = first + 1; i < fi->prototype.length; i++) {
     Symbol* param = fi->prototype.value.p[i];
     if (param == NULL || SymbolExtraOf(param)->default_argument == NULL) {
       goto done;
     }
   }
-  Symbol* param = fi->prototype.value.p[1];
+  Symbol* param = fi->prototype.value.p[first];
   if (param == NULL || param->type == NULL) {
     goto done;
   }
@@ -1309,6 +1318,12 @@ bool TryConvertWithConvertingConstructorImpl(
   ASTNode* member_access =
       NewBinaryASTNode(AST_OP(dot), NULL, location, receiver, member);
   Vector* actuals = NewVector();
+  // The temporary is a complete object.
+  if (ConstructorFirstUserFormal(ctor->symbol->type) == 2) {
+    VectorAppend(actuals,
+                 NewIntConstantASTNode(
+                     1, NewTypeRecordWithSize(kTypeInt, kQualPlain), location));
+  }
   VectorAppend(actuals, arg);
   ASTNode* constructor_call =
       NewVectorASTNode(AST_OP(call), NULL, location, member_access, actuals);
