@@ -766,7 +766,10 @@ static ASTNode* NewCXXFullExpressionTemporaryDestructorCall(
   return call;
 }
 
-ASTNode* AppendCXXFullExpressionTemporaryDestructors(ASTNode* expr) {
+// Like AppendCXXFullExpressionTemporaryDestructors, but leaves the temporaries
+// in `extended` (which outlive the full-expression) alone.
+static ASTNode* AppendCXXFullExpressionTemporaryDestructorsExcept(
+    ASTNode* expr, Vector* extended) {
   if (!CompilerIsCXX() || expr == NULL ||
       (compiler->current_function != NULL &&
        (compiler->current_function->info.function.is_coroutine ||
@@ -781,6 +784,9 @@ ASTNode* AppendCXXFullExpressionTemporaryDestructors(ASTNode* expr) {
   SortCXXTemporariesByConstruction(&collection);
   for (size_t i = collection.temps.length; i > 0; i--) {
     Symbol* sym = collection.temps.value.p[i - 1];
+    if (extended != NULL && VectorContainsPointer(extended, sym)) {
+      continue;
+    }
     ASTNode* destructor = NewCXXFullExpressionTemporaryDestructorCall(
         &collection, sym, expr->location);
     if (destructor == NULL) {
@@ -792,6 +798,10 @@ ASTNode* AppendCXXFullExpressionTemporaryDestructors(ASTNode* expr) {
   }
   CXXTemporaryCollectionDestruct(&collection);
   return expr;
+}
+
+ASTNode* AppendCXXFullExpressionTemporaryDestructors(ASTNode* expr) {
+  return AppendCXXFullExpressionTemporaryDestructorsExcept(expr, NULL);
 }
 
 static ASTNode* AppendCXXFullExpressionTemporaryDestructorsPreservingValue(
@@ -1150,6 +1160,89 @@ static void AppendReferenceTemporaryDestructorStatements(
   CXXTemporaryCollectionDestruct(&collection);
 }
 
+// Does `decl` declare an automatic object whose reference members' temporaries
+// live as long as it does?  Decided the same way when the initializer's
+// full-expression destructors are added and when the object goes out of scope.
+static bool CXXDeclExtendsReferenceMemberTemporaries(
+    VariableDeclarationASTNode* decl) {
+  Symbol* sym = decl->symbol;
+  return CompilerIsCXX() && sym != NULL && sym->type != NULL &&
+         !TypeIsReference(sym->type) && sym->flags.is_local &&
+         decl->initializer != NULL && !StorageIs(sym->storage, STO(static)) &&
+         !StorageIs(sym->storage, STO(extern)) &&
+         !StorageIs(sym->storage, STO(thread)) &&
+         !StorageIs(sym->storage, STO(typedef)) &&
+         !DeclIsInlinedReferenceParameter(decl);
+}
+
+// [class.temporary]/6: a temporary bound to a reference member by aggregate
+// initialization from a braced-init-list persists as long as the aggregate.
+// Collects the temporaries of the reference members' initializers, through
+// nested aggregates whether or not their braces are elided.  A class prvalue
+// that initializes a member is not searched, nor is a parenthesized
+// expression-list (an init node marked kASTParenthesized).
+static void CollectCXXReferenceMemberTemporaries(
+    ASTNode* node, CXXTemporaryCollection* collection) {
+  if (node == NULL) {
+    return;
+  }
+  if (node->op == AST_OP(comma)) {
+    // The end-of-full-expression destructors follow the initialization.
+    CollectCXXReferenceMemberTemporaries(((BinaryASTNode*)node)->left,
+                                         collection);
+  } else if (node->op == AST_OP(init)) {
+    if ((node->flags & kASTParenthesized) == 0) {
+      CollectCXXReferenceMemberTemporaries(((BinaryASTNode*)node)->right,
+                                           collection);
+    }
+  } else if (node->op == AST_OP(expr_init)) {
+    CollectCXXReferenceMemberTemporaries(
+        ((ExpressionInitializerASTNode*)node)->expr, collection);
+  } else if (node->op == AST_OP(braced_init)) {
+    Vector* elements = ((BracedInitializerASTNode*)node)->initializers;
+    for (size_t i = 0; elements != NULL && i < elements->length; i++) {
+      CollectCXXReferenceMemberTemporaries(elements->value.p[i], collection);
+    }
+  } else if (node->op == AST_OP(designated_init)) {
+    ASTNode* init = ((DesignatedInitializerASTNode*)node)->init;
+    if (node->type != NULL && TypeIsReference(node->type)) {
+      ASTNodeVisit(init, CollectCXXTemporarySymbols, 0, collection);
+    } else {
+      CollectCXXReferenceMemberTemporaries(init, collection);
+    }
+  }
+}
+
+// The temporaries bound to `decl`'s reference members that live as long as
+// `decl`, in construction order.  The caller destructs `collection`.
+static void CollectCXXDeclReferenceMemberTemporaries(
+    VariableDeclarationASTNode* decl, CXXTemporaryCollection* collection) {
+  CXXTemporaryCollectionInit(collection, decl->initializer);
+  if (!CXXDeclExtendsReferenceMemberTemporaries(decl)) {
+    return;
+  }
+  ASTNodeVisit(decl->initializer, CollectCXXDestroyedTemporarySymbols, 0,
+               collection);
+  CollectCXXReferenceMemberTemporaries(decl->initializer, collection);
+  SortCXXTemporariesByConstruction(collection);
+}
+
+// The destructors, in destruction order, of the temporaries bound to `decl`'s
+// reference members.  Like a reference's, a temporary constructed on only some
+// evaluation paths is not destroyed.
+static void AppendReferenceMemberTemporaryDestructorStatements(
+    VariableDeclarationASTNode* decl, Vector* out) {
+  CXXTemporaryCollection collection;
+  CollectCXXDeclReferenceMemberTemporaries(decl, &collection);
+  for (size_t i = collection.temps.length; i > 0; i--) {
+    Symbol* temporary = collection.temps.value.p[i - 1];
+    if (!VectorContainsPointer(&collection.conditional, temporary)) {
+      AppendLocalDestructorStatements(temporary, out);
+    }
+  }
+  CXXTemporaryCollectionDestruct(&collection);
+}
+
 static size_t IndexOfChildInCompound(CompoundStatementASTNode* compound,
                                      ASTNode* child) {
   for (size_t i = 0; i < compound->statements->length; i++) {
@@ -1190,10 +1283,13 @@ static void CollectCompoundLocalDestructors(CompoundStatementASTNode* compound,
             (VariableDeclarationASTNode*)decl_node, out);
       }
       Symbol* sym = ((VariableDeclarationASTNode*)decl_node)->symbol;
-      if (sym == skip || !CXXLocalNeedsScopeExitDestructor(sym)) {
-        continue;
+      if (sym != skip && CXXLocalNeedsScopeExitDestructor(sym)) {
+        AppendLocalDestructorStatements(sym, out);
       }
-      AppendLocalDestructorStatements(sym, out);
+      if (!range_for_initializer) {
+        AppendReferenceMemberTemporaryDestructorStatements(
+            (VariableDeclarationASTNode*)decl_node, out);
+      }
     }
   }
 }
@@ -4235,8 +4331,11 @@ void AnalyzeVariableDeclaration(VariableDeclarationASTNode* node) {
     }
   }
   if (!TypeIsReference(node->symbol->type)) {
-    node->initializer =
-        AppendCXXFullExpressionTemporaryDestructors(node->initializer);
+    CXXTemporaryCollection extended;
+    CollectCXXDeclReferenceMemberTemporaries(node, &extended);
+    node->initializer = AppendCXXFullExpressionTemporaryDestructorsExcept(
+        node->initializer, &extended.temps);
+    CXXTemporaryCollectionDestruct(&extended);
   }
 }
 

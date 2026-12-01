@@ -986,7 +986,14 @@ ASTNode* ParseCXXDirectInitializer(Syntax* syntax, Symbol* sym,
     }
     if (braced_initializer != NULL && wrap_aggregate_braces &&
         !dependent_arguments) {
-      return NewVariableInitExpression(syntax, sym, braced_initializer);
+      ASTNode* init =
+          NewVariableInitExpression(syntax, sym, braced_initializer);
+      // A temporary bound to a reference member by a parenthesized
+      // expression-list is not lifetime-extended ([class.temporary]/6.11).
+      if (paren_aggregate_init) {
+        init->flags |= kASTParenthesized;
+      }
+      return init;
     }
     return braced_initializer;
   }
