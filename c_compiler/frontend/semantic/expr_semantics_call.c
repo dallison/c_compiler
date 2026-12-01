@@ -454,6 +454,14 @@ static bool AppendDefaultCallArguments(VectorASTNode* call, TypeRecord* func) {
         specialization_args = func->template_arguments;
       }
       Struct* owner = func->info.function.cxx_member_owner;
+      // An inherited constructor's defaults are its base constructor's,
+      // written against the base class.
+      Symbol* inherited =
+          FunctionExtraOf(&func->info.function)->inherited_constructor;
+      if (inherited != NULL && inherited->type != NULL &&
+          TypeIsFunction(inherited->type)) {
+        owner = inherited->type->info.function.cxx_member_owner;
+      }
       if (specialization_args == NULL && owner != NULL && !owner->is_template &&
           owner->tag_symbol != NULL && owner->tag_symbol->type != NULL &&
           !TemplateArgumentVectorContainsTemplateParameter(

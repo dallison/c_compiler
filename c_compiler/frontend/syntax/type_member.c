@@ -766,7 +766,7 @@ static void ParseCXXMemberUsingDeclaration(TypeParser* parser, Struct* owner,
                                (VectorElementDestructor)TemplateArgumentDelete,
                                /*free_element=*/false);
     base_args = NULL;
-  } else {
+  } else if (base_type == NULL) {
     base_type = TypeRecordCopy(base_symbol->type);
     if (base_symbol->flags.is_template && base_args != NULL) {
       base_type->template_origin = base_symbol;
