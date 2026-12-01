@@ -313,6 +313,24 @@ bool LinkerAddLibrary(Linker* linker, const char* name) {
     LinkerAddDynamicLibrary(linker, filename.value);
     return true;
   }
+  /* DaveOS ships a single libc (libcdaveos); host abseil/protobuf still
+   * emit -lpthread/-lm/-ldl/-lrt/-lc. Treat those as satisfied when the
+   * real libc was already passed by full path (daveos -dynamic). */
+  if (strcmp(name, "pthread") == 0 || strcmp(name, "m") == 0 ||
+      strcmp(name, "dl") == 0 || strcmp(name, "rt") == 0 ||
+      strcmp(name, "c") == 0) {
+    found = FindLibrary(linker, "cdaveos", ".a", &filename);
+    if (found) {
+      LinkerAddStaticLibrary(linker, filename.value);
+      return true;
+    }
+    found = FindLibrary(linker, "cdaveos", ".so", &filename);
+    if (found) {
+      LinkerAddDynamicLibrary(linker, filename.value);
+      return true;
+    }
+    return true;
+  }
   return false;
 }
 

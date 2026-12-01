@@ -30,6 +30,7 @@
 #include <sys/ptrace.h>
 #include <sys/wait.h>
 #include <syscall.h>
+#include <termios.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -299,15 +300,18 @@ int select(int nfds, fd_set* readfds, fd_set* writefds, fd_set* exceptfds,
     errno = EINVAL;
     return -1;
   }
-  struct daveos_fd_set r = {0}, w = {0}, e = {0};
+  struct daveos_fd_set r, w, e;
+  memset(&r, 0, sizeof(r));
+  memset(&w, 0, sizeof(w));
+  memset(&e, 0, sizeof(e));
   if (readfds != NULL) {
-    r.mask = (unsigned long long)readfds->fds_bits[0];
+    memcpy(r.bits, readfds->fds_bits, sizeof(r.bits));
   }
   if (writefds != NULL) {
-    w.mask = (unsigned long long)writefds->fds_bits[0];
+    memcpy(w.bits, writefds->fds_bits, sizeof(w.bits));
   }
   if (exceptfds != NULL) {
-    e.mask = (unsigned long long)exceptfds->fds_bits[0];
+    memcpy(e.bits, exceptfds->fds_bits, sizeof(e.bits));
   }
   long result =
       syscall(DAVEOS_SYS_SELECT, nfds, readfds != NULL ? &r : (void*)0,
@@ -319,15 +323,15 @@ int select(int nfds, fd_set* readfds, fd_set* writefds, fd_set* exceptfds,
   }
   if (readfds != NULL) {
     FD_ZERO(readfds);
-    readfds->fds_bits[0] = (unsigned long)r.mask;
+    memcpy(readfds->fds_bits, r.bits, sizeof(r.bits));
   }
   if (writefds != NULL) {
     FD_ZERO(writefds);
-    writefds->fds_bits[0] = (unsigned long)w.mask;
+    memcpy(writefds->fds_bits, w.bits, sizeof(w.bits));
   }
   if (exceptfds != NULL) {
     FD_ZERO(exceptfds);
-    exceptfds->fds_bits[0] = (unsigned long)e.mask;
+    memcpy(exceptfds->fds_bits, e.bits, sizeof(e.bits));
   }
   return (int)result;
 }
@@ -733,9 +737,9 @@ long sysconf(int name) {
     case _SC_NGROUPS_MAX:
       return 0;
     case _SC_OPEN_MAX:
-      return sysconf_rlimit_soft(RLIMIT_NOFILE, 64);
+      return sysconf_rlimit_soft(RLIMIT_NOFILE, DAVEOS_NOFILE_SOFT_DEFAULT);
     case _SC_STREAM_MAX:
-      return sysconf_rlimit_soft(RLIMIT_NOFILE, 64);
+      return sysconf_rlimit_soft(RLIMIT_NOFILE, DAVEOS_NOFILE_SOFT_DEFAULT);
     case _SC_TZNAME_MAX:
       return 6;
     case _SC_JOB_CONTROL:
@@ -974,6 +978,41 @@ int inotify_rm_watch(int fd, int wd) {
   (void)fd;
   (void)wd;
   return Unsupported();
+}
+
+/* Console is already byte-oriented; keep a per-process termios copy so
+ * tcgetattr/tcsetattr succeed for interactive tools (e.g. AdAstra flight). */
+static struct termios g_daveos_termios = {
+    .c_iflag = 0,
+    .c_oflag = 0,
+    .c_cflag = 0,
+    .c_lflag = 0,
+    .c_cc = {[VMIN] = 1, [VTIME] = 0},
+};
+
+int tcgetattr(int fd, struct termios* termios_p) {
+  if (termios_p == NULL) {
+    errno = EINVAL;
+    return -1;
+  }
+  if (!isatty(fd)) {
+    return -1;
+  }
+  *termios_p = g_daveos_termios;
+  return 0;
+}
+
+int tcsetattr(int fd, int actions, const struct termios* termios_p) {
+  (void)actions;
+  if (termios_p == NULL) {
+    errno = EINVAL;
+    return -1;
+  }
+  if (!isatty(fd)) {
+    return -1;
+  }
+  g_daveos_termios = *termios_p;
+  return 0;
 }
 
 #endif /* __DAVECC_DAVEOS__ */

@@ -140,10 +140,14 @@ int pidfd_send_signal(int pidfd, int sig, void* info, unsigned int flags);
 
 #define DAVEOS_LIMIT_PID_MAX 1
 #define DAVEOS_LIMIT_THREADS_MAX 2
-#define DAVEOS_PID_CAP 4096
-#define DAVEOS_THREADS_CAP 4096
-#define DAVEOS_PID_MAX_DEFAULT 256
-#define DAVEOS_THREADS_MAX_DEFAULT 256
+#define DAVEOS_LIMIT_NR_OPEN 3
+#define DAVEOS_PID_CAP 65536
+#define DAVEOS_THREADS_CAP 16384
+#define DAVEOS_PID_MAX_DEFAULT 4096
+#define DAVEOS_THREADS_MAX_DEFAULT 4096
+#define DAVEOS_NOFILE_SOFT_DEFAULT 1024
+#define DAVEOS_NR_OPEN_MAX 65536
+#define DAVEOS_NR_OPEN_DEFAULT DAVEOS_NR_OPEN_MAX
 
 /* RLIMIT_* ids — keep in sync with <sys/resource.h>. */
 #define DAVEOS_RLIMIT_CPU 0
@@ -172,8 +176,8 @@ struct daveos_meminfo {
 #define MS_BIND DAVEOS_MS_BIND
 #endif
 
-/* Kernel select bitmap — fds 0..63. */
-#define DAVEOS_FD_SETSIZE 64
+/* Kernel select bitmap — fds 0..FD_SETSIZE-1 (matches libc <sys/select.h>). */
+#define DAVEOS_FD_SETSIZE 1024
 
 struct daveos_proc_info {
   unsigned pid;
@@ -199,7 +203,7 @@ struct daveos_statfs {
 };
 
 struct daveos_fd_set {
-  unsigned long long mask;
+  unsigned long long bits[DAVEOS_FD_SETSIZE / 64];
 };
 
 /* Kernel sigaction layout (not identical to libc struct sigaction). */

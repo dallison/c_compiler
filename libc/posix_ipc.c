@@ -539,8 +539,38 @@ int clone(int (*function)(void*), void* child_stack, int flags, void* argument,
 }
 
 struct hostent* gethostbyname(const char* name) {
-  (void)name;
-  return NULL;
+  /* Minimal resolver for DaveOS / freestanding: localhost + dotted IPv4. */
+  static char hostname[256];
+  static char* aliases[1];
+  static char addr_buf[4];
+  static char* addr_list[2];
+  static struct hostent he;
+  in_addr_t addr;
+
+  if (name == NULL || name[0] == '\0') {
+    return NULL;
+  }
+  if (strcmp(name, "localhost") == 0) {
+    addr = htonl(INADDR_LOOPBACK);
+  } else if (inet_pton(AF_INET, name, &addr) != 1) {
+    return NULL;
+  }
+
+  size_t nlen = strlen(name);
+  if (nlen >= sizeof(hostname)) {
+    return NULL;
+  }
+  memcpy(hostname, name, nlen + 1);
+  memcpy(addr_buf, &addr, 4);
+  aliases[0] = NULL;
+  addr_list[0] = addr_buf;
+  addr_list[1] = NULL;
+  he.h_name = hostname;
+  he.h_aliases = aliases;
+  he.h_addrtype = AF_INET;
+  he.h_length = 4;
+  he.h_addr_list = addr_list;
+  return &he;
 }
 
 enum { kGuestDirNameMax = 1024 };
