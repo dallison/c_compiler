@@ -316,6 +316,7 @@ typedef enum {
   XTENSA_OP(atomic_fetch_sub),
   XTENSA_OP(atomic_add_fetch),
   XTENSA_OP(atomic_sub_fetch),
+  XTENSA_OP(atomic_exchange),
   XTENSA_OP(atomic_compare_exchange_bool),
   XTENSA_OP(atomic_compare_exchange_val),
   XTENSA_OP(atomic_compare_exchange_n),

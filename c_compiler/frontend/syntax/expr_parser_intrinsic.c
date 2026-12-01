@@ -37,6 +37,7 @@ static struct Intrinsic {
 } intrinsics[] = {
     {"__atomic_add_fetch", AST_OP(builtin_atomic_add_fetch), 3},
     {"__atomic_compare_exchange_n", AST_OP(builtin_atomic_compare_exchange_n), 6},
+    {"__atomic_exchange_n", AST_OP(builtin_atomic_exchange), 3},
     {"__atomic_fetch_add", AST_OP(builtin_atomic_fetch_add), 3},
     {"__atomic_fetch_sub", AST_OP(builtin_atomic_fetch_sub), 3},
     {"__atomic_load_n", AST_OP(builtin_atomic_load), 2},
@@ -82,6 +83,7 @@ static struct Intrinsic {
     {"__sync_bool_compare_and_swap", AST_OP(builtin_atomic_compare_exchange_bool), 3},
     {"__sync_fetch_and_add", AST_OP(builtin_atomic_fetch_add), 2},
     {"__sync_fetch_and_sub", AST_OP(builtin_atomic_fetch_sub), 2},
+    {"__sync_lock_test_and_set", AST_OP(builtin_atomic_exchange), 2},
     {"__sync_sub_and_fetch", AST_OP(builtin_atomic_sub_fetch), 2},
     {"__sync_synchronize", AST_OP(builtin_atomic_fence), 0},
     {"__sync_val_compare_and_swap", AST_OP(builtin_atomic_compare_exchange_val), 3},
@@ -176,6 +178,7 @@ bool IntrinsicAvailableOnCurrentTarget(
     case AST_OP(builtin_atomic_fetch_sub):
     case AST_OP(builtin_atomic_add_fetch):
     case AST_OP(builtin_atomic_sub_fetch):
+    case AST_OP(builtin_atomic_exchange):
     case AST_OP(builtin_atomic_compare_exchange_bool):
     case AST_OP(builtin_atomic_compare_exchange_val):
     case AST_OP(builtin_atomic_compare_exchange_n):

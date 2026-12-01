@@ -453,6 +453,8 @@ const char* RV32OpcodeName(int op) {
       return "atomic_add_fetch";
     case RV32_OP(atomic_sub_fetch):
       return "atomic_sub_fetch";
+    case RV32_OP(atomic_exchange):
+      return "atomic_exchange";
     case RV32_OP(atomic_compare_exchange_bool):
       return "atomic_compare_exchange_bool";
     case RV32_OP(atomic_compare_exchange_val):
@@ -5006,6 +5008,11 @@ static TargetInstruction* LowerAtomic64(RV32Generator* rv, IRNode* node) {
       wide_result = true;
       MaterializeWide(rv, node->inputs.value.p[1], &a_lo, &a_hi);
       break;
+    case IR_OP(atomic_exchange):
+      op = 10;
+      wide_result = true;
+      MaterializeWide(rv, node->inputs.value.p[1], &a_lo, &a_hi);
+      break;
     case IR_OP(atomic_compare_exchange_bool):
       op = 7;
       scalar_result = true;
@@ -5160,6 +5167,14 @@ static TargetInstruction* LowerAtomic(RV32Generator* rv, IRNode* node) {
                           : RV32_OP(atomic_sub_fetch);
       TargetInstruction* value = Materialize(rv, node->inputs.value.p[1]);
       inst = NewInstruction2(opcode, addr, value);
+      SetAtomicMetadata(inst, value_type,
+                        AtomicIRConstant(node->inputs.value.p[2]), 0, false);
+      return FinishAtomicValue(rv, node, inst);
+    }
+
+    case IR_OP(atomic_exchange): {
+      TargetInstruction* value = Materialize(rv, node->inputs.value.p[1]);
+      inst = NewInstruction2(RV32_OP(atomic_exchange), addr, value);
       SetAtomicMetadata(inst, value_type,
                         AtomicIRConstant(node->inputs.value.p[2]), 0, false);
       return FinishAtomicValue(rv, node, inst);
@@ -5550,6 +5565,7 @@ static TargetInstruction* LowerIRNode(RV32Generator* rv, Generator* gen,
     case IR_OP(atomic_fetch_sub):
     case IR_OP(atomic_add_fetch):
     case IR_OP(atomic_sub_fetch):
+    case IR_OP(atomic_exchange):
     case IR_OP(atomic_compare_exchange_bool):
     case IR_OP(atomic_compare_exchange_val):
     case IR_OP(atomic_compare_exchange_n):

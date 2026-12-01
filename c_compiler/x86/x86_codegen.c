@@ -173,6 +173,7 @@ const char* X86OpcodeName(int op) {
     OPCODE(atomic_compare_exchange_val)
     OPCODE(atomic_compare_exchange_n)
     OPCODE(atomic_fetch_add_sub)
+    OPCODE(atomic_exchange)
     OPCODE(atomic64)
     OPCODE(a0)
     OPCODE(a1)
@@ -2970,6 +2971,29 @@ static TargetInstruction* LowerAtomicFetchAddSub(X86Generator* rv,
                                 : (add ? X86_OP(addl) : X86_OP(subl)),
                             atomic, value));
   }
+  TargetInstruction* dest = GetDestInstruction(rv, gen, node);
+  if (dest != NULL) {
+    result = SetDestOrMove(rv, result, dest,
+                           MoveOpcodeForLoad(AtomicLoadOpcode(node->type)));
+  }
+  return SetLoweredNode(node, result);
+}
+
+static TargetInstruction* LowerAtomicExchange(X86Generator* rv, Generator* gen,
+                                              IRNode* node) {
+  IRNode* addr_node = node->inputs.value.p[0];
+  IRNode* value_node = node->inputs.value.p[1];
+  TargetInstruction* addr = Materialize(rv, addr_node);
+  TargetInstruction* value = Materialize(rv, value_node);
+  TargetInstruction* atomic =
+      NewInstruction2(X86_OP(atomic_exchange), addr, value);
+  int size_log2 = node->type->size == 1 ? 0
+                  : node->type->size == 2 ? 1
+                  : node->type->size == 4 ? 2
+                                          : 3;
+  atomic->flags |= size_log2 << X86_ATOMIC_SIZE_SHIFT;
+  Emit(rv, atomic);
+  TargetInstruction* result = atomic;
   TargetInstruction* dest = GetDestInstruction(rv, gen, node);
   if (dest != NULL) {
     result = SetDestOrMove(rv, result, dest,
@@ -5883,6 +5907,12 @@ static TargetInstruction* LowerIRNode(X86Generator* rv, Generator* gen,
         return X86I386LowerAtomic(rv, gen, node);
       }
       return LowerAtomicFetchAddSub(rv, gen, node, false, true);
+
+    case IR_OP(atomic_exchange):
+      if (!X86_IS_64BIT(rv) && node->type != NULL && node->type->size == 8) {
+        return X86I386LowerAtomic(rv, gen, node);
+      }
+      return LowerAtomicExchange(rv, gen, node);
 
     case IR_OP(atomic_compare_exchange_bool):
       if (!X86_IS_64BIT(rv) &&

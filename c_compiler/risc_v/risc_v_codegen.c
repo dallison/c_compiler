@@ -499,6 +499,8 @@ const char* RVOpcodeName(int op) {
       return "atomic_add_fetch";
     case RV_OP(atomic_sub_fetch):
       return "atomic_sub_fetch";
+    case RV_OP(atomic_exchange):
+      return "atomic_exchange";
     case RV_OP(atomic_compare_exchange_bool):
       return "atomic_compare_exchange_bool";
     case RV_OP(atomic_compare_exchange_val):
@@ -4549,6 +4551,14 @@ static TargetInstruction* LowerAtomic(RVGenerator* rv, IRNode* node) {
       return FinishAtomicValue(rv, node, inst);
     }
 
+    case IR_OP(atomic_exchange): {
+      TargetInstruction* value = Materialize(rv, node->inputs.value.p[1]);
+      inst = NewInstruction2(RV_OP(atomic_exchange), addr, value);
+      SetAtomicMetadata(inst, value_type,
+                        AtomicIRConstant(node->inputs.value.p[2]), 0, false);
+      return FinishAtomicValue(rv, node, inst);
+    }
+
     case IR_OP(atomic_compare_exchange_bool):
     case IR_OP(atomic_compare_exchange_val):
     case IR_OP(atomic_compare_exchange_n): {
@@ -5061,6 +5071,7 @@ static TargetInstruction* LowerIRNode(RVGenerator* rv, Generator* gen,
     case IR_OP(atomic_fetch_sub):
     case IR_OP(atomic_add_fetch):
     case IR_OP(atomic_sub_fetch):
+    case IR_OP(atomic_exchange):
     case IR_OP(atomic_compare_exchange_bool):
     case IR_OP(atomic_compare_exchange_val):
     case IR_OP(atomic_compare_exchange_n):

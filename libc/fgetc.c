@@ -37,6 +37,11 @@ int getc(FILE* stream) {
       SetErrorOrEof(stream, n);
       return EOF;
     }
+#if !defined(__6502__)
+    if (stream->fd_pos_valid) {
+      stream->fd_pos += n;
+    }
+#endif
     return rbuf[0];
   }
   // Any chars pushed with ungetc?
@@ -68,6 +73,11 @@ int getc(FILE* stream) {
         break;
       }
       stream->rlimit += nread_buf[0];
+#if !defined(__6502__)
+      if (stream->fd_pos_valid) {
+        stream->fd_pos += nread_buf[0];
+      }
+#endif
       p += nread_buf[0];
       remaining -= nread_buf[0];
     }
@@ -82,6 +92,11 @@ int getc(FILE* stream) {
         }
         break;
       }
+#if !defined(__6502__)
+      if (stream->fd_pos_valid) {
+        stream->fd_pos += nread_buf[0];
+      }
+#endif
       char ch = *p++;
       stream->rlimit++;
       if (stream->buffering_mode == _IOLBF && ch == '\n') {

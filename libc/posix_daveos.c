@@ -27,6 +27,7 @@
 #include <sys/stat.h>
 #include <sys/timerfd.h>
 #include <sys/time.h>
+#include <sys/ptrace.h>
 #include <sys/wait.h>
 #include <syscall.h>
 #include <time.h>
@@ -164,6 +165,17 @@ int waitid(idtype_t idtype, id_t id, siginfo_t* infop, int options) {
 
 int kill(pid_t pid, int signal_number) {
   return Fail(syscall(SYS_kill, (long)pid, signal_number));
+}
+
+long ptrace(int request, pid_t pid, void* addr, void* data) {
+  long result =
+      syscall(SYS_ptrace, (long)request, (long)pid, (long)(uintptr_t)addr,
+              (long)(uintptr_t)data);
+  /* PEEK* returns a memory word; any bit pattern is valid. */
+  if (request == PTRACE_PEEKTEXT || request == PTRACE_PEEKDATA) {
+    return result;
+  }
+  return FailLong(result);
 }
 
 int sigaction(int signal_number, const struct sigaction* action,

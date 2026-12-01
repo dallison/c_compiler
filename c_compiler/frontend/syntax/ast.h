@@ -129,6 +129,7 @@ typedef enum {
   AST_OP(builtin_atomic_fetch_sub),
   AST_OP(builtin_atomic_add_fetch),
   AST_OP(builtin_atomic_sub_fetch),
+  AST_OP(builtin_atomic_exchange),
   AST_OP(builtin_atomic_compare_exchange_bool),
   AST_OP(builtin_atomic_compare_exchange_val),
   AST_OP(builtin_atomic_compare_exchange_n),

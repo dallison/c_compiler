@@ -82,6 +82,11 @@ typedef struct FILE {
   char unget_buf[10];   // Buffer for unget.
   struct FILE* prev;
   struct FILE* next;
+#if !defined(__6502__)
+  /* Cached OS offset after the last read/write into the buffer. */
+  long fd_pos;
+  char fd_pos_valid;
+#endif
 } FILE;
 
 // Buffering modes.

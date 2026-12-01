@@ -41,6 +41,11 @@ int fflush(FILE *stream) {
         stream->error_flag = 1;
         return EOF;
       }
+#if !defined(__6502__)
+      if (stream->fd_pos_valid) {
+        stream->fd_pos += n;
+      }
+#endif
       // Update for next iteration.
       remaining -= n;
       buf += n;

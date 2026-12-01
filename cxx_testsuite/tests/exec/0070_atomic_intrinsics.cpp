@@ -7,6 +7,12 @@ int main(void) {
   if (value != 7) {
     return 2;
   }
+  if (__atomic_exchange_n(&value, 7, __ATOMIC_SEQ_CST) != 7) {
+    return 21;
+  }
+  if (value != 7) {
+    return 22;
+  }
   if (__atomic_fetch_add(&value, 3, __ATOMIC_SEQ_CST) != 7) {
     return 3;
   }

@@ -612,6 +612,24 @@ static void PrintAtomicInstruction(TargetInstruction* inst,
       fprintf(fp, "\taddi sp, sp, 16\n");
       return;
     }
+    case XTENSA_OP(atomic_exchange): {
+      const char* addr = GetRegisterName(inst->operand[0], b1, sizeof(b1));
+      const char* value = AtomicOperand(fp, inst->operand[1], b2, sizeof(b2));
+      fprintf(fp, "\taddi sp, sp, -16\n");
+      fprintf(fp, "\ts32i %s, sp, 0\n", addr);
+      fprintf(fp, "\ts32i %s, sp, 4\n", value);
+      fprintf(fp, "\tl32i a15, sp, 0\n");
+      EmitAtomicAccess(fp, size, false, result, "a15");
+      fprintf(fp, "\tl32i a15, sp, 4\n");
+      fprintf(fp, "\ts32i a15, sp, 8\n");
+      fprintf(fp, "\ts32i %s, sp, 12\n", result);
+      fprintf(fp, "\tl32i a15, sp, 0\n");
+      fprintf(fp, "\tl32i %s, sp, 8\n", result);
+      EmitAtomicAccess(fp, size, true, result, "a15");
+      fprintf(fp, "\tl32i %s, sp, 12\n", result);
+      fprintf(fp, "\taddi sp, sp, 16\n");
+      return;
+    }
     case XTENSA_OP(atomic_compare_exchange_bool):
     case XTENSA_OP(atomic_compare_exchange_val):
     case XTENSA_OP(atomic_compare_exchange_n): {
@@ -947,6 +965,7 @@ static void PrintInstruction(XTENSAEmitter* emitter, TargetInstruction* inst,
     case XTENSA_OP(atomic_fetch_sub):
     case XTENSA_OP(atomic_add_fetch):
     case XTENSA_OP(atomic_sub_fetch):
+    case XTENSA_OP(atomic_exchange):
     case XTENSA_OP(atomic_compare_exchange_bool):
     case XTENSA_OP(atomic_compare_exchange_val):
     case XTENSA_OP(atomic_compare_exchange_n):

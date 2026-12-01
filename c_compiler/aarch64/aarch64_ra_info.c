@@ -379,6 +379,7 @@ static bool EarlyClobber(TargetInstruction* inst) {
     case AARCH64_OP(atomic_fetch_sub):
     case AARCH64_OP(atomic_add_fetch):
     case AARCH64_OP(atomic_sub_fetch):
+    case AARCH64_OP(atomic_exchange):
     case AARCH64_OP(atomic_compare_exchange_bool):
     case AARCH64_OP(atomic_compare_exchange_val):
     case AARCH64_OP(atomic_compare_exchange_n):

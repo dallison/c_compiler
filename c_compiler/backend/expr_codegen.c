@@ -7084,7 +7084,8 @@ static IRNode* GenerateBuiltinAtomic(Generator* gen, VectorASTNode* node,
         ((opcode == IR_OP(atomic_fetch_add) ||
           opcode == IR_OP(atomic_fetch_sub) ||
           opcode == IR_OP(atomic_add_fetch) ||
-          opcode == IR_OP(atomic_sub_fetch)) &&
+          opcode == IR_OP(atomic_sub_fetch) ||
+          opcode == IR_OP(atomic_exchange)) &&
          i == 2) ||
         (opcode == IR_OP(atomic_fence) && i == 0);
     if (is_order && !IRIsConst(child)) {
@@ -7102,7 +7103,8 @@ static IRNode* GenerateBuiltinAtomic(Generator* gen, VectorASTNode* node,
       ((opcode == IR_OP(atomic_fetch_add) ||
         opcode == IR_OP(atomic_fetch_sub) ||
         opcode == IR_OP(atomic_add_fetch) ||
-        opcode == IR_OP(atomic_sub_fetch)) &&
+        opcode == IR_OP(atomic_sub_fetch) ||
+        opcode == IR_OP(atomic_exchange)) &&
        node->children->length == 2);
   if (needs_default_order) {
     TypeRecord* int_type =
@@ -8441,6 +8443,10 @@ IRNode* GenerateExpression(Generator* gen, ASTNode* node) {
 
     case AST_OP(builtin_atomic_sub_fetch):
       result = GenerateBuiltinAtomic(gen, vector_node, IR_OP(atomic_sub_fetch));
+      break;
+
+    case AST_OP(builtin_atomic_exchange):
+      result = GenerateBuiltinAtomic(gen, vector_node, IR_OP(atomic_exchange));
       break;
 
     case AST_OP(builtin_atomic_compare_exchange_bool):

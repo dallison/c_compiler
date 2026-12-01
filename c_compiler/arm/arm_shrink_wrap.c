@@ -231,6 +231,7 @@ static TargetSWKind Classify(void* ctx, TargetInstruction* inst, bool allow_save
     case ARM_OP(atomic_fetch_sub):
     case ARM_OP(atomic_add_fetch):
     case ARM_OP(atomic_sub_fetch):
+    case ARM_OP(atomic_exchange):
     case ARM_OP(atomic_compare_exchange_bool):
     case ARM_OP(atomic_compare_exchange_val):
     case ARM_OP(atomic_compare_exchange_n):

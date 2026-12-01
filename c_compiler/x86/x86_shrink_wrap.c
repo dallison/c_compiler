@@ -260,6 +260,7 @@ static TargetSWKind Classify(void* ctx, TargetInstruction* inst, bool allow_save
     case X86_OP(atomic_compare_exchange_val):
     case X86_OP(atomic_compare_exchange_n):
     case X86_OP(atomic_fetch_add_sub):
+    case X86_OP(atomic_exchange):
     case X86_OP(atomic64):
       return kTargetSWBad;
     default:

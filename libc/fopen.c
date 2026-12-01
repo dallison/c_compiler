@@ -28,6 +28,10 @@ static FILE* AllocateFile(int fd) {
   fp->eof_flag = 0;
   fp->error_flag = 0;
   fp->orientation = 0;
+#if !defined(__6502__)
+  fp->fd_pos = 0;
+  fp->fd_pos_valid = 1;
+#endif
   fp->next = NULL;
   __last_file->next = fp;
   fp->prev = __last_file;
@@ -97,6 +101,17 @@ FILE* fopen(const char* filename, const char* mode) {
     close(fd);
     return NULL;
   }
+#if !defined(__6502__)
+  if (base == 'a') {
+    long end = lseek(fd, 0, SEEK_END);
+    if (end >= 0) {
+      fp->fd_pos = end;
+      fp->fd_pos_valid = 1;
+    } else {
+      fp->fd_pos_valid = 0;
+    }
+  }
+#endif
   return fp;
 }
 
@@ -104,5 +119,17 @@ FILE* fdopen(int fd, const char* mode) {
   if (fd < 0 || mode == NULL || !ValidMode(mode)) {
     return NULL;
   }
-  return AllocateFile(fd);
+  FILE* fp = AllocateFile(fd);
+#if !defined(__6502__)
+  if (fp != NULL) {
+    long cur = lseek(fd, 0, SEEK_CUR);
+    if (cur >= 0) {
+      fp->fd_pos = cur;
+      fp->fd_pos_valid = 1;
+    } else {
+      fp->fd_pos_valid = 0;
+    }
+  }
+#endif
+  return fp;
 }

@@ -243,6 +243,7 @@ const char* AARCH64OpcodeName(int op) {
   case AARCH64_OP(atomic_fetch_sub): return "atomic_fetch_sub";
   case AARCH64_OP(atomic_add_fetch): return "atomic_add_fetch";
   case AARCH64_OP(atomic_sub_fetch): return "atomic_sub_fetch";
+  case AARCH64_OP(atomic_exchange): return "atomic_exchange";
   case AARCH64_OP(atomic_compare_exchange_bool):
     return "atomic_compare_exchange_bool";
   case AARCH64_OP(atomic_compare_exchange_val):
@@ -6293,6 +6294,14 @@ static TargetInstruction* LowerAtomic(AARCH64Generator* g, IRNode* node) {
       return FinishAtomicValue(g, node, inst);
     }
 
+    case IR_OP(atomic_exchange): {
+      TargetInstruction* value = Materialize(g, node->inputs.value.p[1]);
+      inst = NewInstruction2(AARCH64_OP(atomic_exchange), addr, value);
+      SetAtomicMetadata(inst, value_type,
+                        AtomicIRConstant(node->inputs.value.p[2]), 0, false);
+      return FinishAtomicValue(g, node, inst);
+    }
+
     case IR_OP(atomic_compare_exchange_bool):
     case IR_OP(atomic_compare_exchange_val):
     case IR_OP(atomic_compare_exchange_n): {
@@ -6688,6 +6697,7 @@ static TargetInstruction* LowerIRNode(AARCH64Generator* g, Generator* gen,
     case IR_OP(atomic_fetch_sub):
     case IR_OP(atomic_add_fetch):
     case IR_OP(atomic_sub_fetch):
+    case IR_OP(atomic_exchange):
     case IR_OP(atomic_compare_exchange_bool):
     case IR_OP(atomic_compare_exchange_val):
     case IR_OP(atomic_compare_exchange_n):

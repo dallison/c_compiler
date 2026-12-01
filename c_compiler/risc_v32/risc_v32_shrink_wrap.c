@@ -243,6 +243,7 @@ static TargetSWKind Classify(void* ctx, TargetInstruction* inst, bool allow_save
     case RV32_OP(atomic_fetch_sub):
     case RV32_OP(atomic_add_fetch):
     case RV32_OP(atomic_sub_fetch):
+    case RV32_OP(atomic_exchange):
     case RV32_OP(atomic_compare_exchange_bool):
     case RV32_OP(atomic_compare_exchange_val):
     case RV32_OP(atomic_compare_exchange_n):

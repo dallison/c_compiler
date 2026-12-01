@@ -1033,6 +1033,21 @@ TargetInstruction* X86I386LowerAtomic(X86Generator* rv, Generator* gen,
       inst->flags |= kind << X86_ATOMIC64_KIND_SHIFT;
       return I386FinishWideAtomic(rv, gen, node, inst, result_hi);
     }
+    case IR_OP(atomic_exchange): {
+      kind = X86_ATOMIC64_EXCHANGE;
+      TargetInstruction *lo, *hi;
+      I386MaterializeWide(rv, node->inputs.value.p[1], &lo, &hi);
+      lo = I386ForceReg(rv, lo);
+      hi = I386ForceReg(rv, hi);
+      I386MarkWideHalf(lo, hi);
+      TargetInstruction* result_hi =
+          X86CgEmit(rv, X86CgNewInstruction(X86_OP(tmp)));
+      inst = TargetNewInstruction4((TargetOpcode)X86_OP(atomic64), addr, lo, hi,
+                                   result_hi);
+      X86CgEmit(rv, inst);
+      inst->flags |= kind << X86_ATOMIC64_KIND_SHIFT;
+      return I386FinishWideAtomic(rv, gen, node, inst, result_hi);
+    }
     case IR_OP(atomic_compare_exchange_n): {
       kind = X86_ATOMIC64_CAS_N;
       TargetInstruction* expected =
@@ -1098,6 +1113,7 @@ bool X86I386ValidateFunction(X86Generator* rv, Generator* gen) {
       case IR_OP(atomic_fetch_sub):
       case IR_OP(atomic_add_fetch):
       case IR_OP(atomic_sub_fetch):
+      case IR_OP(atomic_exchange):
       case IR_OP(atomic_compare_exchange_bool):
       case IR_OP(atomic_compare_exchange_val):
       case IR_OP(atomic_compare_exchange_n):

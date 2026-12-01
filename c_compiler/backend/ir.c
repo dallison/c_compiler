@@ -260,6 +260,7 @@ static struct {
     {IR_OP(atomic_fetch_sub), "atomic_fetch_sub"},
     {IR_OP(atomic_add_fetch), "atomic_add_fetch"},
     {IR_OP(atomic_sub_fetch), "atomic_sub_fetch"},
+    {IR_OP(atomic_exchange), "atomic_exchange"},
     {IR_OP(atomic_compare_exchange_bool), "atomic_compare_exchange_bool"},
     {IR_OP(atomic_compare_exchange_val), "atomic_compare_exchange_val"},
     {IR_OP(atomic_compare_exchange_n), "atomic_compare_exchange_n"},
@@ -1190,6 +1191,7 @@ bool IRIsExpression(IRNode* inst) {
     case IR_OP(atomic_fetch_sub):
     case IR_OP(atomic_add_fetch):
     case IR_OP(atomic_sub_fetch):
+    case IR_OP(atomic_exchange):
     case IR_OP(atomic_compare_exchange_bool):
     case IR_OP(atomic_compare_exchange_val):
     case IR_OP(atomic_compare_exchange_n):
@@ -1352,6 +1354,7 @@ bool IRIsStore(IRNode* node) {
     case IR_OP(atomic_fetch_sub):
     case IR_OP(atomic_add_fetch):
     case IR_OP(atomic_sub_fetch):
+    case IR_OP(atomic_exchange):
     case IR_OP(atomic_compare_exchange_bool):
     case IR_OP(atomic_compare_exchange_val):
     case IR_OP(atomic_compare_exchange_n):

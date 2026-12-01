@@ -168,6 +168,7 @@ typedef enum {
   ARM_OP(atomic_fetch_sub),
   ARM_OP(atomic_add_fetch),
   ARM_OP(atomic_sub_fetch),
+  ARM_OP(atomic_exchange),
   ARM_OP(atomic_compare_exchange_bool),
   ARM_OP(atomic_compare_exchange_val),
   ARM_OP(atomic_compare_exchange_n),

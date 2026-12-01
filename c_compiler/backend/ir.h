@@ -269,6 +269,7 @@ typedef enum {
   IR_OP(atomic_fetch_sub),             // atomic_fetch_sub(ptr, value, order)
   IR_OP(atomic_add_fetch),             // atomic_add_fetch(ptr, value, order)
   IR_OP(atomic_sub_fetch),             // atomic_sub_fetch(ptr, value, order)
+  IR_OP(atomic_exchange),              // atomic_exchange(ptr, value, order)
   IR_OP(atomic_compare_exchange_bool), // atomic_cmpxchg_bool(ptr, old, new, succ, fail)
   IR_OP(atomic_compare_exchange_val),  // atomic_cmpxchg_val(ptr, old, new, succ, fail)
   IR_OP(atomic_compare_exchange_n),    // atomic_cmpxchg_n(ptr, expected*, new, weak, succ, fail)

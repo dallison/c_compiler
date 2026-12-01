@@ -3,10 +3,12 @@
 //  c_compiler
 //
 
+#include <errno.h>
 #include <signal.h>
 #include <stdlib.h>
-#include <errno.h>
+#include <string.h>
 #include <syscall.h>
+#include <unistd.h>
 
 #if defined(__DAVECC_NATIVE_LINUX__) || defined(__DAVECC_DAVEOS__)
 #define DAVECC_MAX_SIGNAL 64
@@ -21,16 +23,39 @@ static int valid_signal(int signal_number) {
 }
 
 void (*signal(int signal_number, void (*handler)(int)))(int) {
-  void (*previous)(int);
   if (!valid_signal(signal_number) || handler == SIG_ERR) {
     return SIG_ERR;
   }
-  previous = handlers[signal_number];
+#if defined(__DAVECC_NATIVE_LINUX__) || defined(__DAVECC_DAVEOS__)
+  /*
+   * ISO C signal() must update the process disposition. Keeping only a
+   * userspace table left DaveOS at SIG_DFL for SIGINT, so console ^C
+   * killed the job-control shell despite signal(SIGINT, SIG_IGN).
+   */
+  struct sigaction act;
+  struct sigaction old;
+  memset(&act, 0, sizeof(act));
+  memset(&old, 0, sizeof(old));
+  act.sa_handler = handler;
+  if (sigaction(signal_number, &act, &old) != 0) {
+    return SIG_ERR;
+  }
+  handlers[signal_number] = handler;
+  return old.sa_handler;
+#else
+  void (*previous)(int) = handlers[signal_number];
   handlers[signal_number] = handler;
   return previous;
+#endif
 }
 
 int raise(int signal_number) {
+#if defined(__DAVECC_NATIVE_LINUX__) || defined(__DAVECC_DAVEOS__)
+  if (!valid_signal(signal_number)) {
+    return 1;
+  }
+  return kill(getpid(), signal_number) == 0 ? 0 : 1;
+#else
   void (*handler)(int);
   if (!valid_signal(signal_number)) {
     return 1;
@@ -44,6 +69,7 @@ int raise(int signal_number) {
   }
   handler(signal_number);
   return 0;
+#endif
 }
 
 int sigemptyset(sigset_t* set) {

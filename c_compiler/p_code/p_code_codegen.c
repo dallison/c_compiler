@@ -1624,6 +1624,18 @@ static TargetInstruction* LowerAtomicFetchAddSub(PCodeGenerator* pcode,
   return SetLoweredNode(node, result);
 }
 
+static TargetInstruction* LowerAtomicExchange(PCodeGenerator* pcode,
+                                              IRNode* node) {
+  IRNode* addr_node = node->inputs.value.p[0];
+  IRNode* value_node = node->inputs.value.p[1];
+  TargetInstruction* old_value =
+      Load(pcode, addr_node, AtomicLoadOpcode(pcode, node->type));
+  TargetInstruction* value = Materialize(pcode, value_node);
+  Store(pcode, addr_node, value, AtomicStoreOpcode(pcode, node->type));
+  ApplyDestInstruction(pcode, node, old_value);
+  return SetLoweredNode(node, old_value);
+}
+
 static TargetInstruction* LowerAtomicCompareExchange(PCodeGenerator* pcode,
                                                      IRNode* node,
                                                      bool expected_is_pointer,
@@ -2840,6 +2852,9 @@ static TargetInstruction* LowerIRNodeOperation(PCodeGenerator* pcode,
 
     case IR_OP(atomic_sub_fetch):
       return LowerAtomicFetchAddSub(pcode, node, false, true);
+
+    case IR_OP(atomic_exchange):
+      return LowerAtomicExchange(pcode, node);
 
     case IR_OP(atomic_compare_exchange_bool):
       return LowerAtomicCompareExchange(pcode, node, false, true);

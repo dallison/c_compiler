@@ -202,6 +202,21 @@ void AnalyzeAtomicStoreBuiltin(VectorASTNode* node) {
   TypeRecordDelete(value_type);
 }
 
+// Contract: Converts value operand to pointee type; result is prior value.
+void AnalyzeAtomicExchangeBuiltin(VectorASTNode* node) {
+  AnalyzeAtomicBuiltinChildren(node);
+  TypeRecord* value_type =
+      AtomicOperationValueType(AtomicPointerPointee(node));
+  if (node->children->length > 1) {
+    NormalConversion(node->children->value.p[1], value_type);
+  }
+  if (node->children->length > 2) {
+    ValidateAtomicMemoryOrder(node->children->value.p[2],
+                              kAtomicOrderReadModifyWrite);
+  }
+  ASTNodeSetType(&node->base, value_type);
+}
+
 // Contract: May replace pointer arithmetic operand with `kASTPtrScale` node;
 // result type is the unqualified pointee type (`returns_new` unused).
 void AnalyzeAtomicFetchBuiltin(VectorASTNode* node, bool returns_new) {

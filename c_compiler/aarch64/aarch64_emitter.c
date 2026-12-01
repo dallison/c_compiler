@@ -1133,6 +1133,19 @@ static void PrintAtomicInstruction(TargetInstruction* inst,
               inst->id);
       return;
     }
+    case AARCH64_OP(atomic_exchange): {
+      const char* addr = AtomicAddressRegName(inst, 0, b1, sizeof(b1));
+      const char* value =
+          AtomicOperandRegName(inst, 1, size, b2, sizeof(b2));
+      fprintf(fp, ".L%s_atomic_retry_%d:\n", func_name, inst->id);
+      fprintf(fp, "\t%s %s, [%s]\n",
+              AtomicLoadMnemonic(size, acquire, true), result, addr);
+      fprintf(fp, "\t%s w17, %s, [%s]\n",
+              AtomicStoreMnemonic(size, release, true), value, addr);
+      fprintf(fp, "\tcbnz w17, .L%s_atomic_retry_%d\n", func_name,
+              inst->id);
+      return;
+    }
     case AARCH64_OP(atomic_compare_exchange_bool):
     case AARCH64_OP(atomic_compare_exchange_val):
     case AARCH64_OP(atomic_compare_exchange_n): {
@@ -1328,6 +1341,7 @@ static void PrintInstruction(AARCH64Emitter* emitter, TargetInstruction* inst,
     case AARCH64_OP(atomic_fetch_sub):
     case AARCH64_OP(atomic_add_fetch):
     case AARCH64_OP(atomic_sub_fetch):
+    case AARCH64_OP(atomic_exchange):
     case AARCH64_OP(atomic_compare_exchange_bool):
     case AARCH64_OP(atomic_compare_exchange_val):
     case AARCH64_OP(atomic_compare_exchange_n):
@@ -2561,6 +2575,25 @@ static void ProgramEmitAtomic(AARCH64Emitter* emitter, TargetInstruction* inst,
       AARCH64ProgramEmitWord(
           module,
           AARCH64EncodeExclusiveStore(size, release, 17, updated, address));
+      ProgramRegisterBranch(
+          module, "cbnz", AARCH64EncodeCompareBranch(false, true, 17),
+          kAARCH64FixupBranch19, R_AARCH64_CONDBR19, 17, false, retry.value);
+      StringDestruct(&retry);
+      return;
+    }
+    case AARCH64_OP(atomic_exchange): {
+      int address = ProgramRegNum(inst->operand[0]);
+      int value = ProgramRegNum(inst->operand[1]);
+      char suffix[64];
+      snprintf(suffix, sizeof(suffix), "_atomic_retry_%d", inst->id);
+      String retry = {0};
+      ProgramNamedFunctionLabel(&retry, ".L", label_stem, suffix);
+      AsmModuleLabel(module, retry.value);
+      AARCH64ProgramEmitWord(
+          module, AARCH64EncodeExclusiveLoad(size, acquire, result, address));
+      AARCH64ProgramEmitWord(
+          module,
+          AARCH64EncodeExclusiveStore(size, release, 17, value, address));
       ProgramRegisterBranch(
           module, "cbnz", AARCH64EncodeCompareBranch(false, true, 17),
           kAARCH64FixupBranch19, R_AARCH64_CONDBR19, 17, false, retry.value);
@@ -3812,6 +3845,7 @@ static void ProgramEmitInstruction(AARCH64Emitter* emitter,
     case AARCH64_OP(atomic_fetch_sub):
     case AARCH64_OP(atomic_add_fetch):
     case AARCH64_OP(atomic_sub_fetch):
+    case AARCH64_OP(atomic_exchange):
     case AARCH64_OP(atomic_compare_exchange_bool):
     case AARCH64_OP(atomic_compare_exchange_val):
     case AARCH64_OP(atomic_compare_exchange_n):

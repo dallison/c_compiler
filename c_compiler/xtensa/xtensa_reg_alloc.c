@@ -1015,6 +1015,7 @@ static bool TryRetargetCopySourceDefinition(
     case XTENSA_OP(atomic_fetch_sub):
     case XTENSA_OP(atomic_add_fetch):
     case XTENSA_OP(atomic_sub_fetch):
+    case XTENSA_OP(atomic_exchange):
     case XTENSA_OP(atomic_compare_exchange_bool):
     case XTENSA_OP(atomic_compare_exchange_val):
     case XTENSA_OP(atomic_compare_exchange_n):

@@ -1452,7 +1452,8 @@ static void davecc_atomic64_give(void) {
 // Software 64-bit atomics for targets with no 8-byte atomic instruction.
 // op: 1 load, 2 store, 3 fetch_add, 4 fetch_sub, 5 add_fetch, 6 sub_fetch,
 // 7 compare_exchange bool, 8 compare_exchange value, 9 compare_exchange
-// through an expected pointer (low word of *a).  a and b are operand slots.
+// through an expected pointer (low word of *a), 10 exchange.  a and b are
+// operand slots.
 // out receives the previous value, the stored value, or 0/1.
 void __davecc_atomic64(int op, uint64_t* addr, uint64_t* a, uint64_t* b,
                        uint64_t* out) {
@@ -1472,6 +1473,8 @@ void __davecc_atomic64(int op, uint64_t* addr, uint64_t* a, uint64_t* b,
   } else if (op == 6) {
     *addr = current - *a;
     result = *addr;
+  } else if (op == 10) {
+    *addr = *a;
   } else if (op == 7 || op == 8) {
     int same = current == *a;
     if (same) {

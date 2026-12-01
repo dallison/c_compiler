@@ -108,6 +108,7 @@ ASTNode* LowerVirtualCallerContracts(VectorASTNode* call);
 void AnalyzeAtomicBuiltinChildren(VectorASTNode* node);
 void AnalyzeAtomicCompareExchangeBuiltin(VectorASTNode* node, bool expected_is_pointer, bool returns_bool);
 void AnalyzeAtomicFetchBuiltin(VectorASTNode* node, bool returns_new);
+void AnalyzeAtomicExchangeBuiltin(VectorASTNode* node);
 void AnalyzeAtomicLoadBuiltin(VectorASTNode* node);
 void AnalyzeAtomicStoreBuiltin(VectorASTNode* node);
 void AnalyzeBuiltinBitOperation(VectorASTNode* node);

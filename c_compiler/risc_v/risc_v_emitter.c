@@ -890,6 +890,40 @@ static void PrintAtomicInstruction(TargetInstruction* inst,
       }
       return;
     }
+    case RV_OP(atomic_exchange): {
+      const char* addr =
+          GetRegisterName(inst->operand[0], b1, sizeof(b1));
+      const char* value =
+          GetRegisterName(inst->operand[1], b2, sizeof(b2));
+      if (size < 2) {
+        int value_mask = size == 0 ? 0xff : 0xffff;
+        fprintf(fp, "\tandi t1, %s, 3\n", addr);
+        fprintf(fp, "\tslli t1, t1, 3\n");
+        fprintf(fp, "\tli t2, %d\n", value_mask);
+        fprintf(fp, "\tsll t2, t2, t1\n");
+        fprintf(fp, "\tsll t3, %s, t1\n", value);
+        fprintf(fp, "\tand t3, t3, t2\n");
+        fprintf(fp, "\tandi t0, %s, -4\n", addr);
+        fprintf(fp, ".L%s_atomic_retry_%d:\n", func_name, inst->id);
+        fprintf(fp, "\tlr.w%s %s, (t0)\n",
+                AtomicSuffix(acquire, release), result);
+        fprintf(fp, "\tnot t4, t2\n");
+        fprintf(fp, "\tand t5, %s, t4\n", result);
+        fprintf(fp, "\tor t5, t5, t3\n");
+        fprintf(fp, "\tsc.w%s t6, t5, (t0)\n",
+                AtomicSuffix(order == 5, release));
+        fprintf(fp, "\tbnez t6, .L%s_atomic_retry_%d\n", func_name,
+                inst->id);
+        fprintf(fp, "\tsrl %s, %s, t1\n", result, result);
+        fprintf(fp, "\tli t4, %d\n", value_mask);
+        fprintf(fp, "\tand %s, %s, t4\n", result, result);
+        return;
+      }
+      fprintf(fp, "\tamoswap.%c%s %s, %s, (%s)\n",
+              size == 3 ? 'd' : 'w', AtomicSuffix(acquire, release), result,
+              value, addr);
+      return;
+    }
     case RV_OP(atomic_compare_exchange_bool):
     case RV_OP(atomic_compare_exchange_val):
     case RV_OP(atomic_compare_exchange_n): {
@@ -1261,6 +1295,7 @@ static void PrintInstruction(RVEmitter* emitter, TargetInstruction* inst,
     case RV_OP(atomic_fetch_sub):
     case RV_OP(atomic_add_fetch):
     case RV_OP(atomic_sub_fetch):
+    case RV_OP(atomic_exchange):
     case RV_OP(atomic_compare_exchange_bool):
     case RV_OP(atomic_compare_exchange_val):
     case RV_OP(atomic_compare_exchange_n):
