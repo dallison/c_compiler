@@ -424,6 +424,7 @@ struct ConstraintExpr;
 #define kASTSourceEmptyCompound (1ULL << 53)  // Source spelling was exactly an empty compound-statement.
 #define kASTFoldedConstant kASTSourceEmptyCompound  // On number nodes: folded from a non-literal expression (not a C++11 null pointer constant).
 #define kASTTrivialInfiniteLoop (1ULL << 54)  // P2809 trivial infinite loop; runtime iterations yield.
+#define kASTValueInitConstructorCall kASTTrivialInfiniteLoop  // On constructor calls: value-initialization zero-fills the object, wherever it is constructed, before the constructor runs.
 #define kASTRequiresASTConstexpr (1ULL << 55)  // Result contains evaluator-only semantic state (for example a materialized reflection query).
 #define kASTConstexprLifetimeInitializer (1ULL << 56)  // Synthesized sparse initializer preserves inactive constexpr subobjects.
 #define kASTUnparenthesizedDecltypeEntity (1ULL << 57)  // Deferred decltype operand uses the declared type, not its value category.

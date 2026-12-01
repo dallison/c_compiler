@@ -78,6 +78,11 @@ struct WithVirtualBase : virtual VirtualBase {
   int Get() const { return v + own; }
 };
 
+struct PolymorphicVirtualBase : virtual VirtualBase {
+  virtual int Get() const { return v + own; }
+  int own;
+};
+
 static int Accept(const Visitor& visitor) { return visitor.Visit(); }
 static int AcceptSecond(const Second& second) { return second.SecondValue(); }
 
@@ -91,6 +96,11 @@ __attribute__((noinline)) int ValueInitInTemplate() {
   return value.Get();
 }
 
+template <class T>
+__attribute__((noinline)) int ValueInitTemporaryInTemplate() {
+  return T{}.Get();
+}
+
 __attribute__((noinline)) static void Dirty() {
   volatile unsigned char bytes[512];
   for (int i = 0; i < 512; i++) bytes[i] = 0x55;
@@ -101,7 +111,10 @@ __attribute__((noinline)) static int Temporaries() {
   if (Accept(Impl{}) != 10) return 2;
   if (Accept(Multi()) != 30 || AcceptSecond(Multi{}) != 2) return 3;
   if (Accept(Outer{}.m) != 10) return 4;
-  if (WithVirtualBase{}.v != 7) return 5;
+  if (WithVirtualBase{}.Get() != 7 || WithVirtualBase().Get() != 7) return 5;
+  if (PolymorphicVirtualBase{}.Get() != 7) return 6;
+  if (PolymorphicVirtualBase().Get() != 7) return 7;
+  if (ValueInitTemporaryInTemplate<PolymorphicVirtualBase>() != 7) return 8;
   return 0;
 }
 
@@ -118,6 +131,10 @@ __attribute__((noinline)) static int NamedObjects() {
   if (Accept(multi) != 30 || AcceptSecond(multi) != 2) return 15;
   Impl array[2]{};
   if (Accept(array[0]) != 10 || Accept(array[1]) != 10) return 16;
+  WithVirtualBase with_virtual_base = WithVirtualBase{};
+  if (with_virtual_base.Get() != 7) return 17;
+  PolymorphicVirtualBase polymorphic = PolymorphicVirtualBase();
+  if (polymorphic.Get() != 7) return 18;
   return 0;
 }
 

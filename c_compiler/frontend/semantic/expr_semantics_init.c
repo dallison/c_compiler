@@ -435,6 +435,26 @@ ASTNode* ConvertCXXInitializerListArgument(ASTNode* actual,
   return AnalyzeExpression(lowered);
 }
 
+// The constructor call of an analyzed `(temp.ctor(args...), temp)`, or NULL.
+static VectorASTNode* CXXTemporaryConstructionCall(ASTNode* expr) {
+  while (expr != NULL && expr->op == AST_OP(cast)) {
+    expr = ((CastASTNode*)expr)->expr;
+  }
+  if (expr == NULL || expr->op != AST_OP(comma)) {
+    return NULL;
+  }
+  ASTNode* call = ((BinaryASTNode*)expr)->left;
+  if (call == NULL || call->op != AST_OP(call)) {
+    return NULL;
+  }
+  ASTNode* callee = ((VectorASTNode*)call)->left;
+  return callee != NULL && callee->type != NULL &&
+                 TypeIsFunction(callee->type) &&
+                 callee->type->info.function.is_constructor
+             ? (VectorASTNode*)call
+             : NULL;
+}
+
 // Contract: List-init non-aggregate class via `(temp.ctor(args...), temp)` when
 // [over.match.list] selects a constructor (CXXBracedInitTargetRank >= 0); returns
 // NULL otherwise so callers use member-wise / constexpr slot init. Moves braced
@@ -476,9 +496,11 @@ static ASTNode* LowerCXXBracedInitToConstructorCall(
   // so call it here.  A usable defaulted or implicit default constructor is
   // left to the caller's zero-initializing aggregate path, which recurses into
   // the members that still need construction, except that only a constructor
-  // can construct virtual bases.  Without one (deleted, missing, or only
-  // reachable through a constructor template) the call is built so that
-  // overload resolution runs or diagnoses it.
+  // can construct virtual bases; that call zero-fills the object first.
+  // Without one (deleted, missing, or only reachable through a constructor
+  // template) the call is built so that overload resolution runs or diagnoses
+  // it.
+  bool value_initialize = false;
   if (braced->initializers == NULL || braced->initializers->length == 0) {
     bool has_virtual_bases = StructHasVirtualBases(target->info.struct_info);
     size_t first_user_formal = has_virtual_bases ? 2 : 1;
@@ -514,8 +536,8 @@ static ASTNode* LowerCXXBracedInitToConstructorCall(
         usable_implicit_default = true;
       }
     }
-    if (!user_provided_default && usable_implicit_default &&
-        !has_virtual_bases) {
+    value_initialize = !user_provided_default && usable_implicit_default;
+    if (value_initialize && !has_virtual_bases) {
       return NULL;
     }
   }
@@ -575,6 +597,11 @@ static ASTNode* LowerCXXBracedInitToConstructorCall(
   brace_ctor_depth--;
   if (analyzed != NULL) {
     analyzed->value_category = kValueCategoryPrvalue;
+  }
+  VectorASTNode* construction = CXXTemporaryConstructionCall(analyzed);
+  if (value_initialize && construction != NULL &&
+      !CXXFunctionIsUserProvided(&construction->left->type->info.function)) {
+    construction->base.flags |= kASTValueInitConstructorCall;
   }
   return analyzed;
 }

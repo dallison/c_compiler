@@ -4322,7 +4322,7 @@ static IRNode* GenerateFunctionCall(Generator* gen, VectorASTNode* node) {
         reference_formal = TypeIsReference(formal->type) ||
                            TypePassedByObjectAddress(formal->type);
       }
-      int old_arg_flags = arg->flags;
+      uint64_t old_arg_flags = arg->flags;
       if (reference_formal &&
           (arg->value_category == kValueCategoryLvalue ||
            reference_returning_call) &&
@@ -4345,6 +4345,14 @@ static IRNode* GenerateFunctionCall(Generator* gen, VectorASTNode* node) {
         arg_value == gen->current_struct_address &&
         TypeIsStructOrUnion(arg_value->type)) {
       IRSetType(arg_value, NewPointerTo(kQualPlain, arg_value->type));
+    }
+    if (cxx_constructor_call && i == 0 &&
+        (node->base.flags & kASTValueInitConstructorCall) != 0) {
+      // The object may be the elided destination rather than the receiver
+      // `arg` names, so the zero-fill is not recorded as a definition of it.
+      IRNode* zero = GeneratorEmit(
+          gen, NewIR1(IR_OP(memzero), FreshCallAddress(gen, arg_value)));
+      IRSetType(zero, TypeIsPointer(arg->type) ? arg->type->next : arg->type);
     }
     bool reference_formal = false;
     bool function_reference_formal = false;
