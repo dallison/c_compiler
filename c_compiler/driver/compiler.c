@@ -1540,6 +1540,17 @@ static void AssignScalarValueToConst(Symbol* symbol, BracedInitializerASTNode* i
   }
 }
 
+// Gives an entity that is local to this translation unit (see
+// SymbolIsTranslationUnitLocal) internal linkage before it is emitted, so its
+// definition and every reference to it bind locally.
+static void GiveTranslationUnitLocalLinkage(Symbol* symbol) {
+  if (symbol != NULL && !StorageIs(symbol->storage, STO(static)) &&
+      SymbolIsTranslationUnitLocal(symbol)) {
+    symbol->storage = (symbol->storage & ~STO(extern)) | STO(static);
+    symbol->flags.is_weak = false;
+  }
+}
+
 static void AddStaticVariableImage(Symbol* symbol, ASTNode* init) {
   InitializedStaticVariable* var = malloc(sizeof(InitializedStaticVariable));
   var->symbol = symbol;
@@ -1610,6 +1621,7 @@ static ASTNode* CompilerRegisterConstexprStatic(Symbol* symbol,
   if (simplified == NULL || simplified->op != AST_OP(braced_init)) {
     return NULL;
   }
+  GiveTranslationUnitLocalLinkage(symbol);
   InitializedStaticVariable* var = malloc(sizeof(InitializedStaticVariable));
   var->symbol = symbol;
   var->is_global = !StorageIs(symbol->storage, STO(static));
@@ -3354,6 +3366,7 @@ static bool GenerateFunctionDefinition(Syntax* syntax,
                  BuildDebugInfo(&compiler->debug_builder, decl->symbol,
                                 DW_TAG(subprogram)));
   }
+  GiveTranslationUnitLocalLinkage(decl->symbol);
   SyntaxPrepareCXXLocalStatics(syntax, decl->base.type);
   Generator codegen;
   GeneratorInit(&codegen, syntax, compiler->current_function);
@@ -3712,6 +3725,7 @@ static void CompileDeclarationNode(Syntax* syntax, ASTNode* node) {
             }
             if (decl->symbol->flags.is_defined || decl->symbol->flags.is_tentative_decl) {
               // Extern or static variable definition.
+              GiveTranslationUnitLocalLinkage(decl->symbol);
               ASTNode* default_image = NULL;
               if (decl->initializer == NULL) {
                 ASTNode* construct =

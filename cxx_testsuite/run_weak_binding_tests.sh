@@ -484,4 +484,61 @@ link_and_run "$work/template_static.bin" \
   "$work/template_static_b.o"
 echo "ok template local statics share per specialization"
 
+# The two translation units differ only in their constants, so their closures,
+# unnamed-namespace classes and local classes get the same mangled names.  Each
+# must keep its own definitions rather than being merged with the other's.
+cat >"$work/tu_local_shared.h" <<'EOF'
+template <class F>
+int call_closure(F f) {
+  return f();
+}
+
+struct Visitor {
+  virtual int visit() const = 0;
+};
+
+int accept(const Visitor& visitor);
+EOF
+for tu in a b; do
+  if [ "$tu" = a ]; then value=1; else value=2; fi
+  cat >"$work/tu_local_$tu.cpp" <<EOF
+#include "tu_local_shared.h"
+namespace {
+struct Impl : Visitor {
+  int visit() const override { return ${value}0; }
+};
+}  // namespace
+static int local_visit(void) {
+  struct Local : Visitor {
+    int visit() const override { return ${value}00; }
+  };
+  Local local;
+  return accept(local);
+}
+int tu_local_$tu(void) {
+  Impl impl;
+  return call_closure([] { return $value; }) + accept(impl) + local_visit();
+}
+EOF
+  compile_cxx_obj "$work/tu_local_$tu.cpp" "$work/tu_local_$tu.o"
+done
+cat >"$work/tu_local_main.cpp" <<'EOF'
+#include "tu_local_shared.h"
+int tu_local_a(void);
+int tu_local_b(void);
+int accept(const Visitor& visitor) {
+  return visitor.visit();
+}
+int main(void) {
+  if (tu_local_a() != 111) {
+    return 1;
+  }
+  return tu_local_b() == 222 ? 0 : 2;
+}
+EOF
+compile_cxx_obj "$work/tu_local_main.cpp" "$work/tu_local_main.o"
+link_and_run "$work/tu_local.bin" \
+  "$work/tu_local_main.o" "$work/tu_local_a.o" "$work/tu_local_b.o"
+echo "ok closures and unnamed-namespace classes stay in their own object"
+
 echo "=== weak binding tests passed ==="

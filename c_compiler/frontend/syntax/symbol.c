@@ -1340,6 +1340,159 @@ static Struct* CXXLocalClassRoot(Struct* str) {
   return str != NULL && CXXStructIsLocalClass(str) ? str : NULL;
 }
 
+// Entities that are local to this translation unit although their declarations
+// would otherwise give them external linkage ([basic.link]): members of a class
+// in an unnamed namespace, of a lambda's closure type, or of a local class of a
+// function with internal linkage, and every specialization whose arguments name
+// such a type.  Their mangled names are spelled the same in every translation
+// unit (`__anonymous_namespace_0`, `__invented__N`), so emitting them as weak
+// definitions merges unrelated entities from different objects, or from a
+// shared library and the program that loads it.
+
+enum { kCXXTranslationUnitLocalMaxDepth = 32 };
+
+static bool CXXStructIsTranslationUnitLocalAt(Struct* str, int depth);
+static bool CXXSymbolIsTranslationUnitLocalAt(Symbol* symbol, int depth);
+
+static bool CXXNamespaceIsUnnamed(Namespace* ns) {
+  for (; ns != NULL; ns = ns->parent) {
+    if (ns->is_anonymous) {
+      return true;
+    }
+  }
+  return false;
+}
+
+static bool CXXTypeIsTranslationUnitLocalAt(TypeRecord* type, int depth) {
+  for (TypeRecord* t = type; t != NULL; t = t->next) {
+    switch (t->declarator) {
+      case kDeclMemberPointer:
+        if (CXXStructIsTranslationUnitLocalAt(t->info.struct_info, depth)) {
+          return true;
+        }
+        break;
+      case kDeclFunction:
+        for (size_t i = 0; i < t->info.function.prototype.length; i++) {
+          Symbol* formal = t->info.function.prototype.value.p[i];
+          if (formal != NULL &&
+              CXXTypeIsTranslationUnitLocalAt(formal->type, depth)) {
+            return true;
+          }
+        }
+        break;
+      case kDeclPrimitive:
+        if (TypeIsStructOrUnion(t)) {
+          return CXXStructIsTranslationUnitLocalAt(t->info.struct_info, depth);
+        }
+        if (TypeIsEnum(t) && t->info.enum_info != NULL) {
+          Enum* e = t->info.enum_info;
+          return CXXStructIsTranslationUnitLocalAt(e->lexical_parent, depth) ||
+                 (e->lexical_parent == NULL && e->tag_symbol != NULL &&
+                  CXXNamespaceIsUnnamed(e->tag_symbol->namespace_));
+        }
+        return false;
+      default:
+        break;
+    }
+  }
+  return false;
+}
+
+static bool CXXTemplateArgumentsAreTranslationUnitLocal(Vector* args,
+                                                        int depth) {
+  for (size_t i = 0; args != NULL && i < args->length; i++) {
+    TemplateArgument* arg = args->value.p[i];
+    if (arg == NULL) {
+      continue;
+    }
+    if (arg->pack_arguments != NULL) {
+      if (CXXTemplateArgumentsAreTranslationUnitLocal(arg->pack_arguments,
+                                                      depth)) {
+        return true;
+      }
+      continue;
+    }
+    if (CXXTypeIsTranslationUnitLocalAt(arg->type, depth)) {
+      return true;
+    }
+    Symbol* named = arg->kind == kTemplateParameterTemplate
+                        ? TemplateArgumentExtraOf(arg)->template_symbol
+                        : TemplateArgumentExtraOf(arg)->value_symbol;
+    if (named != NULL && CXXSymbolIsTranslationUnitLocalAt(named, depth)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+static bool CXXStructIsTranslationUnitLocalAt(Struct* str, int depth) {
+  if (str == NULL || depth > kCXXTranslationUnitLocalMaxDepth) {
+    return false;
+  }
+  for (Struct* s = str; s != NULL; s = s->lexical_parent) {
+    if (s->is_closure) {
+      return true;
+    }
+    TypeRecord* tag_type = s->tag_symbol != NULL ? s->tag_symbol->type : NULL;
+    if (tag_type != NULL && tag_type->template_origin != NULL &&
+        CXXTemplateArgumentsAreTranslationUnitLocal(tag_type->template_arguments,
+                                                    depth + 1)) {
+      return true;
+    }
+    if (s->lexical_parent != NULL) {
+      continue;
+    }
+    if (CXXStructIsLocalClass(s)) {
+      // A local class of an inline function is shared with the other
+      // translation units that define the function.
+      Symbol* function = s->access_enclosing_function;
+      TypeRecord* func = function->type;
+      return (func != NULL && TypeIsFunction(func) &&
+              !func->info.function.is_inline &&
+              func->info.function.cxx_member_owner == NULL &&
+              StorageIs(function->storage, STO(static))) ||
+             CXXSymbolIsTranslationUnitLocalAt(function, depth + 1);
+    }
+    return s->tag_symbol != NULL &&
+           CXXNamespaceIsUnnamed(s->tag_symbol->namespace_);
+  }
+  return false;
+}
+
+static bool CXXSymbolIsTranslationUnitLocalAt(Symbol* symbol, int depth) {
+  if (symbol == NULL || symbol->type == NULL || symbol->flags.is_c_linkage ||
+      depth > kCXXTranslationUnitLocalMaxDepth) {
+    return false;
+  }
+  if (CXXNamespaceIsUnnamed(symbol->namespace_)) {
+    return true;
+  }
+  if (!TypeIsFunction(symbol->type)) {
+    return CXXStructIsTranslationUnitLocalAt(
+        SymbolExtraOf(symbol)->static_data_member_class, depth + 1);
+  }
+  TypeRecord* func = symbol->type;
+  if (func->info.function.template_origin != NULL &&
+      CXXTemplateArgumentsAreTranslationUnitLocal(func->template_arguments,
+                                                  depth + 1)) {
+    return true;
+  }
+  return CXXStructIsTranslationUnitLocalAt(func->info.function.cxx_member_owner,
+                                           depth + 1);
+}
+
+bool CXXStructIsTranslationUnitLocal(Struct* str) {
+  return CompilerIsCXX() && CXXStructIsTranslationUnitLocalAt(str, 0);
+}
+
+bool CXXTypeIsTranslationUnitLocal(TypeRecord* type) {
+  return CompilerIsCXX() && CXXTypeIsTranslationUnitLocalAt(type, 0);
+}
+
+bool SymbolIsTranslationUnitLocal(Symbol* symbol) {
+  return CompilerIsCXX() && CXXSymbolIsTranslationUnitLocalAt(symbol, 0);
+}
+
 // Opens the Itanium <local-name> of an entity in local class `local`:
 // `Z <function encoding> E`.  A copy of a function template's local class
 // rebuilt for particular arguments is named by its function's name and those

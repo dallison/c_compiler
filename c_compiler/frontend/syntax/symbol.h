@@ -462,6 +462,13 @@ bool SymbolHasAttribute(Symbol* symbol, const char* attribute);
 // Returns the attribute with the given (normalized) name, or NULL.
 Attribute* SymbolFindAttribute(Symbol* symbol, const char* attribute);
 bool SymbolHasWeakBinding(Symbol* symbol);
+// True for a C++ class, type or entity that is local to this translation unit
+// although its declaration would otherwise give it external linkage: one in an
+// unnamed namespace, a lambda's closure type, or anything whose name mentions
+// such a type.  Emitted with local binding, never as a weak definition.
+bool CXXStructIsTranslationUnitLocal(struct Struct* str);
+bool CXXTypeIsTranslationUnitLocal(struct TypeRecord* type);
+bool SymbolIsTranslationUnitLocal(Symbol* symbol);
 ValueState SymbolInitialValueState(Symbol* symbol);
 
 void SymbolPrintDetails(Symbol* sym, bool with_function_body, FILE* fp);

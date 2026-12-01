@@ -107,7 +107,8 @@ static bool FunctionHasSharedCXXLocalStatics(TypeRecord* func) {
   }
   Symbol* symbol = func->info.function.symbol;
   return !StorageIs(symbol->storage, STO(static)) &&
-         (func->info.function.is_inline || SymbolHasWeakBinding(symbol));
+         (func->info.function.is_inline || SymbolHasWeakBinding(symbol)) &&
+         !SymbolIsTranslationUnitLocal(symbol);
 }
 
 // Appends `component` to `out`, replacing non-alphanumeric characters with
@@ -129,7 +130,16 @@ static void SetCXXInlineLocalStaticAsmNameFor(TypeRecord* func, Symbol* sym,
                                               const char* local_name,
                                               SourceLocation location,
                                               const char* suffix) {
-  if (!FunctionHasSharedCXXLocalStatics(func) || sym == NULL) {
+  if (sym == NULL) {
+    return;
+  }
+  if (!FunctionHasSharedCXXLocalStatics(func)) {
+    // A copy of a shared pattern's static (a member of a class template
+    // instantiated for a closure type) stays in its own object.
+    if (sym->flags.is_weak) {
+      sym->flags.is_weak = false;
+      sym->flags.is_local = true;
+    }
     return;
   }
 

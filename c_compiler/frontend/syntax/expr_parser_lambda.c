@@ -819,6 +819,7 @@ static Symbol* NewLambdaClosureTag(Syntax* syntax, SourceLocation location,
 
   Struct* closure = NewStruct(false);
   closure->is_class = true;
+  closure->is_closure = true;
   // A lambda in a member function is a nested class of the enclosing class
   // for access purposes ([expr.prim.lambda], [class.access.nest]): its body
   // may name private members and invoke private constructors.

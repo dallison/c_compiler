@@ -1794,6 +1794,7 @@ TypeRecord* SubstituteNestedStructTemplateParameters(TypeParser* parser,
     }
   }
   str->in_namespace_template = from->in_namespace_template;
+  str->is_closure = from->is_closure;
   if (from->invalid_instantiated_member != NULL) {
     str->invalid_instantiated_member = from->invalid_instantiated_member;
     str->invalid_instantiation_owner = from->invalid_instantiation_owner == from

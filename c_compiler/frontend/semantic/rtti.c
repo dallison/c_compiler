@@ -109,8 +109,10 @@ static void SetItaniumAsmName(Symbol* symbol, const char* prefix,
   SymbolSetCachedTargetName(symbol, NULL);
 }
 
+// Emits RTTI data, weak unless `shared` is false: the type_info of a type local
+// to this translation unit (CXXTypeIsTranslationUnitLocal) is local too.
 static Symbol* EmitWeakStatic(const char* name, size_t byte_count,
-                              Vector* initializers) {
+                              Vector* initializers, bool shared) {
   TypeRecord* char_type = NewTypeRecordWithSize(kTypeChar, kQualPlain);
   TypeRecord* storage = NewBasicArrayTypeRecord(kQualPlain, (int)byte_count,
                                                 false);
@@ -120,13 +122,13 @@ static Symbol* EmitWeakStatic(const char* name, size_t byte_count,
   Symbol* symbol = NewSymbol(name, storage, STO(static));
   symbol->flags.invented = true;
   symbol->flags.is_defined = true;
-  symbol->flags.is_weak = true;
+  symbol->flags.is_weak = shared;
   SyntaxAddSymbol(&compiler->syntax, symbol);
 
   InitializedStaticVariable* var = malloc(sizeof(InitializedStaticVariable));
   var->symbol = symbol;
-  var->is_global = true;
-  var->is_weak = true;
+  var->is_global = shared;
+  var->is_weak = shared;
   var->size = storage->size;
   var->alignment = SizeofPointer();
   var->is_tls = false;
@@ -188,7 +190,7 @@ static ItaniumRttiKind ClassifyItaniumClassRtti(Vector* direct_bases) {
   return kItaniumRttiVmiClass;
 }
 
-static Symbol* EmitItaniumTypeNameString(const String* mangled) {
+static Symbol* EmitItaniumTypeNameString(const String* mangled, bool shared) {
   String name;
   StringInit(&name, "__davecc_zts_");
   StringAppend(&name, mangled->value);
@@ -203,7 +205,7 @@ static Symbol* EmitItaniumTypeNameString(const String* mangled) {
   BufferAppend(&init->value.memory, mangled->value, len);
   VectorAppend(&inits, init);
 
-  Symbol* symbol = EmitWeakStatic(name.value, len, &inits);
+  Symbol* symbol = EmitWeakStatic(name.value, len, &inits, shared);
   SetItaniumAsmName(symbol, "_ZTS", mangled);
   StringDestruct(&name);
   return symbol;
@@ -270,10 +272,11 @@ static Symbol* RttiGetTypeInfoSymbolItanium(TypeRecord* type, String* key) {
   TypeRecordChain(ti_storage, char_type);
   TypeRecordCalculateSize(ti_storage);
 
+  bool shared = !CXXTypeIsTranslationUnitLocal(type);
   Symbol* ti_symbol = NewSymbol(ti_name.value, ti_storage, STO(static));
   ti_symbol->flags.invented = true;
   ti_symbol->flags.is_defined = true;
-  ti_symbol->flags.is_weak = true;
+  ti_symbol->flags.is_weak = shared;
   SyntaxAddSymbol(&compiler->syntax, ti_symbol);
   SetItaniumAsmName(ti_symbol, "_ZTI", key);
   StringDestruct(&ti_name);
@@ -282,7 +285,7 @@ static Symbol* RttiGetTypeInfoSymbolItanium(TypeRecord* type, String* key) {
   MapInsert(&compiler->rtti_typeinfo_map,
             (MapKeyValue){.key.p = map_key, .value.p = ti_symbol});
 
-  Symbol* name_symbol = EmitItaniumTypeNameString(key);
+  Symbol* name_symbol = EmitItaniumTypeNameString(key, shared);
   Symbol* vptr_ap = GetItaniumVptrApSymbol(vptr_ap_name);
 
   Vector ti_inits;
@@ -320,8 +323,8 @@ static Symbol* RttiGetTypeInfoSymbolItanium(TypeRecord* type, String* key) {
 
   InitializedStaticVariable* var = malloc(sizeof(InitializedStaticVariable));
   var->symbol = ti_symbol;
-  var->is_global = true;
-  var->is_weak = true;
+  var->is_global = shared;
+  var->is_weak = shared;
   var->size = ti_storage->size;
   var->alignment = ptr_size;
   var->is_tls = false;
@@ -334,7 +337,7 @@ static Symbol* RttiGetTypeInfoSymbolItanium(TypeRecord* type, String* key) {
   return ti_symbol;
 }
 
-static Symbol* EmitLegacyTypeNameString(const char* key) {
+static Symbol* EmitLegacyTypeNameString(const char* key, bool shared) {
   String name;
   StringInit(&name, "__davecc_tin_");
   StringAppend(&name, key);
@@ -349,7 +352,7 @@ static Symbol* EmitLegacyTypeNameString(const char* key) {
   BufferAppend(&init->value.memory, (char*)key, len);
   VectorAppend(&inits, init);
 
-  Symbol* symbol = EmitWeakStatic(name.value, len, &inits);
+  Symbol* symbol = EmitWeakStatic(name.value, len, &inits, shared);
   StringDestruct(&name);
   return symbol;
 }
@@ -366,10 +369,11 @@ static Symbol* RttiGetTypeInfoSymbolLegacy(TypeRecord* type, String* key) {
       NewBasicArrayTypeRecord(kQualPlain, 3 * ptr_size, false);
   TypeRecordChain(ti_storage, char_type);
   TypeRecordCalculateSize(ti_storage);
+  bool shared = !CXXTypeIsTranslationUnitLocal(type);
   Symbol* ti_symbol = NewSymbol(ti_name.value, ti_storage, STO(static));
   ti_symbol->flags.invented = true;
   ti_symbol->flags.is_defined = true;
-  ti_symbol->flags.is_weak = true;
+  ti_symbol->flags.is_weak = shared;
   SyntaxAddSymbol(&compiler->syntax, ti_symbol);
   StringDestruct(&ti_name);
 
@@ -377,7 +381,7 @@ static Symbol* RttiGetTypeInfoSymbolLegacy(TypeRecord* type, String* key) {
   MapInsert(&compiler->rtti_typeinfo_map,
             (MapKeyValue){.key.p = map_key, .value.p = ti_symbol});
 
-  Symbol* name_symbol = EmitLegacyTypeNameString(key->value);
+  Symbol* name_symbol = EmitLegacyTypeNameString(key->value, shared);
 
   Symbol* base_info_symbol = NULL;
   int64_t base_count = 0;
@@ -404,8 +408,9 @@ static Symbol* RttiGetTypeInfoSymbolLegacy(TypeRecord* type, String* key) {
       String bi_name;
       StringInit(&bi_name, "__davecc_tib_");
       StringAppend(&bi_name, key->value);
-      base_info_symbol = EmitWeakStatic(
-          bi_name.value, (size_t)(base_count * 2 * ptr_size), &base_inits);
+      base_info_symbol =
+          EmitWeakStatic(bi_name.value, (size_t)(base_count * 2 * ptr_size),
+                         &base_inits, shared);
       StringDestruct(&bi_name);
     }
     VectorDestructWithContents(&base_inits, NULL, /*free_element=*/true);
@@ -423,8 +428,8 @@ static Symbol* RttiGetTypeInfoSymbolLegacy(TypeRecord* type, String* key) {
 
   InitializedStaticVariable* var = malloc(sizeof(InitializedStaticVariable));
   var->symbol = ti_symbol;
-  var->is_global = true;
-  var->is_weak = true;
+  var->is_global = shared;
+  var->is_weak = shared;
   var->size = ti_storage->size;
   var->alignment = ptr_size;
   var->is_tls = false;

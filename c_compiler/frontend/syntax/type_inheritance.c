@@ -933,9 +933,10 @@ static Symbol* RegisterCXXVTableForSubobject(TypeParser* parser,
   Symbol* symbol = NewSymbol(name.value,
                              NewCXXVTableType(source->virtual_members.length + 2),
                              STO(static));
+  bool shared = !CXXStructIsTranslationUnitLocal(complete);
   symbol->flags.invented = true;
   symbol->flags.is_defined = true;
-  symbol->flags.is_weak = true;
+  symbol->flags.is_weak = shared;
   symbol->location = parser->lex->current_token_location;
   SyntaxAddSymbol(parser->syntax, symbol);
   if (complete == source && source_offset == 0) {
@@ -947,9 +948,10 @@ static Symbol* RegisterCXXVTableForSubobject(TypeParser* parser,
   var->symbol = symbol;
   // Vtables are ODR entities. Inline/template constructors can be selected
   // from a different translation unit, so their referenced tables must use
-  // coalescible external linkage rather than translation-unit-local symbols.
-  var->is_global = true;
-  var->is_weak = true;
+  // coalescible external linkage rather than translation-unit-local symbols,
+  // unless the class itself is local to this translation unit.
+  var->is_global = shared;
+  var->is_weak = shared;
   var->size = symbol->type->size;
   var->alignment = TypeRecordAlignment(symbol->type->next);
   VectorInit(&var->initializers);
@@ -1096,9 +1098,10 @@ static Symbol* RegisterCXXVBTableForSubobject(TypeParser* parser,
   Symbol* symbol = NewSymbol(name.value,
                              NewCXXVBTableType(source->virtual_bases.length),
                              STO(static));
+  bool shared = !CXXStructIsTranslationUnitLocal(complete);
   symbol->flags.invented = true;
   symbol->flags.is_defined = true;
-  symbol->flags.is_weak = true;
+  symbol->flags.is_weak = shared;
   symbol->location = parser->lex->current_token_location;
   SyntaxAddSymbol(parser->syntax, symbol);
   if (complete == source && source_offset == 0) {
@@ -1108,8 +1111,8 @@ static Symbol* RegisterCXXVBTableForSubobject(TypeParser* parser,
 
   InitializedStaticVariable* var = malloc(sizeof(InitializedStaticVariable));
   var->symbol = symbol;
-  var->is_global = true;
-  var->is_weak = true;
+  var->is_global = shared;
+  var->is_weak = shared;
   var->size = symbol->type->size;
   var->alignment = TypeRecordAlignment(symbol->type->next);
   VectorInit(&var->initializers);

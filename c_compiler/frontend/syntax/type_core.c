@@ -3289,6 +3289,7 @@ Struct* NewStruct(bool is_union) {
   s->lexical_parent = NULL;
   s->access_enclosing_function = NULL;
   s->in_namespace_template = false;
+  s->is_closure = false;
   s->lambda_body_needs_reanalysis = false;
   s->lambda_has_init_capture = false;
   s->consteval_only_cached = 0;

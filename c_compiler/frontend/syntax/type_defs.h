@@ -490,6 +490,10 @@ struct Struct {
   // (a variable template's initializer).  Like a closure in a function
   // template, each instantiation rebuilds it.  Not serialized.
   bool in_namespace_template;  // @wire -
+  // A lambda's closure type.  It is named by a per-translation-unit counter
+  // (`__invented__N`), so anything whose name mentions it is local to the
+  // translation unit.  Not serialized.
+  bool is_closure;  // @wire -
   // A lambda closure with an init-capture whose call-operator body was parsed
   // against the capture's parse-time type and has not yet been re-analyzed
   // with the deduced field types.  Not serialized.
