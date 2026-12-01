@@ -15,6 +15,7 @@ void *memchr(const void *s, int c, size_t n) {
     if (*p == ch) {
       return (void*)p;
     }
+    p++;
   }
   return NULL;
 }

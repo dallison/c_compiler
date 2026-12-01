@@ -1370,6 +1370,8 @@ static TargetInstruction* PinCallTargetToX9(AARCH64Generator* g,
 }
 
 static TargetInstruction* LowerExpression(AARCH64Generator* g, IRNode* node);
+static TargetInstruction* LowerIRNode(AARCH64Generator* g, Generator* gen,
+                                      IRNode* node);
 
 // If the IR node writes its result into a destination tmp (the "-> $n"
 // annotation, used to merge the results of && / || / ?: into one location),
@@ -2181,8 +2183,13 @@ static TargetInstruction* Materialize1(AARCH64Generator* g, IRNode* node) {
     return LoadStaticVariableAddress(g, node);
   }
 
-  // Node is not a variable, is must be an already-lowered expression.
-  return GetLoweredNode(node);
+  // Expression result.  The IR linked list is not always RPO, so a use can
+  // be lowered before its dominating producer.  Lower the producer on demand
+  // (emitting at the use site); the later walk of the producer is a no-op.
+  if (node->data.ptr != NULL) {
+    return node->data.ptr;
+  }
+  return LowerIRNode(g, &g->base, node);
 }
 
 // True when Materialize1 returns the *address* of a memory-resident object
