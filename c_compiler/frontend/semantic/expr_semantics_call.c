@@ -39,7 +39,7 @@
 
 static void RenumberVectorChildren(VectorASTNode* node);
 static bool CurrentFunctionIsCXXCtorOrDtor(void);
-static bool ReceiverIsThisObject(ASTNode* receiver);
+static bool ReceiverIsThisObject(ASTNode* receiver, bool base_conversions);
 static bool ExpressionHasExactDynamicClassType(ASTNode* expr);
 static bool FunctionIsSourceLocationCurrent(TypeRecord* func);
 static ASTNode* NewSourceLocationDefaultArgument(Symbol* formal, SourceLocation location);
@@ -256,7 +256,10 @@ static bool CurrentFunctionIsCXXCtorOrDtor(void) {
 // function's parameter, because synthesized and template-cloned special member
 // bodies do not always share the symbol.  `this` is a keyword, so no user
 // variable can collide with it.
-static bool ReceiverIsThisObject(ASTNode* receiver) {
+//
+// With `base_conversions`, also accepts `this` converted to a base pointer,
+// whose offset a virtual base reads from the virtual-base table at run time.
+static bool ReceiverIsThisObject(ASTNode* receiver, bool base_conversions) {
   while (receiver != NULL) {
     if (receiver->op == AST_OP(contents)) {
       receiver = ((UnaryASTNode*)receiver)->sub;
@@ -269,6 +272,16 @@ static bool ReceiverIsThisObject(ASTNode* receiver) {
         (receiver->flags & kASTForcedTypeAdjustment) != 0) {
       receiver = ((BinaryASTNode*)receiver)->left;
       continue;
+    }
+    if (base_conversions && receiver->op == AST_OP(plus)) {
+      ASTNode* left = ((BinaryASTNode*)receiver)->left;
+      if (left != NULL && TypeIsStructOrUnionPointer(left->type) &&
+          TypeIsStructOrUnionPointer(receiver->type) &&
+          left->type->next->info.struct_info !=
+              receiver->type->next->info.struct_info) {
+        receiver = left;
+        continue;
+      }
     }
     break;
   }
@@ -546,6 +559,11 @@ ASTNode* NewVirtualCalleeFromFunction(ASTNode* receiver,
       NewBinaryASTNode(AST_OP(subscript), NULL, location, vptr, index);
   TypeRecord* callable_type =
       CopyFunctionTypeForVirtualCall(function_type);
+  if (CXXDestructorTakesCompleteObjectFlag(function_type) &&
+      callable_type->info.function.prototype.length > 1) {
+    SymbolDelete(callable_type->info.function.prototype.value.p[1]);
+    VectorDeleteElement(&callable_type->info.function.prototype, 1);
+  }
   TypeRecord* function_pointer = NewPointerTo(kQualPlain, callable_type);
   slot = AnalyzeExpression(slot);
   ASTNodeSetType(slot, function_pointer);
@@ -1004,9 +1022,12 @@ static void MemberCallLowerPlanDispatch(
 
   bool explicit_object =
       FunctionHasExplicitObjectParameter(member->symbol->type);
+  // Destroying a base subobject of `this` is as if the destructor's name were
+  // qualified ([class.dtor]/13), even through a virtual base.
   bool bound_by_ctor_or_dtor =
       CurrentFunctionIsCXXCtorOrDtor() &&
-      ReceiverIsThisObject(member_access->left);
+      ReceiverIsThisObject(member_access->left,
+                           member->symbol->type->info.function.is_destructor);
   bool bound_by_final =
       member->symbol->type->info.function.is_final ||
       (concrete_receiver != NULL && concrete_receiver->is_final);
@@ -1117,6 +1138,12 @@ static void MemberCallLowerRewriteToFunctionCall(
       VectorAppend(node->children, plan->receiver);
     } else {
       VectorInsertBefore(node->children, 0, plan->receiver);
+    }
+    if (virtual_callee != NULL &&
+        CXXDestructorTakesCompleteObjectFlag(member->symbol->type) &&
+        node->children->length > 1) {
+      ASTNodeDelete(node->children->value.p[1]);
+      VectorDeleteElement(node->children, 1);
     }
     RenumberVectorChildren(node);
   } else if (plan->discarded_static_receiver != NULL) {
@@ -2771,6 +2798,24 @@ String* CXXFindBaseTagNameForDestructorSpelling(Struct* str,
   return NULL;
 }
 
+// An explicit destructor call written without arguments destroys a complete
+// object, so it passes 1 for the hidden complete-object flag of `destructor`.
+static void AppendExplicitDestructorCompleteObjectFlag(
+    VectorASTNode* node, StructMember* destructor, bool has_arguments) {
+  if (has_arguments ||
+      !CXXDestructorTakesCompleteObjectFlag(destructor->symbol->type)) {
+    return;
+  }
+  if (node->children == NULL) {
+    node->children = NewVector();
+  }
+  VectorAppend(node->children,
+               NewIntConstantASTNode(
+                   1, NewTypeRecordWithSize(kTypeInt, kQualPlain),
+                   node->base.location));
+  RenumberVectorChildren(node);
+}
+
 // Handles an explicit destructor or pseudo-destructor call written through a
 // member-access callee: `obj.~T()`, `p->~T()`, or `p->~int()`.  This is needed
 // for generic code (e.g. containers destroying their elements) where the named
@@ -2849,6 +2894,8 @@ static ASTNode* TryAnalyzeCXXExplicitDestructorCall(VectorASTNode* node) {
         spelled_member->symbol != NULL &&
         TypeIsFunction(spelled_member->symbol->type) &&
         spelled_member->symbol->type->info.function.is_destructor) {
+      AppendExplicitDestructorCompleteObjectFlag(node, spelled_member,
+                                                 has_arguments);
       return NULL;
     }
     // A base-subobject cleanup call `this->~A()` generated inside a class
@@ -2887,6 +2934,8 @@ static ASTNode* TryAnalyzeCXXExplicitDestructorCall(VectorASTNode* node) {
         StringSet(name_node->value.string, destructor_name.value);
       }
       StringDestruct(&destructor_name);
+      AppendExplicitDestructorCompleteObjectFlag(node, destructor,
+                                                 has_arguments);
       return NULL;
     }
     StringDestruct(&destructor_name);
@@ -3716,9 +3765,15 @@ static void FunctionCallConvertOneFixedArgument(VectorASTNode* node,
         reference_type->declarator == kDeclReference &&
         actual->value_category == kValueCategoryPrvalue &&
         !TypeIsStructOrUnion(actual->type);
+    // [dcl.init.ref]/5: no reference binds to a bit-field; `const T&` binds
+    // to a temporary holding its value, not to the bits' storage unit.
+    bool materialize_bit_field =
+        IsBitfieldReference(actual) &&
+        (reference_type->declarator == kDeclRValueReference ||
+         TypeIsConst(reference_type->next));
     if (ReferenceCanBind(actual, reference_type) && !HasAddress(actual) &&
         (TypeIsStructOrUnion(actual->type) ||
-         materialize_scalar_lvalue_reference)) {
+         materialize_scalar_lvalue_reference || materialize_bit_field)) {
       ASTNode* materialized =
           MaterializeTemporary(actual, reference_type->next);
       ASTNodeReplaceChild((ASTNode*)node, (int)index, materialized, false);

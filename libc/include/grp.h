@@ -19,7 +19,13 @@ struct group* getgrgid(gid_t gid);
 struct group* getgrent(void);
 void setgrent(void);
 void endgrent(void);
+// Darwin's getgrouplist takes int, not gid_t.  The groups pointer is int*
+// even though gid_t is unsigned (a long-standing BSD signature).
+#if defined(__APPLE__)
+int getgrouplist(const char* user, int group, int* groups, int* ngroups);
+#else
 int getgrouplist(const char* user, gid_t group, gid_t* groups, int* ngroups);
+#endif
 
 #ifdef __cplusplus
 }

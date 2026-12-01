@@ -841,10 +841,14 @@ static ASTNode* ParseLocalObjectInitializer(TypeParser* parser, Symbol* sym,
     initializer = SyntaxParseInitializer(syntax, sym, storage);
     ResolveCXXClassTemplateArgumentDeductionFromInitializer(
         syntax, sym, initializer);
-    initializer =
-        NewCXXCopyListConstructorInitializer(syntax, sym, initializer);
-    initializer =
-        NewCXXCopyInitConstructorInitializer(syntax, sym, initializer);
+    // A deferred placeholder is still the primary template, whose constructors
+    // are not the deduced class's; instantiation builds the initialization.
+    if (!CXXClassTemplateDeductionIsDeferred(syntax, sym)) {
+      initializer =
+          NewCXXCopyListConstructorInitializer(syntax, sym, initializer);
+      initializer =
+          NewCXXCopyInitConstructorInitializer(syntax, sym, initializer);
+    }
     if (initializer == NULL || initializer->op != AST_OP(call)) {
       initializer = NewVariableInitExpression(syntax, sym, initializer);
     }

@@ -252,7 +252,8 @@ static void CopyStat(DaveWireStatus* output, const DarwinStat* value) {
       value->status_change_time.seconds * 1000000000LL +
       value->status_change_time.nanoseconds;
   output->mode = value->mode;
-  output->reserved = 0;
+  output->uid = (uint16_t)value->uid;
+  output->gid = (uint16_t)value->gid;
 }
 
 static int64_t CopyFile(const char* source, const char* destination, int mode) {

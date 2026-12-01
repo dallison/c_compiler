@@ -1,6 +1,13 @@
 #ifndef davecc_sys_ioctl_h
 #define davecc_sys_ioctl_h
 
+// Native Darwin already provides winsize and the ioctl request numbers in the
+// SDK header.  Defining them here as well collides with <sys/ttycom.h> (pulled
+// in by <util.h>) and the Linux request numbers are wrong on macOS.
+#if defined(__APPLE__)
+#include_next <sys/ioctl.h>
+#else
+
 struct winsize {
   unsigned short ws_row;
   unsigned short ws_col;
@@ -24,4 +31,5 @@ int ioctl(int fd, unsigned long request, ...);
 }
 #endif
 
+#endif  // !__APPLE__
 #endif

@@ -340,12 +340,15 @@ static TemplateArgument* NewTemplateArgumentAtCurrentToken(Lex* lex) {
 }
 
 // Returns true when the bare template name `bare_template` written as a
-// template argument names a concept, a variable template, or a non-type
-// template template parameter: something that is not a type.
+// template argument names a concept, a variable template, an alias template
+// that is not a deduction placeholder, or a non-type template template
+// parameter: something that is not a type.
 static bool BareTemplateNameIsNotAType(Symbol* bare_template) {
   return bare_template != NULL &&
          (bare_template->flags.is_concept ||
           SymbolExtraOf(bare_template)->variable_template != NULL ||
+          (SymbolExtraOf(bare_template)->alias_template != NULL &&
+           !CXXAliasTemplateIsDeducible(bare_template)) ||
           (bare_template->flags.is_template_template_parameter &&
            SymbolExtraOf(bare_template)->template_template_parameter_kind !=
                kTemplateTemplateParameterType));

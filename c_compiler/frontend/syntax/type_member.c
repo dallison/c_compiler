@@ -540,6 +540,12 @@ static void ParseCXXMemberUsingAlias(TypeParser* parser, Struct* owner,
   String alias_name;
   StringInit(&alias_name, parser->lex->spelling.value);
   LexNextToken(parser->lex);
+  // `using Name [[deprecated]] = T;` — attributes sit between the name and `=`.
+  Vector alias_attributes;
+  VectorInit(&alias_attributes);
+  while (SyntaxParseAnyAttribute(parser->syntax, &alias_attributes)) {
+  }
+  AttributeListDestruct(&alias_attributes);
   if (!LexMatch(parser->lex, TOK(equal))) {
     SyntaxError(parser->syntax, "Expected = in using alias declaration");
     StringDestruct(&alias_name);
@@ -563,6 +569,38 @@ static void ParseCXXMemberUsingAlias(TypeParser* parser, Struct* owner,
   StringDestruct(&alias_name);
 }
 
+// Skip one balanced open/close pair starting at `open`.
+static void SkipBalancedTokens(Lex* lex, Token open, Token close) {
+  int depth = 0;
+  while (!LexEof(lex)) {
+    if (LexLookingAt(lex, open)) {
+      depth++;
+    } else if (LexLookingAt(lex, close)) {
+      depth--;
+    }
+    LexNextToken(lex);
+    if (depth == 0) {
+      return;
+    }
+  }
+}
+
+// Skip one `[[...]]`, `__attribute__((...))`, or `__declspec(...)` without
+// parsing it.  Used only to tell an alias (`using Name [[attr]] = T`) from a
+// using-declaration (`using Base::member`).
+static void SkipAttributeSpecifier(Lex* lex) {
+  if (LexLookingAt(lex, TOK(attribute)) || LexLookingAt(lex, TOK(declspec))) {
+    LexNextToken(lex);
+    if (LexLookingAt(lex, TOK(lparen))) {
+      SkipBalancedTokens(lex, TOK(lparen), TOK(rparen));
+    }
+    return;
+  }
+  if (LexLookingAt(lex, TOK(lsquare))) {
+    SkipBalancedTokens(lex, TOK(lsquare), TOK(rsquare));
+  }
+}
+
 static bool CXXMemberUsingLooksLikeAlias(TypeParser* parser) {
   if (!LexLookingAt(parser->lex, TOK(identifier))) {
     return false;
@@ -570,6 +608,12 @@ static bool CXXMemberUsingLooksLikeAlias(TypeParser* parser) {
   LexCheckpoint checkpoint;
   LexCheckpointSave(parser->lex, &checkpoint);
   LexNextToken(parser->lex);
+  while (LexLookingAt(parser->lex, TOK(attribute)) ||
+         LexLookingAt(parser->lex, TOK(declspec)) ||
+         (LexLookingAt(parser->lex, TOK(lsquare)) &&
+          SyntaxLookingAtCXXAttribute(parser->syntax))) {
+    SkipAttributeSpecifier(parser->lex);
+  }
   bool is_alias = LexLookingAt(parser->lex, TOK(equal));
   LexCheckpointRestore(parser->lex, &checkpoint);
   LexCheckpointDestruct(&checkpoint);

@@ -41,6 +41,9 @@ typedef enum {
   kCXXTypeTraitIsStandardLayout,
   kCXXTypeTraitIsInvocableR,
   kCXXTypeTraitIsImplicitLifetime,
+  // Internal, with no source spelling: whether an array new-expression of the
+  // operand type stores an element-count cookie (CXXArrayNewNeedsCookie).
+  kCXXTypeTraitArrayNewNeedsCookie,
 } CXXTypeTraitKind;
 
 bool CXXTypeTraitEvaluateBool(Syntax* syntax, CXXTypeTraitKind kind,

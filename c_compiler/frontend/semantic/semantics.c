@@ -1580,7 +1580,127 @@ static bool CurrentClassCanConvertToInaccessibleBase(TypeRecord* from_class) {
   return false;
 }
 
-static bool TryConvertDerivedPointer(ASTNode* from, TypeRecord* to) {
+// The address of an lvalue, or `this` (possibly already adjusted to a base
+// subobject), points at an object and so is never null.
+static bool PointerOperandIsNonNull(ASTNode* pointer) {
+  while (pointer != NULL && pointer->op == AST_OP(plus) &&
+         (pointer->flags & kASTForcedTypeAdjustment) != 0) {
+    pointer = ((BinaryASTNode*)pointer)->left;
+  }
+  if (pointer == NULL) {
+    return false;
+  }
+  if (pointer->op == AST_OP(address)) {
+    return true;
+  }
+  if (pointer->op != AST_OP(identifier)) {
+    return false;
+  }
+  Symbol* symbol = ((IdentifierASTNode*)pointer)->symbol;
+  return symbol != NULL && StringEqual(&symbol->name, "this");
+}
+
+static ASTNode* NewBasePointerOffset(ASTNode* pointer,
+                                     const CXXBaseAdjustment* adjustment,
+                                     int sign) {
+  if (adjustment->kind == kCXXBaseAdjustmentVirtual) {
+    ASTNode* offset =
+        NewVirtualBaseOffsetLoad(pointer, adjustment->vbtable_index);
+    return AddStaticOffsetToRuntimeOffset(offset, adjustment->byte_offset,
+                                          pointer->location);
+  }
+  return NewIntConstantASTNode(sign * adjustment->byte_offset,
+                               NewTypeRecordWithSize(kTypeInt, kQualPlain),
+                               pointer->location);
+}
+
+// [conv.ptr]/3, [expr.static.cast]/11: the null pointer converts to the null
+// pointer, so only a pointer to an object moves to the base (sign 1) or
+// derived (sign -1) object.  Replaces `from` in its parent.
+static void ReplaceWithBasePointerAdjustment(
+    ASTNode* from, TypeRecord* to, const CXXBaseAdjustment* adjustment,
+    int sign) {
+  ASTNode* parent = from->parent;
+  int child_id = from->child_id;
+  SourceLocation location = from->location;
+  if (parent == NULL || PointerOperandIsNonNull(from)) {
+    ASTNode* offset = NewBasePointerOffset(from, adjustment, sign);
+    ASTNodeReplaceChild(parent, child_id,
+                        NewRawPointerAdjustment(from, to, offset), false);
+    return;
+  }
+  // The operand is tested and then offset, so it is read twice.  Anything
+  // but a plain variable is evaluated once into a temporary first.
+  ASTNode* init = NULL;
+  ASTNode* tested = from;
+  ASTNode* offset_base = NULL;
+  bool variable = from->op == AST_OP(identifier) &&
+                  (GetQualifiers(from->type) & kQualVolatile) == 0;
+  if (variable) {
+    offset_base = ASTNodeClone(from, IdentityCloneNode, NULL, NULL);
+  } else {
+    TypeRecord* temporary_type = TypeRecordCopy(from->type);
+    SetQualifiers(temporary_type, kQualPlain);
+    Symbol* temporary = SyntaxNewTemporary(&compiler->syntax, temporary_type);
+    ASTNode* destination =
+        AnalyzeExpression(NewIdentifierASTNode(temporary, location));
+    init = NewBinaryASTNode(AST_OP(assign), temporary->type, location,
+                            destination, from);
+    init = AnalyzeExpression(init);
+    tested = AnalyzeExpression(NewIdentifierASTNode(temporary, location));
+    offset_base = AnalyzeExpression(NewIdentifierASTNode(temporary, location));
+  }
+  ASTNode* is_null = NewBinaryASTNode(
+      AST_OP(equal), NULL, location, tested,
+      NewIntConstantASTNode(0, TypeRecordCopy(tested->type), location));
+  is_null = AnalyzeExpression(is_null);
+  ASTNode* offset = NewBasePointerOffset(offset_base, adjustment, sign);
+  ASTNode* adjusted = NewRawPointerAdjustment(offset_base, to, offset);
+  ASTNode* null_pointer =
+      NewIntConstantASTNode(0, TypeRecordCopy(to), location);
+  ASTNode* alternatives = NewBinaryASTNode(AST_OP(colon), to, location,
+                                           null_pointer, adjusted);
+  ASTNode* converted = NewBinaryASTNode(AST_OP(question), to, location,
+                                        is_null, alternatives);
+  converted = AnalyzeExpression(converted);
+  ASTNodeSetType(converted, to);
+  if (init != NULL) {
+    converted =
+        NewBinaryASTNode(AST_OP(comma), to, location, init, converted);
+    converted = AnalyzeExpression(converted);
+    ASTNodeSetType(converted, to);
+  }
+  ASTNodeReplaceChild(parent, child_id, converted, false);
+}
+
+// [expr.static.cast]/11: `static_cast<D*>(b)` (or `(D*)b`) where b points to a
+// non-virtual base of D yields the enclosing D object.
+static bool TryConvertBasePointerToDerived(ASTNode* from, TypeRecord* to) {
+  if (!CompilerIsCXX() || from == NULL || to == NULL ||
+      !TypeIsPointer(from->type) || !TypeIsPointer(to) ||
+      from->type->next == NULL || to->next == NULL ||
+      !TypeIsStructOrUnion(from->type->next) ||
+      !TypeIsStructOrUnion(to->next) ||
+      from->type->next->info.struct_info == to->next->info.struct_info) {
+    return false;
+  }
+  CXXBaseAdjustment adjustment;
+  if (!TypeBaseAdjustment(to->next, from->type->next, /*public_only=*/false,
+                          &adjustment) ||
+      adjustment.kind != kCXXBaseAdjustmentStatic ||
+      adjustment.byte_offset == 0) {
+    return false;
+  }
+  if (NodeIsNullPointerConstant(from)) {
+    RetypeNullPointerLiteral(from, to);
+    return true;
+  }
+  ReplaceWithBasePointerAdjustment(from, to, &adjustment, -1);
+  return true;
+}
+
+static bool TryConvertDerivedPointer(ASTNode* from, TypeRecord* to,
+                                     ConversionContext ctx) {
   if (from == NULL || to == NULL || !TypeIsPointer(from->type) || !TypeIsPointer(to) ||
       from->type->next == NULL || to->next == NULL) {
     return false;
@@ -1592,8 +1712,11 @@ static bool TryConvertDerivedPointer(ASTNode* from, TypeRecord* to) {
     // A member of `from` (or a nested class of `from`) may convert `from*` to
     // a private or protected base.  Constructor mem-inits of
     // `class D : private B` rely on this after template-body re-analysis
-    // re-types the receiver as `D*`.
-    if (!CurrentClassCanConvertToInaccessibleBase(from->type->next) ||
+    // re-types the receiver as `D*`.  An explicit cast reaches the base
+    // subobject regardless ([expr.cast]/4), and must agree with the
+    // static_cast back to `from*`.
+    if ((ctx != kConvertCast &&
+         !CurrentClassCanConvertToInaccessibleBase(from->type->next)) ||
         !TypeBaseAdjustment(from->type->next, to->next, /*public_only=*/false,
                             &adjustment)) {
       return false;
@@ -1608,21 +1731,11 @@ static bool TryConvertDerivedPointer(ASTNode* from, TypeRecord* to) {
     ASTNodeSetType(from, to);
     return true;
   }
-
-  ASTNode* parent = from->parent;
-  int child_id = from->child_id;
-  ASTNode* offset_node = NULL;
-  if (adjustment.kind == kCXXBaseAdjustmentVirtual) {
-    offset_node = NewVirtualBaseOffsetLoad(from, adjustment.vbtable_index);
-    offset_node = AddStaticOffsetToRuntimeOffset(
-        offset_node, adjustment.byte_offset, from->location);
-  } else {
-    offset_node = NewIntConstantASTNode(
-        adjustment.byte_offset,
-        NewTypeRecordWithSize(kTypeInt, kQualPlain), from->location);
+  if (NodeIsNullPointerConstant(from)) {
+    RetypeNullPointerLiteral(from, to);
+    return true;
   }
-  ASTNode* converted_node = NewRawPointerAdjustment(from, to, offset_node);
-  ASTNodeReplaceChild(parent, child_id, converted_node, false);
+  ReplaceWithBasePointerAdjustment(from, to, &adjustment, 1);
   return true;
 }
 
@@ -2219,7 +2332,10 @@ void SemanticConvertType(ASTNode* from, TypeRecord* to, ConversionContext ctx) {
     return;
   }
 
-  if (TryConvertDerivedPointer(from, to)) {
+  if (TryConvertDerivedPointer(from, to, ctx)) {
+    return;
+  }
+  if (ctx == kConvertCast && TryConvertBasePointerToDerived(from, to)) {
     return;
   }
 

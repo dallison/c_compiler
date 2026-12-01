@@ -4485,16 +4485,16 @@ static Symbol* CompileCXXThreadLifetimeFunction(Syntax* syntax, const char* name
   return sym;
 }
 
-static void CompileCXXTlsBlockDtorThunk(Syntax* syntax,
-                                        CXXTlsBlockDtorThunk* entry) {
-  if (entry == NULL || entry->thunk == NULL || entry->thunk->type == NULL ||
-      !TypeIsFunction(entry->thunk->type)) {
+// Analyzes and generates a function the front end synthesized with a body.
+static void CompileCXXSyntheticFunction(Syntax* syntax, Symbol* function) {
+  if (function == NULL || function->type == NULL ||
+      !TypeIsFunction(function->type)) {
     return;
   }
 
-  TypeRecord* func_type = entry->thunk->type;
+  TypeRecord* func_type = function->type;
   ASTNode* decl =
-      NewVariableDeclarationASTNode(entry->thunk, NULL, entry->thunk->location);
+      NewVariableDeclarationASTNode(function, NULL, function->location);
   SemanticAnalyzeFunction(syntax, decl);
   if (NumErrors() != 0) {
     return;
@@ -4514,9 +4514,26 @@ static void CompileCXXTlsBlockDtorThunks(Syntax* syntax) {
     return;
   }
   for (size_t i = 0; i < compiler->cxx_tls_block_dtor_thunks.length; i++) {
-    CompileCXXTlsBlockDtorThunk(syntax,
-                                compiler->cxx_tls_block_dtor_thunks.value.p[i]);
+    CXXTlsBlockDtorThunk* entry = compiler->cxx_tls_block_dtor_thunks.value.p[i];
+    CompileCXXSyntheticFunction(syntax, entry->thunk);
   }
+}
+
+// Compiles the complete-object destructor entries of the vtables that
+// reachable code uses.  Returns true if any entry was newly compiled.
+static bool CompileCXXCompleteDestructorEntries(Syntax* syntax) {
+  bool compiled = false;
+  for (size_t i = 0; i < compiler->cxx_complete_destructor_entries.length;
+       i++) {
+    CXXCompleteDestructorEntry* entry =
+        compiler->cxx_complete_destructor_entries.value.p[i];
+    if (!entry->compiled && FunctionSymbolIsReferenced(entry->entry)) {
+      entry->compiled = true;
+      CompileCXXSyntheticFunction(syntax, entry->entry);
+      compiled = true;
+    }
+  }
+  return compiled;
 }
 
 static void CompileCXXThreadLifetimeFunctions(Syntax* syntax) {
@@ -4900,15 +4917,15 @@ void CompilerQueuePendingFunctionDefinition(Symbol* symbol) {
       NewVariableDeclarationASTNode(symbol, NULL, symbol->location));
 }
 
-bool CompilerPendingTemplateInstantiationHasAsmName(const char* asm_name) {
+Symbol* CompilerPendingTemplateInstantiationDefinition(const char* asm_name) {
   if (compiler == NULL || asm_name == NULL || *asm_name == '\0') {
-    return false;
+    return NULL;
   }
   Symbol* indexed =
       CompilerStringIndexFind(
           compiler->pending_template_instantiation_names, asm_name);
   if (PendingSymbolIsDefinition(indexed, asm_name)) {
-    return true;
+    return indexed;
   }
   // A symbol can receive its final mangled name or definition body after it is
   // queued. Preserve that behavior by revisiting only declarations that could
@@ -4925,10 +4942,14 @@ bool CompilerPendingTemplateInstantiationHasAsmName(const char* asm_name) {
     indexed = CompilerStringIndexFind(
         compiler->pending_template_instantiation_names, asm_name);
     if (PendingSymbolIsDefinition(indexed, asm_name)) {
-      return true;
+      return indexed;
     }
   }
-  return false;
+  return NULL;
+}
+
+bool CompilerPendingTemplateInstantiationHasAsmName(const char* asm_name) {
+  return CompilerPendingTemplateInstantiationDefinition(asm_name) != NULL;
 }
 
 static void InitBasic(Compiler* compiler, const char* filename) {
@@ -4959,6 +4980,7 @@ static void InitBasic(Compiler* compiler, const char* filename) {
   VectorInit(&compiler->cxx_thread_destructor_calls);
   VectorInit(&compiler->cxx_tls_block_dtor_thunks);
   VectorInit(&compiler->cxx_this_adjustor_thunks);
+  VectorInit(&compiler->cxx_complete_destructor_entries);
   VectorInit(&compiler->cxx_lazy_static_variables);
   MapInitForStringKeys(&compiler->rtti_typeinfo_map);
   VectorInit(&compiler->reflection_values);
@@ -5786,6 +5808,8 @@ void CompilerDestruct(Compiler* compiler) {
                              /*free_element=*/true);
   VectorDestructWithContents(&compiler->cxx_this_adjustor_thunks, NULL,
                              /*free_element=*/true);
+  VectorDestructWithContents(&compiler->cxx_complete_destructor_entries, NULL,
+                             /*free_element=*/true);
   VectorDestruct(&compiler->cxx_lazy_static_variables);
   MapDestructWithContents(&compiler->rtti_typeinfo_map, FreeRttiTypeInfoKey);
 
@@ -6207,7 +6231,6 @@ static String* CompileAfterParse(Compiler* compiler, Vector* options) {
   if (NumErrors() != 0) {
     return NULL;
   }
-
   PruneCXXNoOpGlobalConstructorCalls();
   CompileCXXProcessInitFunction(&compiler->syntax);
   if (NumErrors() != 0) {
@@ -6215,8 +6238,16 @@ static String* CompileAfterParse(Compiler* compiler, Vector* options) {
   }
   // Synthetic initialization functions may instantiate or reference further
   // inline functions after the ordinary source declarations have been drained.
-  CompilePendingTemplateInstantiations(&compiler->syntax);
-  CompileReferencedInlineFunctions(&compiler->syntax);
+  // They can also be the only users of a vtable (`ostream cout(...)`), whose
+  // complete-object destructor entry then becomes reachable only here.
+  do {
+    CompilePendingTemplateInstantiations(&compiler->syntax);
+    CompileReferencedInlineFunctions(&compiler->syntax);
+    if (NumErrors() != 0) {
+      return NULL;
+    }
+  } while (CompileCXXCompleteDestructorEntries(&compiler->syntax) &&
+           NumErrors() == 0);
   if (NumErrors() != 0) {
     return NULL;
   }

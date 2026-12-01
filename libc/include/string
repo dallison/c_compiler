@@ -188,6 +188,16 @@ class basic_string {
     __assign_raw(s, n);
   }
 
+  // Pointer pair, separate from the InputIt template so `string(p, p + n)`
+  // does not depend on deducing that template.
+  __DAVECC_STRING_CONSTEXPR basic_string(const CharT* first, const CharT* last)
+      : __alloc(Allocator()) {
+    __set_empty();
+    if (first != nullptr && last != nullptr && last >= first) {
+      __assign_raw(first, static_cast<size_type>(last - first));
+    }
+  }
+
 #if __cplusplus >= 201103L
   template <class InputIt,
             enable_if_t<!is_integral_v<InputIt>, int> = 0>

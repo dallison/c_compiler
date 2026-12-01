@@ -3515,6 +3515,7 @@ Enum* NewEnum() {
   VectorInit(&e->constants);
   e->next_value = 0;
   e->is_scoped = false;
+  e->lexical_parent = NULL;
   e->has_fixed_underlying = false;
   e->fixed_underlying_type = 0;
   e->fixed_underlying_size = 0;

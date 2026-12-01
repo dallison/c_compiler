@@ -576,7 +576,9 @@ static Symbol* CXXDefaultedCopyConstructorSource(TypeRecord* func) {
 // Inserts at `*insert_at` the virtual-base pointer setup and the
 // construction of each virtual base of `owner` (explicitly initialized, copied
 // from `base_copy_source`, or default-constructed), guarded so that only the
-// complete-object constructor variant runs them.
+// complete-object constructor variant runs them.  An abstract `owner` is never
+// a complete object, so it gets no implicit virtual-base construction
+// ([class.base.init]/7, CWG 257).
 static void InsertCXXVirtualBaseInitializers(Syntax* syntax, TypeRecord* func,
                                              Struct* owner,
                                              CXXConstructorInitList* init_list,
@@ -585,11 +587,12 @@ static void InsertCXXVirtualBaseInitializers(Syntax* syntax, TypeRecord* func,
                                              SourceLocation location) {
   Vector* complete_initializers = NewVector();
   AppendCXXVBPtrInitializers(func, complete_initializers, location);
+  bool abstract = CXXStructHasPureVirtualMember(owner);
   for (size_t i = 0; i < owner->virtual_bases.length; i++) {
     CXXVirtualBaseInfo* base = owner->virtual_bases.value.p[i];
     ASTNode* call =
         FindCXXExplicitVirtualBaseInitializer(init_list, base);
-    if (call == NULL &&
+    if (call == NULL && !abstract &&
         !VectorContainsPointer(&init_list->virtual_base_specs, base)) {
       Vector* vbase_actuals = NULL;
       if (base_copy_source != NULL) {

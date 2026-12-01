@@ -83,6 +83,10 @@ bool ConstexprBindExpansionRangeHidden(ConstEvalContext* ctx,
 bool ConstexprReferenceUsableInCurrentFunction(Symbol* symbol);
 bool EvaluateFloatingPointExpressionInContext(ConstEvalContext* ctx,
                                               ASTNode* node, double* result);
+// A long double expression, evaluated in its own representation and then
+// rounded once to double.
+bool EvaluateLongDoubleAsDoubleInContext(ConstEvalContext* ctx, ASTNode* node,
+                                         double* result);
 struct ReflectionValue* ConstexprEvaluateReflectionExpression(
     ConstEvalContext* ctx, ASTNode* node);
 

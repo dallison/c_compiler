@@ -776,6 +776,17 @@ static ASTNode* FoldRequiredScalarConstant(ASTNode* expr) {
       folded =
           NewIntConstantASTNode(value, expr->type, expr->location);
     }
+  } else if (TypeUsesLongDoubleRepresentation(expr->type)) {
+    // A constant node holds a host double; folding a value it cannot represent
+    // exactly would drop the extra precision.
+    FPBits bits;
+    if (EvaluateLongDoubleExpression(expr, &bits)) {
+      int format = compiler->long_double_format;
+      double value = FPBitsToF64(bits, format);
+      if (FPCompare(bits, FPBitsFromF64(value, format), format) == 0) {
+        folded = NewRealConstantASTNode(value, expr->type, expr->location);
+      }
+    }
   } else if (TypeIsFloatingPoint(expr->type)) {
     double value;
     if (EvaluateFloatingPointExpression(expr, &value)) {
@@ -896,10 +907,15 @@ static bool InitCurrentAndAdvance(INode* inode, ASTNode* expr, bool constants_on
         // Complile-time constants are constant expressions of anything
         // that can be done using a single relocation (something that
         // has a static address).
+        FPBits long_double_bits;
         bool constant = TypeIsReference(inode->type)
                             ? DesignatesStaticObject(expr)
                             : IsConstantExpression(expr) ||
-                                  HasStaticAddress(expr);
+                                  HasStaticAddress(expr) ||
+                                  (TypeUsesLongDoubleRepresentation(
+                                       expr->type) &&
+                                   EvaluateLongDoubleExpression(
+                                       expr, &long_double_bits));
         if (!constant) {
           SemanticError(expr, "Expression is not a compile-time constant");
         }

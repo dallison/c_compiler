@@ -22,7 +22,11 @@ typedef unsigned id_t;
 #define __WNOTHREAD 0x20000000
 #define __WALL 0x40000000
 #define __WCLONE 0x80000000
+#if defined(__APPLE__)
+#define WCONTINUED 0x10
+#else
 #define WCONTINUED 8
+#endif
 #if defined(__DAVECC_DAVEOS__)
 #define WEXITED 4
 #endif
@@ -33,8 +37,15 @@ typedef unsigned id_t;
 #define WIFEXITED(status) (WTERMSIG(status) == 0)
 #define WIFSIGNALED(status) \
   (((signed char)(((status) & 0x7f) + 1) >> 1) > 0)
+#if defined(__APPLE__)
+// Darwin reports a continued child as stopped by SIGCONT.
+#define WIFSTOPPED(status) (((status) & 0x7f) == 0x7f && WSTOPSIG(status) != 0x13)
+#define WIFCONTINUED(status) \
+  (((status) & 0x7f) == 0x7f && WSTOPSIG(status) == 0x13)
+#else
 #define WIFSTOPPED(status) (((status) & 0xff) == 0x7f)
 #define WIFCONTINUED(status) ((status) == 0xffff)
+#endif
 
 #if defined(__DAVECC_DAVEOS__)
 typedef enum {

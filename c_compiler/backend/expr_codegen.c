@@ -2768,6 +2768,17 @@ static IRNode* GeneratePointerScale(Generator* gen, PtrScaleASTNode* node) {
   } else {
     int64_t size = node->ref_type->size;
     if (size == 1) {
+      // The index still needs widening: once retyped as the pointer, the add
+      // uses all 64 bits of a register whose upper half an `int` leaves
+      // unspecified.
+      if (node->scale_op == AST_OP(mult)) {
+        expr = WidenPointerIndex(gen, expr);
+      }
+      // Int constants are pooled, so retype a copy rather than the shared node.
+      if (IRIsConst(expr) && TypeIsIntegral(expr->type)) {
+        return GeneratorGetIntConstant(gen, result_type,
+                                       ((IRConstant*)expr)->value.ivalue);
+      }
       return IRSetType(expr, result_type);
     }
     if (node->scale_op == AST_OP(mult)) {

@@ -464,13 +464,18 @@ void CopyCXXBaseVirtualMembers(Struct* str) {
   }
 }
 
-static bool StructHasPolymorphicBase(Struct* str) {
+// True if the first polymorphic base of `str` is a non-virtual base at offset
+// 0, whose vptr `str` then shares (the primary base of Itanium C++ ABI 2.4).
+// Otherwise `str` needs its own vptr: a virtual call loads `__vptr` at offset 0
+// of the receiver's class, and a vtable installed in a virtual or secondary
+// base's vptr could not give its slots a single `this` adjustment.
+static bool StructHasPrimaryBase(Struct* str) {
   for (size_t i = 0; i < str->bases.length; i++) {
     CXXBaseSpecifier* base = str->bases.value.p[i];
     if (base->type != NULL && TypeIsStructOrUnion(base->type) &&
         base->type->info.struct_info != NULL &&
         base->type->info.struct_info->virtual_members.length > 0) {
-      return true;
+      return !base->is_virtual && base->byte_offset == 0;
     }
   }
   return false;
@@ -493,7 +498,7 @@ static TypeRecord* NewCXXVBPtrType(void) {
 
 void AddCXXVPtrMember(TypeParser* parser, Struct* str) {
   if (!CompilerIsCXX() || str->vptr_member != NULL ||
-      str->virtual_members.length == 0 || StructHasPolymorphicBase(str)) {
+      str->virtual_members.length == 0 || StructHasPrimaryBase(str)) {
     return;
   }
   int ptr_size = SizeofPointer();
@@ -595,11 +600,8 @@ static bool CXXVirtualNamesCompatible(StructMember* candidate,
   return StringEqualString(&candidate->symbol->name, &base_member->symbol->name);
 }
 
-static StructMember* FindCXXOverriderInHierarchy(Syntax* syntax, Struct* str,
-                                                 StructMember* base_member) {
-  if (str == NULL) {
-    return NULL;
-  }
+static StructMember* FindCXXDeclaredOverrider(Syntax* syntax, Struct* str,
+                                              StructMember* base_member) {
   for (size_t i = 0; i < str->members.length; i++) {
     StructMember* candidate = str->members.value.p[i];
     if (candidate == NULL || !candidate->is_member_function ||
@@ -617,33 +619,74 @@ static StructMember* FindCXXOverriderInHierarchy(Syntax* syntax, Struct* str,
       return candidate;
     }
   }
-  for (size_t i = 0; i < str->bases.length; i++) {
+  return NULL;
+}
+
+// The overrider of `base_member` declared on a base path from `str` (at
+// `offset` within `complete`) down to the `source` subobject at
+// `source_offset`; `*reaches` reports whether such a path exists.  Of the
+// overriders on different paths into a shared virtual base, the one in the
+// most derived class dominates ([class.virtual]/2): `Right::Name` overrides
+// `Module::Name` for `Diamond : Left, Right` even though `Left` comes first.
+static StructMember* FindCXXOverriderOnPath(Syntax* syntax, Struct* complete,
+                                            Struct* str, int offset,
+                                            Struct* source, int source_offset,
+                                            StructMember* base_member,
+                                            bool* reaches) {
+  bool is_source = str == source && offset == source_offset;
+  *reaches = is_source;
+  StructMember* found = NULL;
+  for (size_t i = 0; !is_source && i < str->bases.length; i++) {
     CXXBaseSpecifier* base = str->bases.value.p[i];
     if (base == NULL || base->type == NULL ||
         !TypeIsStructOrUnion(base->type) ||
         base->type->info.struct_info == NULL) {
       continue;
     }
-    StructMember* found = FindCXXOverriderInHierarchy(
-        syntax, base->type->info.struct_info, base_member);
-    if (found != NULL) {
-      return found;
+    int base_offset = offset + base->byte_offset;
+    if (base->is_virtual) {
+      CXXVirtualBaseInfo* info = FindCXXVirtualBaseInfo(complete, base->type);
+      if (info == NULL) {
+        continue;
+      }
+      base_offset = info->byte_offset;
+    }
+    bool base_reaches = false;
+    StructMember* base_found = FindCXXOverriderOnPath(
+        syntax, complete, base->type->info.struct_info, base_offset, source,
+        source_offset, base_member, &base_reaches);
+    if (!base_reaches) {
+      continue;
+    }
+    *reaches = true;
+    if (found == NULL ||
+        (base_found != NULL &&
+         StructHasBaseStruct(
+             base_found->symbol->type->info.function.cxx_member_owner,
+             found->symbol->type->info.function.cxx_member_owner, NULL))) {
+      found = base_found;
     }
   }
-  return NULL;
+  if (!*reaches) {
+    return NULL;
+  }
+  StructMember* declared = FindCXXDeclaredOverrider(syntax, str, base_member);
+  return declared != NULL ? declared : found;
 }
 
+// The final overrider of `base_member` for the vtable of the `source`
+// subobject at `source_offset` in `complete`.
 static StructMember* FindCXXFinalOverrider(Syntax* syntax, Struct* complete,
+                                           Struct* source, int source_offset,
                                            StructMember* base_member) {
   if (complete == NULL || base_member == NULL || base_member->symbol == NULL ||
       base_member->symbol->type == NULL) {
     return base_member;
   }
-  // Walk the whole complete-object hierarchy, not just its directly declared
-  // members: an intermediate base (e.g. `B` in `A <- B <- C`) may carry the
-  // final overrider that a grandbase-source subobject vtable must point at.
+  bool reaches = false;
   StructMember* overrider =
-      FindCXXOverriderInHierarchy(syntax, complete, base_member);
+      FindCXXOverriderOnPath(syntax, complete, complete, 0, source,
+                             source_offset, base_member, &reaches);
   return overrider != NULL ? overrider : base_member;
 }
 
@@ -652,25 +695,27 @@ static Symbol* RegisterCXXThisAdjustorThunk(TypeParser* parser, Symbol* target,
   if (adjustment == 0 || target == NULL) {
     return target;
   }
-  for (size_t i = 0; i < compiler->cxx_this_adjustor_thunks.length; i++) {
-    CXXThisAdjustorThunk* thunk = compiler->cxx_this_adjustor_thunks.value.p[i];
-    if (thunk->target == target && thunk->this_adjustment == adjustment) {
-      return thunk->thunk;
-    }
-  }
+  // Thunks are weak: the name must identify the target and the adjustment.
   String name;
   StringInit(&name, "__davecc_this_adjustor_");
   char suffix[64];
-  snprintf(suffix, sizeof(suffix), "%zu_%d_",
-           compiler->cxx_this_adjustor_thunks.length,
+  snprintf(suffix, sizeof(suffix), "%s%d_", adjustment < 0 ? "m" : "",
            adjustment < 0 ? -adjustment : adjustment);
   StringAppend(&name, suffix);
-  StringAppendString(&name, &target->name);
+  StringAppend(&name, SymbolAsmNameOrName(target));
   for (size_t i = 0; i < name.length; i++) {
     char ch = name.value[i];
     if (!((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
           (ch >= '0' && ch <= '9') || ch == '_')) {
       name.value[i] = '_';
+    }
+  }
+  for (size_t i = 0; i < compiler->cxx_this_adjustor_thunks.length; i++) {
+    CXXThisAdjustorThunk* thunk = compiler->cxx_this_adjustor_thunks.value.p[i];
+    if ((thunk->target == target && thunk->this_adjustment == adjustment) ||
+        StringEqualString(&thunk->thunk->name, &name)) {
+      StringDestruct(&name);
+      return thunk->thunk;
     }
   }
   Symbol* thunk_symbol =
@@ -690,6 +735,84 @@ static Symbol* RegisterCXXThisAdjustorThunk(TypeParser* parser, Symbol* target,
   return thunk_symbol;
 }
 
+// The vtable slot target for the destructor `member`: `member` itself, or for
+// one taking the hidden complete-object flag, a static function
+// `void entry(Owner* self) { self->Owner::~Owner(1); }`.
+static Symbol* CXXVTableSlotTarget(TypeParser* parser, StructMember* member) {
+  Symbol* destructor = member->symbol;
+  if (!CXXDestructorTakesCompleteObjectFlag(destructor->type)) {
+    return destructor;
+  }
+  String name;
+  StringInit(&name, "__davecc_complete_dtor_");
+  StringAppend(&name, SymbolAsmNameOrName(destructor));
+  for (size_t i = 0; i < name.length; i++) {
+    char ch = name.value[i];
+    if (!((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+          (ch >= '0' && ch <= '9') || ch == '_')) {
+      name.value[i] = '_';
+    }
+  }
+  for (size_t i = 0; i < compiler->cxx_complete_destructor_entries.length;
+       i++) {
+    CXXCompleteDestructorEntry* entry =
+        compiler->cxx_complete_destructor_entries.value.p[i];
+    if (entry->destructor == destructor ||
+        StringEqualString(&entry->entry->name, &name)) {
+      StringDestruct(&name);
+      return entry->entry;
+    }
+  }
+  Struct* owner = destructor->type->info.function.cxx_member_owner;
+  TypeRecord* owner_type = owner->tag_symbol->type;
+  SourceLocation location = parser->lex->current_token_location;
+  TypeRecord* func_type = NewFunctionTypeRecord();
+  TypeRecordChain(func_type, NewTypeRecordWithSize(kTypeVoid, kQualPlain));
+  Symbol* self = NewSymbol("__self",
+                           NewPointerTo(kQualPlain, TypeRecordCopy(owner_type)),
+                           STO(auto));
+  self->flags.is_argument = true;
+  self->flags.invented = true;
+  self->location = location;
+  self->value.arg_number = 0;
+  VectorAppend(&func_type->info.function.prototype, self);
+
+  Symbol* entry_symbol = NewSymbol(name.value, func_type, STO(static));
+  StringDestruct(&name);
+  entry_symbol->flags.invented = true;
+  entry_symbol->flags.is_defined = true;
+  entry_symbol->location = location;
+  func_type->info.function.symbol = entry_symbol;
+  func_type->info.function.definition = true;
+
+  ASTNode* receiver =
+      NewUnaryASTNode(AST_OP(contents), TypeRecordCopy(owner_type), location,
+                      NewIdentifierASTNode(self, location));
+  ASTNode* qualified = NewStructMemberASTNode(member, location);
+  qualified->flags |= kASTQualifiedName;
+  ((StructMemberASTNode*)qualified)->owner_type = TypeRecordCopy(owner_type);
+  Vector* actuals = NewVector();
+  VectorAppend(actuals, NewIntConstantASTNode(
+                            1, NewTypeRecordWithSize(kTypeInt, kQualPlain),
+                            location));
+  ASTNode* call = NewVectorASTNode(
+      AST_OP(call), NULL, location,
+      NewBinaryASTNode(AST_OP(dot), NULL, location, receiver, qualified),
+      actuals);
+  Vector* body = NewVector();
+  VectorAppend(body, NewExpressionStatementASTNode(call, location));
+  func_type->info.function.body = NewCompoundStatementASTNode(body, location);
+  SyntaxAddSymbol(parser->syntax, entry_symbol);
+
+  CXXCompleteDestructorEntry* entry =
+      malloc(sizeof(CXXCompleteDestructorEntry));
+  entry->entry = entry_symbol;
+  entry->destructor = destructor;
+  entry->compiled = false;
+  VectorAppend(&compiler->cxx_complete_destructor_entries, entry);
+  return entry_symbol;
+}
+
 static TypeRecord* NewCXXVBTableType(size_t slots) {
   TypeRecord* entry_type = NewTypeRecordWithSize(kTypeInt, kQualPlain);
   TypeRecord* array_type =
@@ -699,26 +822,87 @@ static TypeRecord* NewCXXVBTableType(size_t slots) {
   return array_type;
 }
 
-void UpdateCXXAbstractStatus(Struct* str) {
-  str->is_abstract = false;
-  if (!CompilerIsCXX()) {
-    return;
+bool CXXStructHasPureVirtualMember(Struct* str) {
+  if (!CompilerIsCXX() || str == NULL) {
+    return false;
   }
   for (size_t i = 0; i < str->virtual_members.length; i++) {
     StructMember* member = str->virtual_members.value.p[i];
     if (member != NULL && member->symbol != NULL &&
         TypeIsFunction(member->symbol->type) &&
         member->symbol->type->info.function.is_pure_virtual) {
-      str->is_abstract = true;
-      return;
+      return true;
     }
   }
+  return false;
+}
+
+void UpdateCXXAbstractStatus(Struct* str) {
+  str->is_abstract = CXXStructHasPureVirtualMember(str);
+}
+
+// Finds, along a base path from `str` at `offset` within `complete` down to the
+// `source` subobject at `source_offset`, the offset of the `owner` subobject on
+// that path (`owner_offset` is -1 until the path reaches `owner`).  Virtual
+// bases sit at their offsets in `complete`.
+static bool CXXFindOwnerOffsetOnPath(Struct* complete, Struct* str, int offset,
+                                     Struct* source, int source_offset,
+                                     Struct* owner, int owner_offset,
+                                     int* out) {
+  if (str == owner) {
+    owner_offset = offset;
+  }
+  if (str == source && offset == source_offset) {
+    if (owner_offset < 0) {
+      return false;
+    }
+    *out = owner_offset;
+    return true;
+  }
+  for (size_t i = 0; i < str->bases.length; i++) {
+    CXXBaseSpecifier* base = str->bases.value.p[i];
+    if (base->type == NULL || !TypeIsStructOrUnion(base->type) ||
+        base->type->info.struct_info == NULL) {
+      continue;
+    }
+    int base_offset = offset + base->byte_offset;
+    if (base->is_virtual) {
+      CXXVirtualBaseInfo* info = FindCXXVirtualBaseInfo(complete, base->type);
+      if (info == NULL) {
+        continue;
+      }
+      base_offset = info->byte_offset;
+    }
+    if (CXXFindOwnerOffsetOnPath(complete, base->type->info.struct_info,
+                                 base_offset, source, source_offset, owner,
+                                 owner_offset, out)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// The `this` adjustment for the vtable of the `source` subobject at
+// `source_offset` in `complete` to reach final overrider `overrider`, which
+// expects the subobject of its own class through which `source` is inherited.
+static int CXXThisAdjustmentForOverrider(Struct* complete, Struct* source,
+                                         int source_offset,
+                                         StructMember* overrider) {
+  Struct* owner = overrider->symbol->type->info.function.cxx_member_owner;
+  int owner_offset = 0;
+  if (owner != NULL &&
+      CXXFindOwnerOffsetOnPath(complete, complete, 0, source, source_offset,
+                               owner, -1, &owner_offset)) {
+    return owner_offset - source_offset;
+  }
+  return owner == complete ? -source_offset : 0;
 }
 
 static Symbol* RegisterCXXVTableForSubobject(TypeParser* parser,
                                              Struct* complete,
                                              Struct* source,
-                                             int source_offset) {
+                                             int source_offset,
+                                             bool in_virtual_base) {
   if (!CompilerIsCXX() || complete == NULL || source == NULL ||
       source->virtual_members.length == 0 || complete->tag_name == NULL ||
       source->tag_name == NULL) {
@@ -810,7 +994,8 @@ static Symbol* RegisterCXXVTableForSubobject(TypeParser* parser,
 
   for (size_t i = 0; i < source->virtual_members.length; i++) {
     StructMember* member = source->virtual_members.value.p[i];
-    member = FindCXXFinalOverrider(parser->syntax, complete, member);
+    member = FindCXXFinalOverrider(parser->syntax, complete, source,
+                                   source_offset, member);
     if (member == NULL || member->symbol == NULL) {
       continue;
     }
@@ -826,12 +1011,10 @@ static Symbol* RegisterCXXVTableForSubobject(TypeParser* parser,
       }
     } else {
       init->type = kInitTypeSymbol;
-      int adjustment = member->symbol->type->info.function.cxx_member_owner ==
-                               complete
-                           ? -source_offset
-                           : 0;
-      init->value.symbol =
-          RegisterCXXThisAdjustorThunk(parser, member->symbol, adjustment);
+      int adjustment = CXXThisAdjustmentForOverrider(complete, source,
+                                                     source_offset, member);
+      init->value.symbol = RegisterCXXThisAdjustorThunk(
+          parser, CXXVTableSlotTarget(parser, member), adjustment);
     }
     VectorAppend(&var->initializers, init);
   }
@@ -841,6 +1024,7 @@ static Symbol* RegisterCXXVTableForSubobject(TypeParser* parser,
   info->source = source;
   info->source_offset = source_offset;
   info->symbol = symbol;
+  info->in_virtual_base = in_virtual_base;
   VectorAppend(&complete->vtable_symbols, info);
   return symbol;
 }
@@ -848,12 +1032,14 @@ static Symbol* RegisterCXXVTableForSubobject(TypeParser* parser,
 static void RegisterCXXVSubobjectTables(TypeParser* parser,
                                         Struct* complete,
                                         Struct* source,
-                                        int source_offset) {
+                                        int source_offset,
+                                        bool in_virtual_base) {
   if (source == NULL) {
     return;
   }
   if (source->virtual_members.length > 0) {
-    RegisterCXXVTableForSubobject(parser, complete, source, source_offset);
+    RegisterCXXVTableForSubobject(parser, complete, source, source_offset,
+                                  in_virtual_base);
   }
   for (size_t i = 0; i < source->bases.length; i++) {
     CXXBaseSpecifier* base = source->bases.value.p[i];
@@ -863,7 +1049,8 @@ static void RegisterCXXVSubobjectTables(TypeParser* parser,
       continue;
     }
     RegisterCXXVSubobjectTables(parser, complete, base->type->info.struct_info,
-                                source_offset + base->byte_offset);
+                                source_offset + base->byte_offset,
+                                in_virtual_base);
   }
 }
 
@@ -872,7 +1059,14 @@ void RegisterCXXVTable(TypeParser* parser, Struct* str) {
       str->virtual_members.length == 0 || str->tag_name == NULL) {
     return;
   }
-  RegisterCXXVSubobjectTables(parser, str, str, 0);
+  RegisterCXXVSubobjectTables(parser, str, str, 0, false);
+  for (size_t i = 0; i < str->virtual_bases.length; i++) {
+    CXXVirtualBaseInfo* base = str->virtual_bases.value.p[i];
+    if (base->type != NULL && TypeIsStructOrUnion(base->type)) {
+      RegisterCXXVSubobjectTables(parser, str, base->type->info.struct_info,
+                                  base->byte_offset, true);
+    }
+  }
 }
 
 static Symbol* RegisterCXXVBTableForSubobject(TypeParser* parser,
@@ -1037,9 +1231,20 @@ static bool CXXOverrideParameterTypesCompatible(Syntax* syntax, TypeRecord* a,
                                     allow_dependent);
 }
 
+bool CXXDestructorTakesCompleteObjectFlag(TypeRecord* func) {
+  return func != NULL && TypeIsFunction(func) &&
+         func->info.function.is_destructor &&
+         StructHasVirtualBases(func->info.function.cxx_member_owner);
+}
+
 static bool CXXMemberFunctionSignaturesMatch(Syntax* syntax, TypeRecord* a,
                                              TypeRecord* b,
                                              bool allow_dependent) {
+  // Only the hidden complete-object flag can tell destructors' types apart.
+  if (TypeIsFunction(a) && TypeIsFunction(b) &&
+      a->info.function.is_destructor && b->info.function.is_destructor) {
+    return true;
+  }
   if (!TypeIsFunction(a) || !TypeIsFunction(b) ||
       !CXXOverrideTypesCompatible(syntax, a->next, b->next, allow_dependent) ||
       a->info.function.is_const_member != b->info.function.is_const_member ||
@@ -1192,6 +1397,31 @@ int CXXBaseOffsetForMember(Struct* str, StructMember* member) {
   return 0;
 }
 
+static bool CXXHasNonVirtualBasePath(Struct* from, Struct* to) {
+  if (from == to) {
+    return true;
+  }
+  for (size_t i = 0; from != NULL && i < from->bases.length; i++) {
+    CXXBaseSpecifier* base = from->bases.value.p[i];
+    if (!base->is_virtual && base->type != NULL &&
+        TypeIsStructOrUnion(base->type) &&
+        CXXHasNonVirtualBasePath(base->type->info.struct_info, to)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// True if an override of `overridden` needs a new slot in `str`'s own vtable
+// (Itanium C++ ABI 2.5.2).  Sharing the base's slot works only when `str`
+// shares the vptr of a primary base and reaches the base at a fixed offset;
+// a virtual base has none, so its vtable reaches the override through a thunk.
+static bool CXXOverrideNeedsOwnSlot(Struct* str, StructMember* overridden) {
+  Struct* owner = overridden->symbol->type->info.function.cxx_member_owner;
+  return owner != NULL && (!StructHasPrimaryBase(str) ||
+                           !CXXHasNonVirtualBasePath(str, owner));
+}
+
 void RegisterCXXVirtualMember(TypeParser* parser, Struct* str,
                                      StructMember* member) {
   if (!CompilerIsCXX() || str == NULL || member == NULL ||
@@ -1234,9 +1464,22 @@ void RegisterCXXVirtualMember(TypeParser* parser, Struct* str,
       StringDestruct(&suffix);
     }
     func->info.function.is_virtual = true;
-    func->info.function.virtual_index =
-        override->symbol->type->info.function.virtual_index;
-    member->cxx_vcall_offset = CXXBaseOffsetForMember(str, override);
+    if (CXXOverrideNeedsOwnSlot(str, override)) {
+      bool registered =
+          func->info.function.virtual_index >= 0 &&
+          (size_t)func->info.function.virtual_index <
+              str->virtual_members.length &&
+          str->virtual_members.value.p[func->info.function.virtual_index] ==
+              member;
+      if (!registered) {
+        func->info.function.virtual_index = -1;
+      }
+      member->cxx_vcall_offset = 0;
+    } else {
+      func->info.function.virtual_index =
+          override->symbol->type->info.function.virtual_index;
+      member->cxx_vcall_offset = CXXBaseOffsetForMember(str, override);
+    }
   }
   if (func->info.function.is_final && !func->info.function.is_virtual) {
     String suffix;
@@ -1257,11 +1500,6 @@ void RegisterCXXVirtualMember(TypeParser* parser, Struct* str,
   if (!func->info.function.is_virtual) {
     return;
   }
-  if (func->info.function.virtual_index < 0) {
-    func->info.function.virtual_index = (int)str->virtual_members.length;
-    VectorAppend(&str->virtual_members, member);
-    return;
-  }
   // CopyCXXBaseVirtualMembers concatenates every base vtable, and each base
   // numbers its slots from zero.  An override of a non-primary base shares
   // that index with a primary-base slot, so writing by index would clobber
@@ -1273,6 +1511,14 @@ void RegisterCXXVirtualMember(TypeParser* parser, Struct* str,
         VectorSet(&str->virtual_members, i, member);
       }
     }
+  }
+  if (func->info.function.virtual_index < 0) {
+    func->info.function.virtual_index = (int)str->virtual_members.length;
+    VectorAppend(&str->virtual_members, member);
+    return;
+  }
+  if (override != NULL && CXXOverrideNeedsOwnSlot(str, override)) {
+    return;
   }
   if (member->cxx_vcall_offset != 0) {
     return;

@@ -3,8 +3,10 @@
 // new-expressions whose type-id is a pointer or an array type ([expr.new]):
 // `new int*(&g)` initializes the pointer (its declarator has no parentheses,
 // so `(&g)` is the initializer), and `new int*[2]` or `new A` for an array
-// typedef A is an array new, with the element count ahead of the elements as
-// delete[] expects.  A const object is initialized, not assigned.
+// typedef A is an array new that delete[] releases.  Only an element type
+// with a non-trivial destructor stores the element count ahead of the
+// elements (Itanium C++ ABI 2.7).  A const object is initialized, not
+// assigned.
 #include <cstdlib>
 #include <new>
 
@@ -52,7 +54,7 @@ int main() {
   delete[] ca;
 
   int** ps = new int*[2];
-  if (last_new == ps) return 3;
+  if (last_new != ps) return 3;
   delete[] ps;
   if (last_delete != last_new) return 4;
   int a = 1, b = 2;
@@ -71,7 +73,7 @@ int main() {
   if (last_delete != last_new) return 9;
 
   C* c = new C2;
-  if (c[1].v != 1) return 10;
+  if ((void*)c == last_new || c[1].v != 1) return 10;
   delete[] c;
   if (last_delete != last_new || destroyed != 2) return 11;
   return 0;

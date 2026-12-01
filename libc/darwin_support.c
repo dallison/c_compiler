@@ -1,6 +1,7 @@
 // Host-libSystem shims for the Darwin Mach-O libc.  Static destructors
 // go through __cxa_atexit; .eh_frame is found through the Mach-O header.
 
+#include <dlfcn.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -60,19 +61,23 @@ void __davecc_atexit_unlock(unsigned int* lock) {
   (void)lock;
 }
 
-extern char _mh_execute_header[];
 unsigned char* getsectiondata(const void* header, const char* segment,
                               const char* section, unsigned long* size);
 
 // The Mach-O writer stores davecc's .eh_frame records as __TEXT,__dcc_eh_frame
-// in the executable; getsectiondata returns them at the slid address.  It only
+// in each image; getsectiondata returns them at the slid address.  It only
 // walks the load commands, so no cache is kept that racing throwers would need
-// to synchronize on.
+// to synchronize on.  The records searched are those of the image this runtime
+// is linked into: the executable, or a shared library carrying its own copy.
 void __davecc_darwin_eh_frame_range(const uint8_t** start,
                                     const uint8_t** end) {
   unsigned long size = 0;
-  const uint8_t* data = getsectiondata(_mh_execute_header, "__TEXT",
-                                       "__dcc_eh_frame", &size);
+  Dl_info info;
+  const uint8_t* data = NULL;
+  if (dladdr((const void*)&__davecc_darwin_eh_frame_range, &info) != 0 &&
+      info.dli_fbase != NULL) {
+    data = getsectiondata(info.dli_fbase, "__TEXT", "__dcc_eh_frame", &size);
+  }
   *start = data;
   *end = data != NULL ? data + size : NULL;
 }

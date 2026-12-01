@@ -170,5 +170,10 @@ int strfroml(char* restrict output, size_t count,
 }
 #endif
 
+#if defined(__APPLE__)
+// The macOS SDK's <stdlib.h> declares waitpid() via <sys/wait.h>.
+#include <sys/wait.h>
+#endif
+
 #endif /* __DAVECC__ */
 #endif /* stdlib_h */

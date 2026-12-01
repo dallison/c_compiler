@@ -189,9 +189,14 @@ bool IntrinsicAvailableOnCurrentTarget(
 }
 
 
-// Recognizes table-driven builtins and the compiler type-trait builtin family.
+static CXXTypeTraitKind TypeTraitKindFromName(const char* name);
+
+// Names that ParseFunctionCall turns into builtins rather than calls:
+// table-driven builtins, the type-trait builtins, offsetof and bit_cast.
 bool IsBuiltinCallName(const char* name) {
-  if (GetIntrinsic(name) != NULL) {
+  if (GetIntrinsic(name) != NULL || (int)TypeTraitKindFromName(name) >= 0 ||
+      strcmp(name, "__builtin_offsetof") == 0 ||
+      strcmp(name, "__builtin_bit_cast") == 0) {
     return true;
   }
   return strncmp(name, "__davecc_is_", 12) == 0;

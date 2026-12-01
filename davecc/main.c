@@ -753,6 +753,26 @@ static bool ValidateNativeObjectRequest(Vector* compiler_options) {
   return true;
 }
 
+// The number of operands of an ld64 option the native Darwin link forwards, or
+// -1 for an argument it does not forward this way.
+static int DarwinLinkerOptionArity(const char* arg) {
+  static const struct {
+    const char* name;
+    int arity;
+  } kOptions[] = {
+      {"-undefined", 1},     {"-install_name", 1},
+      {"-rpath", 1},         {"-force_load", 1},
+      {"-exported_symbols_list", 1},
+      {"-dead_strip", 0},    {"-headerpad_max_install_names", 0},
+  };
+  for (size_t i = 0; i < sizeof(kOptions) / sizeof(kOptions[0]); i++) {
+    if (strcmp(arg, kOptions[i].name) == 0) {
+      return kOptions[i].arity;
+    }
+  }
+  return -1;
+}
+
 static String* NativeDarwinLink(int argc, char** argv) {
   char cc_path[PATH_MAX];
   if (!FindProgramOnPath("cc", cc_path, sizeof(cc_path)) &&
@@ -763,6 +783,8 @@ static String* NativeDarwinLink(int argc, char** argv) {
 
   Vector native_args = {0};
   VectorInit(&native_args);
+  Vector owned_args = {0};  // String* built for native_args.
+  VectorInit(&owned_args);
   VectorAppend(&native_args, cc_path);
   VectorAppend(&native_args, (void*)"-arch");
   VectorAppend(&native_args, (void*)"arm64");
@@ -793,6 +815,23 @@ static String* NativeDarwinLink(int argc, char** argv) {
                StartsWithCString(arg, "-Wl,") ||
                strcmp(arg, "-shared") == 0) {
       VectorAppend(&native_args, (void*)arg);
+    } else if (DarwinLinkerOptionArity(arg) >= 0) {
+      // The driver split `-Wl,-undefined,dynamic_lookup` into separate
+      // linker arguments; hand ld64 the option and its operand together.
+      int arity = DarwinLinkerOptionArity(arg);
+      if (i + arity >= argc) {
+        fprintf(stderr, "%s needs a value\n", arg);
+        ok = false;
+        break;
+      }
+      String* wl = NewString("-Wl,");
+      StringAppend(wl, arg);
+      for (int k = 0; k < arity; k++) {
+        StringAppendChar(wl, ',');
+        StringAppend(wl, argv[++i]);
+      }
+      VectorAppend(&owned_args, wl);
+      VectorAppend(&native_args, wl->value);
     } else if (arg[0] == '-') {
       continue;
     } else {
@@ -832,6 +871,8 @@ static String* NativeDarwinLink(int argc, char** argv) {
     }
   }
   VectorDestruct(&native_args);
+  VectorDestructWithContents(&owned_args, (VectorElementDestructor)StringDelete,
+                             /*free_element=*/false);
   return result;
 }
 

@@ -3366,6 +3366,7 @@ darwin_libc_archive(
         "libc/ftoa.c",
         "libc/gxx_personality.c",
         "libc/itoa_int.c",
+        "libc/itoa_long.c",
         "libc/itoa_longlong.c",
         "libc/itoa_ptr.c",
         "libc/lsda.c",

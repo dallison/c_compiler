@@ -167,8 +167,13 @@ static bool DeduceFunctionTemplateStructMembers(Vector* args,
                                                 size_t explicit_arg_count,
                                                 TypeRecord* formal,
                                                 TypeRecord* actual);
+static bool DeduceFunctionTemplateStructMemberList(Vector* args,
+                                                   size_t explicit_arg_count,
+                                                   Struct* formal_struct,
+                                                   Struct* actual_struct);
 void MaxTemplateParameterIndexInArgument(TemplateArgument* arg,
                                          int* max_index);
+static void MaxTemplateParameterIndexInType(TypeRecord* type, int* max_index);
 static bool ClassTemplateArgumentPatternMatches(Vector* bindings,
                                                   TemplateArgument* pattern,
                                                   TemplateArgument* actual);
@@ -4506,7 +4511,16 @@ static Symbol* InstantiateSimpleFunctionTemplateUnchecked(
     SymbolDelete(symbol);
     return existing;
   }
-  if (PendingTemplateInstantiationHasAsmName(SymbolAsmName(symbol))) {
+  Symbol* pending =
+      CompilerPendingTemplateInstantiationDefinition(SymbolAsmName(symbol));
+  if (pending != NULL) {
+    // The specialization was already instantiated through another symbol for
+    // this template.  Use it: a bodiless stand-in cannot deduce an `auto`
+    // return type or be constant-evaluated.
+    if (pending->type != NULL && TypeIsFunction(pending->type)) {
+      SymbolDelete(symbol);
+      return pending;
+    }
     symbol->type->info.function.definition = true;
     symbol->flags.is_defined = true;
     AppendFunctionTemplateInstantiation(templ, symbol);
@@ -5064,8 +5078,32 @@ static bool DeduceFunctionTemplateOneTemplateArgument(Vector* args,
   if (formal_arg->kind == kTemplateParameterType) {
     int index = -1;
     if (TypeIsTemplateParameterPlaceholder(formal_arg->type, &index)) {
-      return SetDeducedFunctionTemplateTypeArgumentPreserveQualifiers(
-          args, explicit_arg_count, index, actual_arg->type);
+      // Template arguments match exactly: `Message<const M>` against
+      // `Message<const Answer>` deduces M = Answer, and against
+      // `Message<Answer>` deduces nothing.
+      Qualifiers pattern_cv =
+          GetQualifiers(formal_arg->type) & (kQualConst | kQualVolatile);
+      if (pattern_cv == 0 || actual_arg->type == NULL) {
+        return SetDeducedFunctionTemplateTypeArgumentPreserveQualifiers(
+            args, explicit_arg_count, index, actual_arg->type);
+      }
+      Qualifiers actual_quals = GetQualifiers(actual_arg->type);
+      if ((actual_quals & pattern_cv) != pattern_cv) {
+        return false;
+      }
+      TypeRecord* remainder;
+      if (TypeRecordCanIntern(actual_arg->type)) {
+        remainder = TypeRecordInternQualified(actual_arg->type,
+                                              actual_quals & ~pattern_cv);
+      } else {
+        remainder = TypeRecordCalculateSize(
+            TypeRecordCloneSpine(actual_arg->type));
+        SetQualifiers(remainder, actual_quals & ~pattern_cv);
+      }
+      bool ok = SetDeducedFunctionTemplateTypeArgumentPreserveQualifiers(
+          args, explicit_arg_count, index, remainder);
+      TypeRecordDelete(remainder);
+      return ok;
     }
     // [temp.deduct.type]: a type named by a qualified-id whose nested-name-
     // specifier is dependent (`typename basic_string<CharT>::const_iterator`)
@@ -6725,6 +6763,20 @@ static bool DeduceFunctionTemplateCallArgument(Vector* args,
     non_deduced_member = TemplateArgumentHasDependentMemberName(
         specialization_args->value.p[i]);
   }
+  /* [temp.arg.explicit]/7: a parameter whose template parameters were all
+   * explicitly specified does not participate in deduction; the argument is
+   * implicitly converted instead.  `Reg<Msg>(cb)` passes a capturing lambda
+   * to `std::function<size_t(Msg&)>` even when Reg has a defaulted trailing
+   * parameter left to complete.  Explicit arguments occupy the leading
+   * indices, so it suffices that the highest index mentioned is among them. */
+  if (!non_deduced_member) {
+    int max_mentioned = -1;
+    MaxTemplateParameterIndexInType(formal, &max_mentioned);
+    max_mentioned = DeductionArgumentIndex(max_mentioned);
+    if (max_mentioned >= 0 && (size_t)max_mentioned < explicit_arg_count) {
+      return true;
+    }
+  }
   int placeholder_index = -1;
   // [temp.deduct.call]/3: only an rvalue reference to a cv-unqualified
   // template parameter is a forwarding reference; `const T&&` is not.
@@ -6790,7 +6842,44 @@ static bool DeduceFunctionTemplateStructMembers(Vector* args,
   }
   Struct* formal_struct = formal->info.struct_info;
   Struct* actual_struct = actual->info.struct_info;
+  // Specializations of two different class templates never match, however
+  // alike their members (`ZeroCopyPublisher<M, C>` against
+  // `SerializingPublisher<Q, L, S>`, both holding a `callback_` that names
+  // their own class).
+  Symbol* formal_origin = ClassTemplateOriginOf(formal);
+  Symbol* actual_origin = ClassTemplateOriginOf(actual);
+  if (formal_origin != NULL && actual_origin != NULL &&
+      !ClassTemplateOriginMatches(formal_origin, actual_origin) &&
+      !CXXExplicitSpecializationMatchesPrimary(actual, formal_origin)) {
+    return false;
+  }
+  // A member that refers back to a pair already being matched (`Node<T>*
+  // next`) adds nothing; treat it as matching rather than recursing forever.
+  enum { kMaxStructDeductionDepth = 64 };
+  static Struct* in_progress[kMaxStructDeductionDepth][2];
+  static int in_progress_depth = 0;
+  for (int i = 0; i < in_progress_depth; i++) {
+    if (in_progress[i][0] == formal_struct &&
+        in_progress[i][1] == actual_struct) {
+      return true;
+    }
+  }
+  if (in_progress_depth >= kMaxStructDeductionDepth) {
+    return false;
+  }
+  in_progress[in_progress_depth][0] = formal_struct;
+  in_progress[in_progress_depth][1] = actual_struct;
+  in_progress_depth++;
+  bool ok = DeduceFunctionTemplateStructMemberList(args, explicit_arg_count,
+                                                   formal_struct, actual_struct);
+  in_progress_depth--;
+  return ok;
+}
 
+static bool DeduceFunctionTemplateStructMemberList(Vector* args,
+                                                   size_t explicit_arg_count,
+                                                   Struct* formal_struct,
+                                                   Struct* actual_struct) {
   // Only non-static data members (and nested types) participate in deduction;
   // member functions and static members never contribute a deduced argument.
   // The two sides may legitimately differ in their member-function/static-member

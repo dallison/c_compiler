@@ -847,8 +847,19 @@ bool SyntaxCurrentTokenStartsQualifiedName(Syntax* syntax) {
   if (!LexLookingAt(syntax->lex, TOK(identifier))) {
     return false;
   }
+  // A namespace name begins a qualified name only before `::`.  Without one it
+  // is some other entity: a data member `pb` hides protobuf's `namespace pb`
+  // in `pb->metadata = 0;`.
   if (FindNamespaceChildInScope(syntax, &syntax->lex->spelling) != NULL) {
-    return true;
+    LexCheckpoint namespace_checkpoint;
+    LexCheckpointSave(syntax->lex, &namespace_checkpoint);
+    LexNextToken(syntax->lex);
+    bool followed_by_scope = LexLookingAt(syntax->lex, TOK(coloncolon));
+    LexCheckpointRestore(syntax->lex, &namespace_checkpoint);
+    LexCheckpointDestruct(&namespace_checkpoint);
+    if (followed_by_scope) {
+      return true;
+    }
   }
   if (!CompilerIsCXX()) {
     return false;

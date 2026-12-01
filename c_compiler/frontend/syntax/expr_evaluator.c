@@ -305,8 +305,47 @@ static bool FloatingToInteger(double value, int64_t* result) {
   return true;
 }
 
+static bool EvaluatesAsLongDouble(ASTNode* node) {
+  return node != NULL && node->type != NULL &&
+         TypeUsesLongDoubleRepresentation(node->type);
+}
+
+bool EvaluateLongDoubleAsDoubleInContext(ConstEvalContext* ctx, ASTNode* node,
+                                         double* result) {
+  FPBits bits;
+  if (!EvaluateLongDoubleBits(ctx, node, &bits)) {
+    return false;
+  }
+  *result = FPBitsToF64(bits, LongDoubleEvalFormat());
+  return true;
+}
+
+static bool LongDoubleToInteger(ConstEvalContext* ctx, ASTNode* node,
+                                int64_t* result) {
+  FPBits bits;
+  if (!EvaluateLongDoubleBits(ctx, node, &bits)) {
+    return false;
+  }
+  int format = LongDoubleEvalFormat();
+  double approx = FPBitsToF64(bits, format);
+  int64_t unused;
+  if (!FloatingToInteger(approx, &unused)) {
+    return false;
+  }
+  *result = approx >= 9223372036854775808.0
+                ? (int64_t)FPBitsToU64(bits, format)
+                : FPBitsToI64(bits, format);
+  return true;
+}
+
 bool EvaluateTruthInContext(ConstEvalContext* ctx, ASTNode* node,
                             int64_t* result) {
+  FPBits long_double_bits;
+  if (EvaluatesAsLongDouble(node) &&
+      EvaluateLongDoubleBits(ctx, node, &long_double_bits)) {
+    *result = !FPIsZero(long_double_bits, LongDoubleEvalFormat());
+    return true;
+  }
   if (EvaluatesAsHostFloating(node)) {
     double value;
     if (!EvaluateFloatingPointExpressionInContext(ctx, node, &value)) {
@@ -350,6 +389,9 @@ bool EvaluateIntegerExpressionInContext(ConstEvalContext* ctx,
     double value;
     return EvaluateFloatingPointExpressionInContext(ctx, node, &value) &&
            FloatingToInteger(value, result);
+  }
+  if (EvaluatesAsLongDouble(node) && LongDoubleToInteger(ctx, node, result)) {
+    return true;
   }
   ConstantASTNode* const_node = (ConstantASTNode*)node;
   IdentifierASTNode* id_node = (IdentifierASTNode*)node;
@@ -1294,10 +1336,31 @@ static bool EvaluateLongDoubleBits(ConstEvalContext* ctx, ASTNode* node,
   }
   if (node->op == AST_OP(identifier)) {
     IdentifierASTNode* id = (IdentifierASTNode*)node;
+    double value;
+    // Constexpr bindings (parameters and locals of the function being
+    // evaluated) are carried as host doubles.
+    if (id->symbol != NULL &&
+        ConstexprBindingAsFloating(ctx, id->symbol, &value)) {
+      *bits = FPBitsFromF64(value, format);
+      return true;
+    }
     if (id->symbol == NULL || !id->symbol->flags.value_set) {
       return false;
     }
     *bits = FPBitsFromF64(id->symbol->value.fvalue, format);
+    return true;
+  }
+  if (node->op == AST_OP(dot) || node->op == AST_OP(arrow) ||
+      node->op == AST_OP(subscript) || node->op == AST_OP(contents)) {
+    double value;
+    bool ok = node->op == AST_OP(contents)
+                  ? ConstexprEvaluatePointerDereferenceAsFloating(ctx, node,
+                                                                  &value)
+                  : ConstexprEvaluateObjectAccessAsFloating(ctx, node, &value);
+    if (!ok) {
+      return false;
+    }
+    *bits = FPBitsFromF64(value, format);
     return true;
   }
   if (node->op == AST_OP(plus) || node->op == AST_OP(minus) ||
@@ -1620,6 +1683,9 @@ static bool EvaluateFloatingPointValueInContext(ConstEvalContext* ctx,
       if (c->kind == kCastBit) {
         return ConstexprEvaluateBitCastAsFloating(ctx, node, result);
       }
+      if (EvaluatesAsLongDouble(c->expr)) {
+        return EvaluateLongDoubleAsDoubleInContext(ctx, c->expr, result);
+      }
       if (EvaluateFloatingPointExpressionInContext(ctx, c->expr, &left)) {
         *result = left;
         return true;
@@ -1627,13 +1693,25 @@ static bool EvaluateFloatingPointValueInContext(ConstEvalContext* ctx,
       break;
     }
 
+    case AST_OP(ld2f):
+    case AST_OP(ld2d):
+      if (EvaluatesAsLongDouble(unary_node->sub)) {
+        // The float result is rounded by the caller, from this double.
+        return EvaluateLongDoubleAsDoubleInContext(ctx, unary_node->sub, result);
+      }
+      if (EvaluateFloatingPointExpressionInContext(ctx, unary_node->sub,
+                                                   &left)) {
+        *result = node->op == AST_OP(ld2f) ? (float)left : left;
+        return true;
+      }
+      break;
+
       EVAL_UNARY_OP(b2f, (float))
       EVAL_UNARY_OP(i2f, (float))
       EVAL_UNARY_OP(s2f, (float))
       EVAL_UNARY_OP(l2f, (float))
       EVAL_UNARY_OP(ll2f, (float))
       EVAL_UNARY_OP(d2f, (float))
-      EVAL_UNARY_OP(ld2f, (float))
 
  
       EVAL_UNARY_OP(b2d, (double))
@@ -1642,7 +1720,6 @@ static bool EvaluateFloatingPointValueInContext(ConstEvalContext* ctx,
       EVAL_UNARY_OP(l2d, (double))
       EVAL_UNARY_OP(ll2d, (double))
       EVAL_UNARY_OP(f2d, (double))
-      EVAL_UNARY_OP(ld2d, (double))
 
       EVAL_UNARY_OP(b2ld, (double))
       EVAL_UNARY_OP(i2ld, (double))

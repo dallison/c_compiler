@@ -227,14 +227,29 @@ static bool QualifierNamesBaseClass(Syntax* syntax,
   return same_class;
 }
 
+static ASTNode* NewQualifiedBaseMemberAccessFromThisSymbol(
+    Syntax* syntax, FullyQualifiedIdentifier* name, Symbol* this_symbol);
+
 // Builds this->Base::member when a qualified name selects a base-class member.
+// Inside a lambda the closure has no bases; `Base::member` then names a member
+// of the enclosing class through its captured `this`.
 ASTNode* NewQualifiedBaseMemberAccessFromThis(
     Syntax* syntax, FullyQualifiedIdentifier* name) {
   if (!CompilerIsCXX() || name == NULL || !name->is_qualified ||
       name->components.length < 2) {
     return NULL;
   }
-  Symbol* this_symbol = FindThisSymbol(syntax);
+  ASTNode* access = NewQualifiedBaseMemberAccessFromThisSymbol(
+      syntax, name, FindThisSymbol(syntax));
+  if (access == NULL && lambda_enclosing_this != NULL) {
+    access = NewQualifiedBaseMemberAccessFromThisSymbol(syntax, name,
+                                                        lambda_enclosing_this);
+  }
+  return access;
+}
+
+static ASTNode* NewQualifiedBaseMemberAccessFromThisSymbol(
+    Syntax* syntax, FullyQualifiedIdentifier* name, Symbol* this_symbol) {
   if (this_symbol == NULL || this_symbol->type == NULL ||
       !TypeIsStructOrUnionPointer(this_symbol->type) ||
       this_symbol->type->next == NULL ||
@@ -401,6 +416,43 @@ ASTNode* NewStaticMemberReference(Syntax* syntax,
     ref->flags |= kASTQualifiedName;
   }
   return ref;
+}
+
+
+// Inside a static member function (no `this`), an unqualified call names the
+// class's member function set, whose head may be non-static
+// (`bool IsDonated() const;` then `static bool IsDonated(const T&);`).  Only a
+// static overload can be called, so reference one; overload resolution then
+// gathers the other static overloads from the member list.
+ASTNode* NewStaticMemberFunctionOverloadReference(
+    Syntax* syntax, FullyQualifiedIdentifier* name) {
+  if (!CompilerIsCXX() || name->is_qualified || FindThisSymbol(syntax) != NULL ||
+      compiler->current_function == NULL ||
+      !TypeIsFunction(compiler->current_function)) {
+    return NULL;
+  }
+  Struct* owner = compiler->current_function->info.function.cxx_member_owner;
+  if (owner == NULL) {
+    return NULL;
+  }
+  String member_name;
+  StringInit(&member_name, FullyQualifiedIdentifierLast(name));
+  StructMember* head = FindStructMember(owner, &member_name);
+  StringDestruct(&member_name);
+  if (head == NULL || !head->is_member_function || head->is_static) {
+    return NULL;
+  }
+  for (StructMember* overload = head->overload_next; overload != NULL;
+       overload = overload->overload_next) {
+    if (overload->is_static && overload->is_member_function &&
+        overload->symbol != NULL) {
+      ASTNode* ref = NewIdentifierASTNode(overload->symbol,
+                                          syntax->lex->current_token_location);
+      ref->flags |= kASTQualifiedName;
+      return ref;
+    }
+  }
+  return NULL;
 }
 
 

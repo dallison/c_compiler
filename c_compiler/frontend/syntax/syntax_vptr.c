@@ -242,6 +242,8 @@ Symbol* SyntaxCXXVTableForVPtrOffset(Struct* complete, int vptr_offset) {
 
 // Appends one __vptr assignment per distinct physical vptr slot of the
 // constructor's class to `body`, skipping duplicate stores to a shared vptr.
+// Stores into virtual bases use their complete-object offsets, so they follow
+// as one block guarded to run only in the complete-object constructor.
 void AppendCXXVPtrInitializers(TypeRecord* func, Vector* body,
                                SourceLocation location) {
   if (func == NULL || !TypeIsFunction(func) ||
@@ -254,6 +256,7 @@ void AppendCXXVPtrInitializers(TypeRecord* func, Vector* body,
   if (owner->vtable_symbols.length > 0) {
     seen_offsets = malloc(owner->vtable_symbols.length * sizeof(int));
   }
+  Vector* virtual_base_stores = NewVector();
   for (size_t i = 0; i < owner->vtable_symbols.length; i++) {
     CXXVTableInfo* info = owner->vtable_symbols.value.p[i];
     int phys = 0;
@@ -274,10 +277,15 @@ void AppendCXXVPtrInitializers(TypeRecord* func, Vector* body,
     }
     ASTNode* init = NewCXXVPtrInitializer(func, info, location);
     if (init != NULL) {
-      VectorAppend(body, init);
+      VectorAppend(info->in_virtual_base ? virtual_base_stores : body, init);
     }
   }
   free(seen_offsets);
+  ASTNode* guarded =
+      NewCXXCompleteObjectGuardedStatement(func, virtual_base_stores, location);
+  if (guarded != NULL) {
+    VectorAppend(body, guarded);
+  }
 }
 
 // `receiver->__vptr = vtable + 2;` as built by NewCXXVPtrInitializer, before
@@ -307,6 +315,26 @@ static bool IsCXXVPtrStore(ASTNode* stmt) {
   return false;
 }
 
+// A __vptr store, or AppendCXXVPtrInitializers' complete-object-guarded block
+// of virtual-base __vptr stores.
+static bool IsCXXVPtrStoreStatement(ASTNode* stmt) {
+  if (stmt == NULL || stmt->op != AST_OP(if)) {
+    return IsCXXVPtrStore(stmt);
+  }
+  IfStatementASTNode* guard = (IfStatementASTNode*)stmt;
+  if (guard->else_part != NULL || guard->if_part == NULL ||
+      guard->if_part->op != AST_OP(compound)) {
+    return false;
+  }
+  Vector* statements = ((CompoundStatementASTNode*)guard->if_part)->statements;
+  for (size_t i = 0; i < statements->length; i++) {
+    if (!IsCXXVPtrStore(statements->value.p[i])) {
+      return false;
+    }
+  }
+  return statements->length > 0;
+}
+
 // Removes existing __vptr store statements from `body`, then inserts fresh ones
 // at the first removed index.  Sets `*first_out` to that index and returns the
 // number inserted, or 0 when vtables are not registered or no stores were found.
@@ -323,7 +351,7 @@ size_t SyntaxReplaceCXXVPtrInitializers(TypeRecord* func, Vector* body,
   size_t out = 0;
   for (size_t i = 0; i < body->length; i++) {
     ASTNode* stmt = body->value.p[i];
-    if (IsCXXVPtrStore(stmt)) {
+    if (IsCXXVPtrStoreStatement(stmt)) {
       if (first == body->length) {
         first = out;
         location = stmt->location;

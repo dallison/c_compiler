@@ -27,6 +27,7 @@
 #include "type_class_internal.h"
 #include "type_internal.h"
 #include "type_member.h"
+#include "type_special_member.h"
 #include "compiler.h"
 #include "type_traits_semantics.h"
 
@@ -633,6 +634,22 @@ static ASTNode* NewIntLiteral(int64_t value, SourceLocation location) {
 }
 
 
+// `new T[n]` of a dependent T: 1 once T is instantiated if its array
+// new-expression stores an element-count cookie, else 0.
+static ASTNode* NewDependentArrayCookieTrait(TypeRecord* allocated_type,
+                                             SourceLocation location) {
+  Vector* actuals = NewVector();
+  VectorAppend(actuals,
+               NewIntConstantASTNode(
+                   kCXXTypeTraitArrayNewNeedsCookie,
+                   NewTypeRecordWithSize(kTypeInt, kQualPlain), location));
+  VectorAppend(actuals, NewIntConstantASTNode(0, TypeRecordCopy(allocated_type),
+                                              location));
+  return NewVectorASTNode(AST_OP(builtin_type_trait), NULL, location, NULL,
+                          actuals);
+}
+
+
 // Builds a post-increment expression used by generated initialization loops.
 static ASTNode* NewPostIncrement(Symbol* sym, SourceLocation location) {
   return NewUnaryASTNode(AST_OP(postinc), NULL, location,
@@ -1218,9 +1235,10 @@ static size_t InitCXXNewArrayElements(CXXNewArrayInit* init, Vector* items,
 
 
 // Lower an array new-expression to a statement-expression. It stores the
-// element count (and, except for placement new, a cookie before the objects),
-// initializes each element, and yields the pointer to the first object.
-// `result` is the allocation call already cast to the array pointer type.
+// element count (and, when CXXArrayNewNeedsCookie, a cookie before the
+// objects), initializes each element, and yields the pointer to the first
+// object.  `result` is the allocation call already cast to the array pointer
+// type.
 static ASTNode* BuildCXXArrayNew(
     Syntax* syntax, SourceLocation location, TypeRecord* allocated_type,
     ASTNode* array_size, Symbol* array_count, Vector* array_initializers,
@@ -1230,8 +1248,13 @@ static ASTNode* BuildCXXArrayNew(
   TypeRecord* size_type = NewSizeTypeRecord();
   TypeRecord* size_ptr_type = NewPointerTo(kQualPlain, size_type);
   Symbol* object_ptr = SyntaxNewTemporary(syntax, result_type);
-  Symbol* header = standard_placement
-      ? NULL : SyntaxNewTemporary(syntax, size_ptr_type);
+  bool cookie_dependent = !standard_placement && allocated_type_dependent;
+  bool has_cookie = !standard_placement &&
+                    (cookie_dependent || CXXArrayNewNeedsCookie(allocated_type));
+  Symbol* header = has_cookie ? SyntaxNewTemporary(syntax, size_ptr_type)
+                              : NULL;
+  // What operator new returned, which operator delete[] gets back.
+  Symbol* storage = has_cookie ? header : object_ptr;
   Vector* statements = NewVector();
   if (standard_placement) {
     VectorAppend(statements,
@@ -1259,6 +1282,16 @@ static ASTNode* BuildCXXArrayNew(
                                result, object_ptr->type, location),
                      location));
     TypeRecordDelete(size_ptr_type);
+  } else if (!has_cookie) {
+    VectorAppend(statements,
+                 NewVariableDeclarationASTNode(object_ptr, NULL, location));
+    VectorAppend(statements,
+                 NewExpressionStatement(
+                     NewAssign(NewIdentifierASTNode(object_ptr, location),
+                               result, object_ptr->type, location),
+                     location));
+    allocated_statements = NewVector();
+    TypeRecordDelete(size_ptr_type);
   } else {
     VectorAppend(statements,
                  NewVariableDeclarationASTNode(header, NULL, location));
@@ -1271,15 +1304,26 @@ static ASTNode* BuildCXXArrayNew(
                                header->type, location),
                      location));
     allocated_statements = NewVector();
-    VectorAppend(allocated_statements,
-                 NewExpressionStatement(
-                     NewAssign(NewUnaryASTNode(AST_OP(contents), size_type,
-                                              location,
-                                              NewIdentifierASTNode(header,
-                                                                   location)),
-                               NewIdentifierASTNode(array_count, location),
-                               size_type, location),
-                     location));
+    ASTNode* store_count = NewExpressionStatement(
+        NewAssign(NewUnaryASTNode(AST_OP(contents), size_type, location,
+                                  NewIdentifierASTNode(header, location)),
+                  NewIdentifierASTNode(array_count, location), size_type,
+                  location),
+        location);
+    if (cookie_dependent) {
+      Vector* store_statements = NewVector();
+      VectorAppend(store_statements, store_count);
+      store_count = NewIfStatementASTNode(
+          NewDependentArrayCookieTrait(allocated_type, location),
+          NewCompoundStatementASTNode(store_statements, location), NULL,
+          false, location);
+    }
+    VectorAppend(allocated_statements, store_count);
+    // The elements follow the cookie (one size_t), if there is one.
+    ASTNode* cookie_words =
+        cookie_dependent
+            ? NewDependentArrayCookieTrait(allocated_type, location)
+            : NewIntLiteral(1, location);
     VectorAppend(allocated_statements,
                  NewExpressionStatement(
                      NewAssign(NewIdentifierASTNode(object_ptr, location),
@@ -1287,8 +1331,7 @@ static ASTNode* BuildCXXArrayNew(
                                    result_type,
                                    NewPtrAdd(NewIdentifierASTNode(header,
                                                                  location),
-                                             NewIntLiteral(1, location),
-                                             location),
+                                             cookie_words, location),
                                    location),
                                object_ptr->type, location),
                      location));
@@ -1409,7 +1452,7 @@ static ASTNode* BuildCXXArrayNew(
       Vector* deallocate_actuals = NewVector();
       VectorAppend(deallocate_actuals,
                    NewDeallocationPointer(
-                       NewIdentifierASTNode(header, location), location));
+                       NewIdentifierASTNode(storage, location), location));
       VectorAppend(cleanup_statements,
                    NewExpressionStatement(
                        NewCallASTNode(GetCXXOperatorDeleteForType(
@@ -1425,10 +1468,13 @@ static ASTNode* BuildCXXArrayNew(
     VectorAppend(allocated_statements,
                  NewCompoundStatementASTNode(init_statements, location));
   }
-  if (allocated_statements != statements) {
+  if (allocated_statements != statements &&
+      allocated_statements->length == 0) {
+    VectorDelete(allocated_statements);
+  } else if (allocated_statements != statements) {
     ASTNode* nonnull = NewBinaryASTNode(
         AST_OP(noteq), NULL, location,
-        NewIdentifierASTNode(header, location), NewIntLiteral(0, location));
+        NewIdentifierASTNode(storage, location), NewIntLiteral(0, location));
     Vector* else_statements = NewVector();
     VectorAppend(else_statements,
                  NewExpressionStatement(
@@ -1848,10 +1894,20 @@ ASTNode* ParseCXXNewExpression(Syntax* syntax, TokenClass followers,
         NewBinaryASTNode(AST_OP(mult), NULL, location,
                          NewIdentifierASTNode(array_count, location),
                          allocation_size);
-    if (!standard_placement) {
-      allocation_size = NewBinaryASTNode(
-          AST_OP(plus), NULL, location, allocation_size,
-          NewSizeofASTNodeWithKnownSize(NewSizeTypeRecord()->size, location));
+    if (!standard_placement &&
+        (allocated_type_dependent || CXXArrayNewNeedsCookie(allocated_type))) {
+      TypeRecord* size_type = NewSizeTypeRecord();
+      ASTNode* cookie_size =
+          NewSizeofASTNodeWithKnownSize(size_type->size, location);
+      TypeRecordDelete(size_type);
+      if (allocated_type_dependent) {
+        cookie_size = NewBinaryASTNode(
+            AST_OP(mult), NULL, location,
+            NewDependentArrayCookieTrait(allocated_type, location),
+            cookie_size);
+      }
+      allocation_size = NewBinaryASTNode(AST_OP(plus), NULL, location,
+                                         allocation_size, cookie_size);
     }
   }
   VectorAppend(actuals, allocation_size);
@@ -1930,6 +1986,31 @@ static ASTNode* NewDeallocationPointer(ASTNode* expr, SourceLocation location) {
   return result;
 }
 
+// The complete object containing the polymorphic `*ptr`: `ptr` plus the
+// offset_to_top entry two entries before its vptr's address point.  The vptr of
+// a polymorphic class is always at offset 0.
+static ASTNode* NewCXXCompleteObjectAddress(Symbol* ptr,
+                                            SourceLocation location) {
+  TypeRecord* byte_ptr =
+      NewPointerTo(kQualPlain, NewTypeRecordWithSize(kTypeChar, kQualPlain));
+  ASTNode* vptr = NewBinaryASTNode(
+      AST_OP(arrow), NULL, location, NewIdentifierASTNode(ptr, location),
+      NewStringConstantASTNode(NewString("__vptr"), NULL, location));
+  ASTNode* slot_address = NewBinaryASTNode(
+      AST_OP(minus), NULL, location,
+      NewCastASTNode(TypeRecordCopy(byte_ptr), location, vptr),
+      NewIntLiteral(2 * SizeofPointer(), location));
+  TypeRecord* offset_type = NewTypeRecordWithSize(
+      compiler->pointer_size == 8 ? kTypeLong : kTypeInt, kQualPlain);
+  ASTNode* offset_to_top = NewUnaryASTNode(
+      AST_OP(contents), NULL, location,
+      NewCastASTNode(NewPointerTo(kQualPlain, offset_type), location,
+                     slot_address));
+  return NewPtrAdd(
+      NewCastASTNode(byte_ptr, location, NewIdentifierASTNode(ptr, location)),
+      offset_to_top, location);
+}
+
 
 // Builds the exception-only cleanup that frees a scalar allocation when
 // initialization throws.
@@ -1993,6 +2074,15 @@ ASTNode* NewCXXDeleteExpressionForPointer(Syntax* syntax, ASTNode* expr,
       Vector* actuals = NewVector();
       VectorAppend(actuals, expr);
     return NewCallASTNode(GetImplicitCXXOperatorDeleteArray(location),
+                            location, actuals);
+    }
+    if (!CXXArrayNewNeedsCookie(pointer_type->next)) {
+      // No destructors to run, and no cookie ahead of the elements.
+      Vector* actuals = NewVector();
+      VectorAppend(actuals, NewDeallocationPointer(expr, location));
+      return NewCallASTNode(GetCXXOperatorDeleteForType(pointer_type->next,
+                                                       true, location,
+                                                       global_scope),
                             location, actuals);
     }
     TypeRecord* size_type = NewSizeTypeRecord();
@@ -2103,16 +2193,31 @@ ASTNode* NewCXXDeleteExpressionForPointer(Syntax* syntax, ASTNode* expr,
   ASTNode* assign =
       NewBinaryASTNode(AST_OP(assign), mutable_pointer, location,
                        NewIdentifierASTNode(temp, location), expr);
+  Vector* guarded_statements = NewVector();
+  ASTNode* deallocation_target = NewIdentifierASTNode(temp, location);
+  StructMember* destructor_member = FindCXXDestructorForType(pointer_type->next);
+  if (destructor_member->symbol->type->info.function.is_virtual) {
+    // A virtual destructor lets `temp` point into a larger object, which is
+    // what was allocated: find it before destruction ends its lifetime.
+    Symbol* complete = SyntaxNewTemporary(
+        syntax, NewPointerTo(kQualPlain,
+                             NewTypeRecordWithSize(kTypeVoid, kQualPlain)));
+    VectorAppend(guarded_statements,
+                 NewExpressionStatement(
+                     NewAssign(NewIdentifierASTNode(complete, location),
+                               NewCXXCompleteObjectAddress(temp, location),
+                               complete->type, location),
+                     location));
+    deallocation_target = NewIdentifierASTNode(complete, location);
+  }
   ASTNode* destructor =
       NewCXXDestructorCallForPointer(pointer_type->next, temp, location);
   Vector* actuals = NewVector();
-  VectorAppend(actuals, NewDeallocationPointer(NewIdentifierASTNode(temp, location),
-                                               location));
+  VectorAppend(actuals, NewDeallocationPointer(deallocation_target, location));
   ASTNode* deallocate =
       NewCallASTNode(GetCXXOperatorDeleteForType(pointer_type->next, false,
                                                  location, global_scope),
                      location, actuals);
-  Vector* guarded_statements = NewVector();
   VectorAppend(guarded_statements,
                NewExpressionStatement(destructor, location));
   VectorAppend(guarded_statements,

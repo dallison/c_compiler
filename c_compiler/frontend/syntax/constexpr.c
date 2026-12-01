@@ -5055,7 +5055,11 @@ static bool EvaluateConstexprValue(ConstEvalContext* ctx, ASTNode* node,
   }
   if (type != NULL && TypeIsFloatingPoint(type)) {
     double value;
-    if (!EvaluateFloatingPointExpressionInContext(ctx, node, &value)) {
+    bool ok = node != NULL && node->type != NULL &&
+                      TypeUsesLongDoubleRepresentation(node->type)
+                  ? EvaluateLongDoubleAsDoubleInContext(ctx, node, &value)
+                  : EvaluateFloatingPointExpressionInContext(ctx, node, &value);
+    if (!ok) {
       return false;
     }
     *result = (ConstexprValue){
@@ -8799,7 +8803,8 @@ static bool EvaluateConstexprAddressValue(ConstEvalContext* ctx, ASTNode* node,
         result->heap_block->object_type = target_pointee;
         size_t header = 0;
         if ((node->flags & kASTCXXArrayNew) != 0 &&
-            (node->flags & kASTCXXPlacementNew) == 0) {
+            (node->flags & kASTCXXPlacementNew) == 0 &&
+            CXXArrayNewNeedsCookie(target_pointee)) {
           TypeRecord* size_type = NewSizeTypeRecord();
           header = (size_t)size_type->size;
           TypeRecordDelete(size_type);

@@ -1837,6 +1837,14 @@ bool CXXTypeTraitEvaluateBool(Syntax* syntax, CXXTypeTraitKind kind,
       result = type_args != NULL && type_args->length == 1 &&
                CXXTypeIsImplicitLifetime((TypeRecord*)type_args->value.p[0]);
       break;
+    case kCXXTypeTraitArrayNewNeedsCookie:
+      if (type_args != NULL && type_args->length == 1) {
+        TypeRecord* type = CXXTypeTraitMaterializeType(
+            syntax, (TypeRecord*)type_args->value.p[0]);
+        result = type != NULL && CXXArrayNewNeedsCookie(type);
+        TypeRecordDelete(type);
+      }
+      break;
   }
   SyntaxCloseScope(syntax);
   return result;

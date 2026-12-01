@@ -70,6 +70,9 @@ void RegisterCXXVirtualMember(TypeParser* parser, Struct* str,
 void RegisterCXXVTable(TypeParser* parser, Struct* str);
 void RegisterCXXVBTables(TypeParser* parser, Struct* str);
 int CXXBaseOffsetForMember(Struct* str, StructMember* member);
+// True if `str` has a pure virtual function among its final overriders, even
+// before UpdateCXXAbstractStatus has recorded it in `is_abstract`.
+bool CXXStructHasPureVirtualMember(Struct* str);
 void UpdateCXXAbstractStatus(Struct* str);
 void AddCXXVPtrMember(TypeParser* parser, Struct* str);
 void AddCXXVBPtrMember(TypeParser* parser, Struct* str);
@@ -97,6 +100,9 @@ Symbol* NewCXXConversionOperatorSymbol(TypeParser* parser, Struct* owner,
                                        TypeRecord* return_type,
                                        SourceLocation location, bool is_virtual);
 bool SymbolIsCXXAllocationFunction(Symbol* symbol);
+// A member class template's specialization is tagged
+// `$nested<id>$Name<args>#index`; returns `tag` from `Name` on.
+const char* CXXClassTagWithoutNestedPrefix(const char* tag);
 bool CXXClassNameMatchesUnqualifiedTemplateName(String* class_name,
                                                 String* spelling);
 

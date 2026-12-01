@@ -1046,16 +1046,7 @@ bool CurrentClassNameMatchesTypeName(Struct* owner, String* name) {
       name == NULL) {
     return false;
   }
-  if (StringEqualString(owner->tag_name, name)) {
-    return true;
-  }
-  const char* template_args = strchr(owner->tag_name->value, '<');
-  if (template_args == NULL) {
-    return false;
-  }
-  size_t base_length = (size_t)(template_args - owner->tag_name->value);
-  return name->length == base_length &&
-         strncmp(name->value, owner->tag_name->value, base_length) == 0;
+  return CXXClassNameMatchesUnqualifiedTemplateName(owner->tag_name, name);
 }
 
 // The class whose members are currently being parsed.  While a class body is
@@ -1100,6 +1091,30 @@ Struct* CurrentClassBeingParsed(TypeParser* parser) {
     return parser->syntax->cxx_class_head;
   }
   return NULL;
+}
+
+// A class template named without arguments is a placeholder for class template
+// argument deduction in a declaration (`Box b(a);`).  Inside a template
+// declaration the name is left alone except in a block-scope declaration of a
+// function body, where deduction runs when the body is instantiated.  The
+// injected-class-name of an enclosing class names that specialization instead.
+static bool CXXBareTemplateNameIsPlaceholder(TypeParser* parser,
+                                             Symbol* symbol) {
+  if (!parser->syntax->parsing_template_declaration) {
+    return true;
+  }
+  if (parser->context != kParsingBlockScope || symbol == NULL) {
+    return false;
+  }
+  for (Struct* owner = CurrentClassBeingParsed(parser); owner != NULL;
+       owner = owner->lexical_parent) {
+    if (owner->tag_symbol == symbol ||
+        (owner->tag_symbol != NULL && owner->tag_symbol->type != NULL &&
+         owner->tag_symbol->type->template_origin == symbol)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 // Nested types of the class currently being declared or whose out-of-line
@@ -3105,7 +3120,7 @@ static void ParseTypeSpecifier(TypeParser* parser, bool allow_typedef,
                           symbol->name.value);
             }
             if (symbol->flags.is_template && args == NULL &&
-                !parser->syntax->parsing_template_declaration &&
+                CXXBareTemplateNameIsPlaceholder(parser, symbol) &&
                 TypeIsStructOrUnion(symbol->type)) {
               if (CXXAliasTemplateIsDeducible(symbol)) {
                 SetCXXAliasTemplatePlaceholderOrigin(symbol, type_record);
@@ -3304,7 +3319,7 @@ static void ParseTypeSpecifier(TypeParser* parser, bool allow_typedef,
                             symbol->name.value);
               }
               if (symbol->flags.is_template && args == NULL &&
-                  !parser->syntax->parsing_template_declaration &&
+                  CXXBareTemplateNameIsPlaceholder(parser, symbol) &&
                   TypeIsStructOrUnion(symbol->type)) {
                 if (CXXAliasTemplateIsDeducible(symbol)) {
                   SetCXXAliasTemplatePlaceholderOrigin(symbol, type_record);

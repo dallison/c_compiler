@@ -21,6 +21,12 @@ bool CXXTypeSpecialMemberIsTrivial(TypeRecord* type, CXXSpecialMemberKind kind);
 bool CXXTypeSpecialMemberIsDeleted(TypeRecord* type, CXXSpecialMemberKind kind);
 bool CXXTypeIsImplicitLifetimeAggregate(TypeRecord* type);
 
+// Itanium C++ ABI 2.7: `new T[n]` stores the element count ahead of the
+// elements only when `delete[]` has destructors to run.  Code compiled by
+// other compilers (and protobuf's ExtensionSet, which hands `new KeyValue[n]`
+// straight to `operator delete[]`) relies on there being no cookie otherwise.
+bool CXXArrayNewNeedsCookie(TypeRecord* element_type);
+
 // [basic.types.general] / [class.prop]: scalars, arrays, cv-qualified versions
 // of those, and implicit-lifetime classes (an aggregate whose destructor is
 // not user-provided, or a class with a trivial eligible constructor and a

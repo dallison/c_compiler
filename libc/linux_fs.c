@@ -179,7 +179,8 @@ static void CopyStatx(DaveWireStatus* output, const LinuxStatx* value) {
       value->status_change_time.seconds * 1000000000LL +
       value->status_change_time.nanoseconds;
   output->mode = value->mode;
-  output->reserved = 0;
+  output->uid = (uint16_t)value->uid;
+  output->gid = (uint16_t)value->gid;
 }
 
 int64_t __davecc_linux_fs_service(int operation, intptr_t first,

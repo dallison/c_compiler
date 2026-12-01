@@ -443,6 +443,8 @@ typedef struct CXXVTableInfo {
   struct Struct* source;
   int source_offset;
   Symbol* symbol;
+  // `source` lies in a virtual base, at its offset in the complete object.
+  bool in_virtual_base;
 } CXXVTableInfo;
 
 // A struct or union member.  Behaves like a Symbol with extra information.
@@ -612,6 +614,10 @@ typedef struct {
   Type fixed_underlying_type;                                     // @wire 7
   int fixed_underlying_size;                                      // @wire 8
   int fixed_underlying_bit_width;                                 // @wire 9
+  // C++ class whose body declares this enum (`Foo::Type`); NULL at namespace
+  // or block scope.  Part of the mangled name; not serialized, so a type
+  // loaded from a module mangles as if declared outside the class.
+  struct Struct* lexical_parent;                                  // @wire -
 } Enum;
 
 // Serialized as an inline sub-message of TypeRecord (see type_serialize.c);

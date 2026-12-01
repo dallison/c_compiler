@@ -1527,6 +1527,26 @@ static void AppendCXXTaggedTypeName(String* out, Symbol* tag_symbol,
   }
 }
 
+// Mangles an enumeration.  An enum declared in a class body (`Foo::Type`) is
+// the nested name `N <namespace> <class> <enum> E`; without the class two
+// enums with the same tag in different classes share one mangled name, so a
+// function template instantiated for one is reused for the other.
+static void AppendCXXEnumTypeName(String* out, Enum* e) {
+  Struct* parent = e->lexical_parent;
+  if (parent == NULL || CXXLocalClassRoot(parent) != NULL) {
+    AppendCXXTaggedTypeName(out, e->tag_symbol, e->tag_name, NULL);
+    return;
+  }
+  Namespace* ns = CXXStructNamespace(parent);
+  CXXOpenNestedName(out);
+  size_t chain_start = out->length;
+  AppendCXXNestedNamespaceComponents(out, chain_start, ns);
+  AppendCXXStructNameComponents(out, chain_start, parent);
+  AppendCXXNameComponent(out, e->tag_name->value);
+  CXXMarkCandidate(out, chain_start);
+  CXXCloseNestedName(out);
+}
+
 // `basic_string<char, ...>` named while basic_string is only forward-declared
 // is a copy of the primary template's type carrying the arguments (see
 // InstantiateSimpleClassTemplateImpl).  Its struct is the primary pattern, so
@@ -1712,8 +1732,7 @@ static bool AppendCXXUnqualifiedTypeBody(String* out, TypeRecord* type) {
   // and the later call is wired to the earlier specialization.
   if (TypeIsEnum(type) && type->info.enum_info != NULL &&
       type->info.enum_info->tag_name != NULL) {
-    AppendCXXTaggedTypeName(out, type->info.enum_info->tag_symbol,
-                            type->info.enum_info->tag_name, NULL);
+    AppendCXXEnumTypeName(out, type->info.enum_info);
   } else if (TypeIsVoid(type)) {
     StringAppendChar(out, 'v');
   } else if (TypeIsNullPointer(type)) {

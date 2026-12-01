@@ -2387,6 +2387,22 @@ static AARCH64Opcode InverseCondition(AARCH64Opcode cond) {
   }
 }
 
+// The condition that tests `b OP a` after `cmp b, a` when `cond` tested
+// `a OP b` after `cmp a, b`.
+static AARCH64Opcode SwappedOperandsCondition(AARCH64Opcode cond) {
+  switch (cond) {
+    case AARCH64_OP(lt): return AARCH64_OP(gt);
+    case AARCH64_OP(gt): return AARCH64_OP(lt);
+    case AARCH64_OP(le): return AARCH64_OP(ge);
+    case AARCH64_OP(ge): return AARCH64_OP(le);
+    case AARCH64_OP(lo): return AARCH64_OP(hi);
+    case AARCH64_OP(hi): return AARCH64_OP(lo);
+    case AARCH64_OP(ls): return AARCH64_OP(hs);
+    case AARCH64_OP(hs): return AARCH64_OP(ls);
+    default: return cond;
+  }
+}
+
 static TargetInstruction* LowerExpression(AARCH64Generator* g, IRNode* node) {
   // If we have already lowered the IR node, return it.
   if (node->data.ptr != NULL) {
@@ -2991,7 +3007,7 @@ static TargetInstruction* LowerComparison(AARCH64Generator* g, IRNode* node) {
   bool is_fp = TypeUsesHardwareFloatRegister(op1->type);
   TargetInstruction* cmp_lhs;
   TargetInstruction* cmp_rhs;
-  bool invert_cond = false;
+  bool swapped_operands = false;
   // Prefer cmp #imm for integer compares that produce a cset (range checks
   // in WriteByte), matching CompareAndBranch.
   if (!is_fp && IRIsConstant(rhs) &&
@@ -3008,7 +3024,7 @@ static TargetInstruction* LowerComparison(AARCH64Generator* g, IRNode* node) {
                              compare_size == kSize64Bit ? kTargetType64Bit
                                                         : kTargetType32Bit,
                              IRIntConstValue(lhs));
-    invert_cond = true;
+    swapped_operands = true;
   } else {
     cmp_lhs = Materialize(g, lhs);
     cmp_rhs = Materialize(g, rhs);
@@ -3016,7 +3032,7 @@ static TargetInstruction* LowerComparison(AARCH64Generator* g, IRNode* node) {
 #define CMP_SET(cond)                                                       \
   do {                                                                      \
     AARCH64Opcode use_cond =                                                \
-        invert_cond ? InverseCondition(cond) : (cond);                      \
+        swapped_operands ? SwappedOperandsCondition(cond) : (cond);         \
     Emit(g, SetInstructionSize(                                             \
                 NewInstruction2(is_fp ? AARCH64_OP(fcmp) : AARCH64_OP(cmp), \
                                 cmp_lhs, cmp_rhs),                          \

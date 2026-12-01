@@ -285,10 +285,38 @@ static void ParseLambdaCaptureList(Syntax* syntax, Vector* captures,
       }
       bool is_pack_expansion =
           initializer != NULL && (initializer->flags & kASTPackExpansion) != 0;
-      TypeRecord* capture_type =
-          initializer != NULL && initializer->type != NULL
-              ? TypeRecordCopy(initializer->type)
-              : NewTypeRecordWithSize(kTypeInt | kTypeUnknown, kQualPlain);
+      // The lambda body is parsed next and may use this variable's type: a
+      // member call on it, class template argument deduction from it, or a
+      // nested lambda whose closure field copies it.  Outside a template the
+      // initializer can be analyzed now, as it is again when the closure fields
+      // are built, so the body sees the deduced type.
+      TypeRecord* capture_type = NULL;
+      if (initializer != NULL && initializer->type == NULL &&
+          !is_pack_expansion && !syntax->parsing_template_declaration &&
+          syntax->current_template_parameter_count == 0) {
+        initializer = AnalyzeExpression(initializer);
+        TypeRecord* deduced = initializer != NULL ? initializer->type : NULL;
+        if (TypeIsReference(deduced)) {
+          deduced = deduced->next;
+        }
+        if (deduced != NULL && !TypeIsUnknown(deduced) &&
+            !TypeContainsAuto(deduced) &&
+            !TypeContainsTemplateParameter(deduced)) {
+          capture_type = TypeRecordCopy(deduced);
+          SetQualifiers(capture_type,
+                        GetQualifiers(capture_type) &
+                            ~(kQualConst | kQualVolatile));
+        }
+      } else if (initializer != NULL && initializer->type != NULL) {
+        capture_type = TypeRecordCopy(initializer->type);
+      }
+      if (capture_type == NULL) {
+        // Not known yet (a template pattern, a dependent initializer).  `auto`
+        // marks the field of a nested lambda that captures this variable for
+        // deduction once this capture is concrete
+        // (FinishAutoLambdaCaptureFields); a placeholder `int` would stay `int`.
+        capture_type = NewTypeRecord(kTypeAuto, kQualPlain);
+      }
       Symbol* init_capture =
           NewSymbol(name.value, capture_type, STO(auto));
       init_capture->flags.is_defined = true;
@@ -1214,13 +1242,15 @@ static ASTNode* NewLambdaCaptureAccess(Symbol* this_symbol,
 
 
 // Make init-capture locals visible while parsing the body, since their names do
-// not exist in the enclosing scope.
+// not exist in the enclosing scope.  They are block-scope declarations, so they
+// hide a same-named member of the enclosing class (`[sender = sender]`).
 static void AddLambdaInitCaptureScopeSymbols(Syntax* syntax, Vector* captures) {
   for (size_t i = 0; captures != NULL && i < captures->length; i++) {
     LambdaCapture* capture = captures->value.p[i];
     if (capture != NULL && capture->is_init_capture &&
         capture->captured != NULL) {
       InsertLocalSymbol(syntax->local_symbol_stack, capture->captured);
+      capture->captured->flags.is_block_scope = true;
     }
   }
 }

@@ -692,6 +692,22 @@ static void AnalyzeCXXInitializerArgumentTypes(Vector* actuals) {
   }
 }
 
+// True when `sym`'s class-template placeholder type is to be resolved when the
+// enclosing template is instantiated.  Its initializer is parsed in a template
+// declaration, where its type, and so the class template arguments it deduces,
+// can depend on a template parameter.  A template template parameter is not a
+// class template to deduce from.
+bool CXXClassTemplateDeductionIsDeferred(Syntax* syntax, Symbol* sym) {
+  if (!CompilerIsCXX() || !syntax->parsing_template_declaration ||
+      sym == NULL || sym->type == NULL ||
+      !TypeIsClassTemplatePlaceholder(sym->type)) {
+    return false;
+  }
+  Symbol* class_template = CXXClassTemplateOrigin(sym->type);
+  return class_template != NULL &&
+         !class_template->flags.is_template_template_parameter;
+}
+
 // When `sym` has a class-template placeholder type, deduces template
 // arguments from `actuals`, updates `sym`'s type on success, and diagnoses
 // on failure.  Returns false when deduction fails (non-placeholder types
@@ -702,6 +718,9 @@ static bool ResolveCXXClassTemplateArgumentDeduction(Syntax* syntax,
                                                      bool allow_explicit) {
   if (!CompilerIsCXX() || sym == NULL || sym->type == NULL ||
       !TypeIsClassTemplatePlaceholder(sym->type)) {
+    return true;
+  }
+  if (CXXClassTemplateDeductionIsDeferred(syntax, sym)) {
     return true;
   }
   Symbol* class_template = CXXClassTemplateOrigin(sym->type);
@@ -776,6 +795,9 @@ bool ResolveCXXClassTemplateArgumentDeductionFromInitializer(
     Syntax* syntax, Symbol* sym, ASTNode* initializer) {
   if (!CompilerIsCXX() || sym == NULL || sym->type == NULL ||
       !TypeIsClassTemplatePlaceholder(sym->type)) {
+    return true;
+  }
+  if (CXXClassTemplateDeductionIsDeferred(syntax, sym)) {
     return true;
   }
   bool preserve_braced = initializer != NULL &&
@@ -876,6 +898,14 @@ ASTNode* ParseCXXDirectInitializer(Syntax* syntax, Symbol* sym,
     VectorDeleteWithContents(actuals, (VectorElementDestructor)ASTNodeDelete,
                              /*free_element=*/false);
     return NULL;
+  }
+  if (CXXClassTemplateDeductionIsDeferred(syntax, sym)) {
+    // The arguments stay in a braced container until instantiation deduces the
+    // class template arguments and builds the constructor call (or aggregate
+    // initialization) for the deduced class.
+    ASTNode* deferred = NewCXXBracedInitializerFromActuals(actuals, location);
+    ((BracedInitializerASTNode*)deferred)->is_direct_list_initializer = braced;
+    return deferred;
   }
   StructMember* constructor = FindCXXConstructor(sym->type);
   // C++20 parenthesized aggregate initialization ([dcl.init]/16.6.2.5): a

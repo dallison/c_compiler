@@ -4,8 +4,8 @@
 // `offsetof(HeapRep, elements_)` follows `char padding[N]`, so its value depends
 // on N.  Protobuf's RepeatedField computes its header size this way.
 //
-// `offsetof` in C++ expands to `__builtin_offsetof`, which, like GCC and Clang,
-// is not subject to access control, so a protected member can be named.
+// `offsetof` in C++ expands to `__builtin_offsetof`; a protected member can be
+// named wherever it is accessible, including from a befriended class template.
 #include <cstddef>
 #include <cstdint>
 
@@ -41,7 +41,7 @@ constexpr int LowerLimit() {
 }
 
 struct Wide {
-  long a, b;
+  int64_t a, b;
 };
 
 // The element type's size is the padding of the header, so the header size
@@ -51,8 +51,7 @@ static_assert(LowerLimit<Wide, static_cast<int>(HeapRep<16>::SizeOf())>() == 1,
 static_assert(LowerLimit<int, static_cast<int>(HeapRep<8>::SizeOf())>() == 2,
               "");
 
-// Use of the protected member from outside the class, through a template that
-// names the offset of a protected member of a class template pattern.
+// A befriended class template names the offset of a protected member.
 template <typename Derived>
 struct Holder {
   static constexpr size_t kOff = offsetof(Derived, value_);
@@ -63,6 +62,10 @@ struct Shape {
 
  protected:
   int value_;
+
+  template <typename>
+  friend struct Holder;
+  friend int main();
 };
 
 struct Derived : Shape {};

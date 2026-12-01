@@ -27,6 +27,7 @@
 #include "statement_parser.h"
 #include "symbol_table.h"
 #include "syntax.h"
+#include "syntax_internal.h"
 #include "semantics.h"
 #include "errors.h"
 #include "debug.h"
@@ -1024,6 +1025,26 @@ static TypeRecord* SubstituteTemplateBodyType(TemplateFunctionBodyClone* clone,
   return substituted;
 }
 
+// The `init` node of `Box b = e;` was created with the placeholder type; give
+// it, and the declared object it initializes, the deduced type.
+static void FixClonedLocalInitNodeType(VariableDeclarationASTNode* decl,
+                                       Symbol* replacement) {
+  if (decl == NULL || decl->initializer == NULL ||
+      decl->initializer->op != AST_OP(init) || replacement == NULL ||
+      replacement->type == NULL ||
+      TypeIsClassTemplatePlaceholder(replacement->type)) {
+    return;
+  }
+  BinaryASTNode* init = (BinaryASTNode*)decl->initializer;
+  ASTNodeSetType((ASTNode*)init, replacement->type);
+  if (init->left != NULL) {
+    ASTNodeSetType(init->left, replacement->type);
+  }
+}
+
+// Resolves a class-template placeholder local of a cloned template body: the
+// primary template's body kept `Box b(a);` or `Box b = f(a);` undeduced because
+// its arguments were dependent.  Deduces from the substituted initializer.
 static bool ResolveClonedTemplateTemplateParameterCTAD(
     TemplateFunctionBodyClone* clone, VariableDeclarationASTNode* decl,
     Symbol* original, Symbol* replacement) {
@@ -1032,39 +1053,80 @@ static bool ResolveClonedTemplateTemplateParameterCTAD(
       !TypeIsClassTemplatePlaceholder(replacement->type)) {
     return true;
   }
-  if (decl->initializer == NULL ||
-      decl->initializer->op != AST_OP(braced_init)) {
+  // `Box b = e;` is copy-initialization from `e`; the declaration's initializer
+  // is an `init` node whose right operand is `e`.  Explicit deduction guides and
+  // constructors take part only in direct-initialization.
+  BinaryASTNode* copy_init =
+      decl->initializer != NULL && decl->initializer->op == AST_OP(init)
+          ? (BinaryASTNode*)decl->initializer
+          : NULL;
+  bool direct_init = decl->initializer != NULL &&
+                     decl->initializer->op == AST_OP(braced_init);
+  if (!direct_init && copy_init == NULL) {
     SyntaxError(clone->parser->syntax,
                 "Could not deduce template arguments for %s",
                 replacement->name.value);
     return false;
   }
 
-  BracedInitializerASTNode* braced =
-      (BracedInitializerASTNode*)decl->initializer;
   Vector actuals;
   VectorInit(&actuals);
-  for (size_t i = 0; i < braced->initializers->length; i++) {
-    ASTNode* initializer = braced->initializers->value.p[i];
-    ASTNode* expression = initializer;
-    if (initializer != NULL && initializer->op == AST_OP(expr_init)) {
+  if (copy_init != NULL) {
+    ASTNode* right = copy_init->right;
+    if (right != NULL && right->op == AST_OP(braced_init)) {
+      // `Box b = {x, y};` deduces from the elements as `Box b{x, y}` does.
+      BracedInitializerASTNode* list = (BracedInitializerASTNode*)right;
+      for (size_t i = 0; i < list->initializers->length; i++) {
+        ASTNode* element = list->initializers->value.p[i];
+        if (element != NULL && element->op == AST_OP(expr_init)) {
+          ExpressionInitializerASTNode* expr_init =
+              (ExpressionInitializerASTNode*)element;
+          ASTNodeVisit(expr_init->expr, ClearAnalyzedFlagVisitor, 0, NULL);
+          expr_init->expr = AnalyzeExpression(expr_init->expr);
+          VectorAppend(&actuals, expr_init->expr);
+        } else if (element != NULL) {
+          ASTNodeVisit(element, ClearAnalyzedFlagVisitor, 0, NULL);
+          element = AnalyzeExpression(element);
+          VectorSet(list->initializers, i, element);
+          VectorAppend(&actuals, element);
+        }
+      }
+    } else if (right != NULL && right->op == AST_OP(expr_init)) {
       ExpressionInitializerASTNode* expr_init =
-          (ExpressionInitializerASTNode*)initializer;
+          (ExpressionInitializerASTNode*)right;
+      ASTNodeVisit(expr_init->expr, ClearAnalyzedFlagVisitor, 0, NULL);
       expr_init->expr = AnalyzeExpression(expr_init->expr);
-      expression = expr_init->expr;
-    } else if (initializer != NULL) {
-      expression = AnalyzeExpression(initializer);
-      VectorSet(braced->initializers, i, expression);
+      VectorAppend(&actuals, expr_init->expr);
+    } else if (right != NULL) {
+      ASTNodeVisit(right, ClearAnalyzedFlagVisitor, 0, NULL);
+      copy_init->right = AnalyzeExpression(right);
+      VectorAppend(&actuals, copy_init->right);
     }
-    if (expression != NULL) {
-      VectorAppend(&actuals, expression);
+  } else {
+    BracedInitializerASTNode* braced =
+        (BracedInitializerASTNode*)decl->initializer;
+    for (size_t i = 0; i < braced->initializers->length; i++) {
+      ASTNode* initializer = braced->initializers->value.p[i];
+      ASTNode* expression = initializer;
+      if (initializer != NULL && initializer->op == AST_OP(expr_init)) {
+        ExpressionInitializerASTNode* expr_init =
+            (ExpressionInitializerASTNode*)initializer;
+        expr_init->expr = AnalyzeExpression(expr_init->expr);
+        expression = expr_init->expr;
+      } else if (initializer != NULL) {
+        expression = AnalyzeExpression(initializer);
+        VectorSet(braced->initializers, i, expression);
+      }
+      if (expression != NULL) {
+        VectorAppend(&actuals, expression);
+      }
     }
   }
 
   bool alias_rejected = false;
   TypeRecord* deduced = TypeDeduceClassTemplateFromPlaceholder(
       clone->parser->syntax, replacement->type, &actuals,
-      /*allow_explicit=*/true, &alias_rejected);
+      /*allow_explicit=*/direct_init, &alias_rejected);
   VectorDestruct(&actuals);
   Symbol* template_parameter =
       original != NULL && original->type != NULL
@@ -1102,6 +1164,7 @@ static bool ResolveClonedTemplateTemplateParameterCTAD(
     return false;
   }
   SymbolSetType(replacement, deduced);
+  FixClonedLocalInitNodeType(decl, replacement);
   return true;
 }
 
@@ -1115,7 +1178,9 @@ static bool RewriteClonedConcreteLocalDirectInitializer(
   if (clone == NULL || decl == NULL || original == NULL ||
       replacement == NULL || original->type == NULL ||
       replacement->type == NULL ||
-      !TypeContainsTemplateParameter(original->type) ||
+      !(TypeContainsTemplateParameter(original->type) ||
+        TypeIsClassTemplatePlaceholder(original->type)) ||
+      TypeIsClassTemplatePlaceholder(replacement->type) ||
       decl->initializer == NULL ||
       decl->initializer->op != AST_OP(braced_init)) {
     return false;
@@ -1160,6 +1225,39 @@ static bool RewriteClonedConcreteLocalDirectInitializer(
     decl->initializer->parent = parent;
     decl->initializer->child_id = child_id;
     return true;
+  }
+
+  // A class deduced from a placeholder is initialized as the primary parse
+  // would have: aggregate initialization keeps the braces, a class with
+  // constructors gets a constructor call.
+  if (TypeIsClassTemplatePlaceholder(original->type)) {
+    Struct* deduced = replacement->type->info.struct_info;
+    bool user_constructor = false;
+    for (StructMember* c = FindCXXConstructor(replacement->type); c != NULL;
+         c = c->overload_next) {
+      if (c->is_member_function && c->symbol != NULL &&
+          !c->symbol->flags.invented) {
+        user_constructor = true;
+        break;
+      }
+    }
+    bool aggregate = deduced != NULL && deduced->is_aggregate &&
+                     !user_constructor;
+    if (FindCXXConstructor(replacement->type) == NULL || aggregate) {
+      ASTNode* parent = root->parent;
+      int child_id = root->child_id;
+      SourceLocation location = root->location;
+      ASTNode* target = NewIdentifierASTNode(replacement, location);
+      target->flags |= kASTNeedAddress | kASTIsDeclaration;
+      decl->initializer =
+          NewBinaryASTNode(AST_OP(init), TypeRecordCopy(replacement->type),
+                           location, target, root);
+      decl->initializer->parent = parent;
+      decl->initializer->child_id = child_id;
+      root->parent = decl->initializer;
+      root->child_id = 1;
+      return true;
+    }
   }
 
   Vector* actuals = NewVector();
@@ -1282,6 +1380,9 @@ static void CloneTemplateLocalDeclarationSymbol(TemplateFunctionBodyClone* clone
     if (RewriteClonedConcreteLocalDirectInitializer(
             clone, decl, old_symbol, existing)) {
       node->flags &= ~kASTAnalyzed;
+    }
+    if (TypeIsClassTemplatePlaceholder(old_symbol->type)) {
+      FixClonedLocalInitNodeType(decl, existing);
     }
     ASTNode* rewritten_initializer =
         SyntaxRewriteCXXCopyInitConstructorIfNeeded(
@@ -2291,6 +2392,40 @@ static bool ReplacePackIdentifierVisitor(ASTNode* node, void* data,
     if (member_template_args != NULL && *member_template_args != NULL) {
       SubstitutePackElementTemplateArguments(replace, member_template_args);
     }
+  }
+  // `sizeof(T)` in `(f<T>() * sizeof(T))...` measures this slice's element.
+  if ((node->op == AST_OP(sizeof) || node->op == AST_OP(alignof)) &&
+      replace->clone != NULL) {
+    SizeofASTNode* size = (SizeofASTNode*)node;
+    int pack_index = -1;
+    size_t pack_length = 0;
+    if (size->is_pack_size || size->type_operand == NULL ||
+        !FindPackExpansionInType(size->type_operand, replace->clone->args,
+                                 &pack_index, &pack_length)) {
+      return true;
+    }
+    if (pack_length > 0 && replace->element_index >= pack_length) {
+      SyntaxError(replace->clone->parser->syntax,
+                  "pack expansion argument packs have different lengths");
+      return true;
+    }
+    TypeRecord* operand = SubstituteTemplateParametersForPackElement(
+        replace->clone->parser, size->type_operand, replace->clone->args,
+        pack_index, replace->element_index);
+    RebaseTemplateParameterIndices(
+        operand, replace->clone->rebase_template_parameter_base);
+    TypeRecordIncRef(operand);
+    TypeRecordDelete(size->type_operand);
+    size->type_operand = operand;
+    TypeRecord* measured = operand;
+    if (CompilerIsCXX() && TypeIsReference(measured)) {
+      measured = measured->next;
+    }
+    TypeRecordCalculateSize(measured);
+    size->base.value.ivalue = node->op == AST_OP(alignof)
+                                  ? TypeRecordAlignment(measured)
+                                  : measured->size;
+    return true;
   }
   if (node->op != AST_OP(cast) || replace->clone == NULL) {
     return true;
@@ -4493,6 +4628,9 @@ static ASTNode* NewClonedDependentConstructorCall(TypeRecord* record,
       NewString(record->info.struct_info->tag_name->value), NULL, location);
   ASTNode* member_access =
       NewBinaryASTNode(AST_OP(dot), NULL, location, receiver, member);
+  // A new-expression creates a complete object.
+  CXXPrependCompleteObjectArgument(record, actuals, /*complete_object=*/true,
+                                   location);
   ASTNode* call =
       NewVectorASTNode(AST_OP(call), NULL, location, member_access, actuals);
   call->flags |= kASTDependentFunctorCall;
@@ -10263,6 +10401,20 @@ static ASTNode* ReanalyzeClonedUntypedExpression(
   return analyzed;
 }
 
+// True for a deferred range-for `begin`/`end` whose range variable is still
+// `auto`.
+static bool NodeIsRangeBoundOfUndeducedRange(ASTNode* node, void* data) {
+  (void)data;
+  if (node == NULL ||
+      (node->op != AST_OP(range_begin) && node->op != AST_OP(range_end))) {
+    return false;
+  }
+  ASTNode* range = ((BinaryASTNode*)node)->left;
+  return range != NULL && range->op == AST_OP(identifier) &&
+         ((IdentifierASTNode*)range)->symbol != NULL &&
+         TypeContainsAuto(((IdentifierASTNode*)range)->symbol->type);
+}
+
 static bool DeduceClonedAutoLocalVisitor(ASTNode* node, void* data,
                                          int child_id, VisitorMode mode) {
   (void)data;
@@ -10277,6 +10429,13 @@ static bool DeduceClonedAutoLocalVisitor(ASTNode* node, void* data,
     return true;
   }
   if (ASTNodeAny(decl->initializer, NodeIsLambdaWithDependentCapture, NULL)) {
+    return true;
+  }
+  // The deferred `begin`/`end` of a range-for whose range is still undeduced
+  // (a generic lambda body cloned with its own `auto` formals still dependent)
+  // cannot choose between the array/member/ADL forms yet; the instantiation of
+  // the lambda's call operator will deduce the range first.
+  if (ASTNodeAny(decl->initializer, NodeIsRangeBoundOfUndeducedRange, NULL)) {
     return true;
   }
   // Earlier clone passes re-analyze the initializer (for example a call whose

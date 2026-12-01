@@ -591,6 +591,9 @@ static Symbol* ParseEnumBody(TypeParser* parser, String* tag_name,
   // and 'e' will be a pointer to the Enum information.
   e->tag_symbol = tag;
   e->is_scoped = is_scoped;
+  if (e->lexical_parent == NULL && CompilerIsCXX()) {
+    e->lexical_parent = parser->cxx_member_owner;
+  }
   if (is_scoped) {
     // Enumerators declared earlier in an enum-specifier are visible to later
     // enumerator initializers, but scoped-enum names must not leak into the

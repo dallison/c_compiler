@@ -957,9 +957,16 @@ ASTNode* ParseIdentifier(Syntax* syntax,
   // automatic variables.  `Sort`'s parameter `nodes` must not hide
   // `ByRank::nodes` inside `ByRank::operator()`.
   bool enclosing_automatic = false;
+  // Only a local class's member can have an enclosing function's parameters in
+  // scope that are not its own.  A lambda body sees (captures) the enclosing
+  // function's parameters, which hide a same-named class member.
   if (symbol != NULL && symbol->flags.is_block_scope &&
       symbol->flags.is_argument && compiler->current_function != NULL &&
-      TypeIsFunction(compiler->current_function)) {
+      TypeIsFunction(compiler->current_function) &&
+      syntax->parsing_lambda_body_depth == 0 &&
+      compiler->current_function->info.function.cxx_member_owner != NULL &&
+      compiler->current_function->info.function.cxx_member_owner
+              ->access_enclosing_function != NULL) {
     enclosing_automatic = true;
     Vector* proto = &compiler->current_function->info.function.prototype;
     for (size_t i = 0; i < proto->length; i++) {
@@ -972,6 +979,11 @@ ASTNode* ParseIdentifier(Syntax* syntax,
   bool block_hides_member =
       !enclosing_automatic &&
       (block_scope_using_hides_member ||
+       // A lambda's parameter is a plain argument symbol that is not marked
+       // block-scope, but it still hides a class member of the same name.
+       (symbol != NULL && symbol->flags.is_argument &&
+        !symbol->flags.is_block_scope && symbol->type != NULL &&
+        !TypeIsFunction(symbol->type)) ||
        (symbol != NULL && symbol->flags.is_block_scope &&
         // Class-scope member functions are injected into the class-body
         // symbol table, which marks them block-scope.  They are not local
@@ -1071,6 +1083,15 @@ ASTNode* ParseIdentifier(Syntax* syntax,
           return member_access;
         }
       }
+    }
+  }
+  if (CompilerIsCXX() && !name.is_qualified && !block_hides_member &&
+      LexLookingAt(syntax->lex, TOK(lparen))) {
+    ASTNode* static_overload =
+        NewStaticMemberFunctionOverloadReference(syntax, &name);
+    if (static_overload != NULL) {
+      FullyQualifiedIdentifierDestruct(&name);
+      return static_overload;
     }
   }
   if (symbol == NULL && CompilerIsCXX() && !name.is_qualified) {

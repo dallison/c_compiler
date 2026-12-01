@@ -4,6 +4,7 @@
 #include <string.h>
 #include <syscall.h>
 #include <time.h>
+#include <unistd.h>
 #if defined(__DAVECC_DAVEOS__)
 #include <davecc_daveos_syscalls.h>
 #include <vdso_daveos.h>
@@ -306,6 +307,13 @@ int nanosleep(const struct timespec* requested, struct timespec* remaining) {
   errno = ENOSYS;
   return -1;
 #endif
+}
+
+int usleep(useconds_t microseconds) {
+  struct timespec requested;
+  requested.tv_sec = (time_t)(microseconds / 1000000u);
+  requested.tv_nsec = (long)(microseconds % 1000000u) * 1000L;
+  return nanosleep(&requested, NULL);
 }
 #endif
 

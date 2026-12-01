@@ -50,21 +50,24 @@ static bool CXXStructHasPendingSpecialMember(const Struct* str,
          (str->pending_special_members.kinds & CXXSpecialMemberBit(kind)) != 0;
 }
 
+const char* CXXClassTagWithoutNestedPrefix(const char* tag) {
+  if (strncmp(tag, "$nested", 7) == 0) {
+    const char* nested_name = strchr(tag + 7, '$');
+    if (nested_name != NULL) {
+      return nested_name + 1;
+    }
+  }
+  return tag;
+}
+
 bool CXXClassNameMatchesUnqualifiedTemplateName(String* class_name,
                                                 String* spelling) {
   if (StringEqualString(spelling, class_name)) {
     return true;
   }
-  // A nested class-template specialization is tagged
-  // `$nested<id>$Name<args>#index`.  Constructors inside that body are still
-  // spelled with the unqualified class name.
-  const char* value = class_name->value;
-  if (strncmp(value, "$nested", 7) == 0) {
-    const char* nested_name = strchr(value + 7, '$');
-    if (nested_name != NULL) {
-      value = nested_name + 1;
-    }
-  }
+  // Constructors inside a nested class-template specialization's body are
+  // still spelled with the unqualified class name.
+  const char* value = CXXClassTagWithoutNestedPrefix(class_name->value);
   const char* template_args = strchr(value, '<');
   if (template_args == NULL) {
     return false;
@@ -2061,9 +2064,21 @@ static bool CXXTypeLacksDefaultConstructor(TypeRecord* type) {
   return any_constructor;
 }
 
-// True if a direct or virtual base of `str`, or a non-variant data member
-// without a default member initializer, has a class type with no default
-// constructor, so the implicit default constructor of `str` is deleted.
+// [special]/7, CWG 257: the virtual bases of an abstract class are not
+// potentially constructed subobjects, so they cannot make its constructors
+// deleted or potentially-throwing.  Assignment and destruction still use them.
+static bool CXXSpecialMemberConsidersVirtualBases(Struct* str,
+                                                  CXXSpecialMemberKind kind) {
+  bool constructor = kind == kCXXSpecialMemberDefaultConstructor ||
+                     kind == kCXXSpecialMemberCopyConstructor ||
+                     kind == kCXXSpecialMemberMoveConstructor;
+  return !constructor || !CXXStructHasPureVirtualMember(str);
+}
+
+// True if a direct or (unless `str` is abstract) virtual base of `str`, or a
+// non-variant data member without a default member initializer, has a class
+// type with no default constructor, so the implicit default constructor of
+// `str` is deleted.
 static bool CXXStructHasSubobjectWithoutDefaultConstructor(Struct* str) {
   if (str == NULL || str->is_union) {
     return false;
@@ -2075,7 +2090,11 @@ static bool CXXStructHasSubobjectWithoutDefaultConstructor(Struct* str) {
       return true;
     }
   }
-  for (size_t i = 0; i < str->virtual_bases.length; i++) {
+  size_t virtual_bases = CXXSpecialMemberConsidersVirtualBases(
+                             str, kCXXSpecialMemberDefaultConstructor)
+                             ? str->virtual_bases.length
+                             : 0;
+  for (size_t i = 0; i < virtual_bases; i++) {
     CXXVirtualBaseInfo* base = str->virtual_bases.value.p[i];
     if (base != NULL && CXXTypeLacksDefaultConstructor(base->type)) {
       return true;
@@ -2117,7 +2136,10 @@ static bool CXXStructHasDeletedBaseSpecialMemberKind(
       return true;
     }
   }
-  for (size_t i = 0; i < str->virtual_bases.length; i++) {
+  size_t virtual_bases = CXXSpecialMemberConsidersVirtualBases(str, kind)
+                             ? str->virtual_bases.length
+                             : 0;
+  for (size_t i = 0; i < virtual_bases; i++) {
     CXXVirtualBaseInfo* base = str->virtual_bases.value.p[i];
     if (base == NULL || base->type == NULL ||
         !TypeIsStructOrUnion(base->type) ||
@@ -2286,7 +2308,10 @@ static bool CXXStructHasInaccessibleBaseSpecialMemberKind(
       return true;
     }
   }
-  for (size_t i = 0; i < str->virtual_bases.length; i++) {
+  size_t virtual_bases = CXXSpecialMemberConsidersVirtualBases(str, kind)
+                             ? str->virtual_bases.length
+                             : 0;
+  for (size_t i = 0; i < virtual_bases; i++) {
     CXXVirtualBaseInfo* base = str->virtual_bases.value.p[i];
     if (base == NULL || base->type == NULL ||
         !TypeIsStructOrUnion(base->type) ||
@@ -2724,7 +2749,10 @@ static bool CXXImplicitSpecialMemberIsNoexcept(Struct* str,
       return false;
     }
   }
-  for (size_t i = 0; i < str->virtual_bases.length; i++) {
+  size_t virtual_bases = CXXSpecialMemberConsidersVirtualBases(str, kind)
+                             ? str->virtual_bases.length
+                             : 0;
+  for (size_t i = 0; i < virtual_bases; i++) {
     CXXVirtualBaseInfo* base = str->virtual_bases.value.p[i];
     if (base != NULL &&
         !CXXTypeSpecialMemberIsNoexcept(base->type, kind)) {
@@ -2774,6 +2802,11 @@ bool CXXTypeSpecialMemberIsTrivial(TypeRecord* type,
     return CXXImplicitSpecialMemberIsTrivial(type->info.struct_info, kind);
   }
   return !func.is_deleted && func.is_trivial;
+}
+
+bool CXXArrayNewNeedsCookie(TypeRecord* element_type) {
+  return !CXXTypeSpecialMemberIsTrivial(element_type,
+                                        kCXXSpecialMemberDestructor);
 }
 
 bool CXXTypeSpecialMemberIsDeleted(TypeRecord* type,

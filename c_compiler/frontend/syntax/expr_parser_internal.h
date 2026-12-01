@@ -76,6 +76,8 @@ ASTNode* NewMemberAccessFromEnclosingClass( Syntax* syntax, FullyQualifiedIdenti
 ASTNode* NewMemberAccessFromThis(Syntax* syntax, FullyQualifiedIdentifier* name, bool allow_unresolved_member);
 ASTNode* NewQualifiedBaseMemberAccessFromThis( Syntax* syntax, FullyQualifiedIdentifier* name);
 ASTNode* NewStaticMemberReference(Syntax* syntax, FullyQualifiedIdentifier* name);
+ASTNode* NewStaticMemberFunctionOverloadReference(
+    Syntax* syntax, FullyQualifiedIdentifier* name);
 ASTNode* ParseStructMember(ASTNode* left, ASTOpcode op, Syntax* syntax, TokenClass followers);
 ASTNode* ParseThisExpression(Syntax* syntax);
 Struct* StructFromThisSymbol(Symbol* this_symbol);

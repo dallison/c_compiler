@@ -474,7 +474,10 @@ static void AddImplicitCXXCopyDeductionGuide(Struct* str, Symbol* tag) {
 }
 
 void AddImplicitCXXDeductionGuides(Struct* str, Symbol* tag) {
+  // A forward declaration has no constructors yet; guides synthesized from it
+  // would stop the definition from adding its own.
   if (!CompilerIsCXX() || str == NULL || tag == NULL || !str->is_template ||
+      tag->flags.is_forward_declared ||
       str->template_parameters.length == 0 || str->deduction_guides.length > 0) {
     return;
   }

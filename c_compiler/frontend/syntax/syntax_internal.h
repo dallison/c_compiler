@@ -93,6 +93,7 @@ ASTNode* NewCXXCopyListConstructorInitializer(Syntax* syntax,
                                                     Symbol* sym,
                                                     ASTNode* initializer);
 Vector* ParseCXXInitializerArgumentList(Syntax* syntax, Token close);
+bool CXXClassTemplateDeductionIsDeferred(Syntax* syntax, Symbol* sym);
 bool ResolveCXXClassTemplateArgumentDeductionFromInitializer(
     Syntax* syntax, Symbol* sym, ASTNode* initializer);
 ASTNode* ParseCXXDirectInitializer(Syntax* syntax, Symbol* sym,

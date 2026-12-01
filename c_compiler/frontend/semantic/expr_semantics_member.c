@@ -804,7 +804,7 @@ static StructMember* LookupStructMemberForReference(
             ? class_type->template_origin->name.value
             : NULL;
     size_t origin_length = origin_name != NULL ? strlen(origin_name) : 0;
-    const char* source_name = member_name->value;
+    const char* source_name = CXXClassTagWithoutNestedPrefix(member_name->value);
     bool names_injected_constructor =
         origin_name != NULL &&
         strncmp(source_name, origin_name, origin_length) == 0 &&

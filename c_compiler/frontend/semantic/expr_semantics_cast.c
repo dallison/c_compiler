@@ -622,7 +622,12 @@ ASTNode* AnalyzeCastExpression(CastASTNode* node) {
       SemanticError((ASTNode*)node,
                     "auto cast cannot construct its result from the operand");
     }
-    if (!materialized_same_class) {
+    // [expr.reinterpret.cast]/7: the pointer keeps its address even when the
+    // classes are related; only static_cast moves to a base or derived object.
+    bool reinterpret_pointer = node->kind == kCastReinterpret &&
+                               TypeIsPointer(node->expr->type) &&
+                               TypeIsPointer(node->cast_type);
+    if (!materialized_same_class && !reinterpret_pointer) {
       SemanticConvertType(node->expr, node->cast_type, kConvertCast);
     }
     // Result is the requested type.

@@ -68,6 +68,11 @@ typedef int ssize_t;
 #define __SSIZE_T
 #endif
 
+#ifndef _USECONDS_T
+#define _USECONDS_T
+typedef unsigned int useconds_t;
+#endif
+
 
 #ifndef SEEK_SET
 #define SEEK_SET 0
@@ -723,6 +728,7 @@ extern int    setuid(uid_t user);
 extern int    seteuid(uid_t user);
 extern int    setgroups(int size, const gid_t *list);
 extern unsigned    sleep(unsigned seconds);
+extern int    usleep(useconds_t microseconds);
 extern unsigned    alarm(unsigned seconds);
 extern char *    ttyname(int fd);
 extern int    rmdir(const char *path);

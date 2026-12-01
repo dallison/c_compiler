@@ -180,6 +180,14 @@ typedef struct {
   Symbol* thunk;
 } CXXTlsBlockDtorThunk;
 
+// A static function that destroys the complete object through `destructor`,
+// a destructor taking the hidden complete-object flag, for vtable slots.
+typedef struct {
+  Symbol* entry;
+  Symbol* destructor;
+  bool compiled;
+} CXXCompleteDestructorEntry;
+
 // A function pointer recorded for ELF .init_array / .fini_array emission.
 // Lower priority values run earlier (GNU constructor/destructor convention).
 typedef struct CXXInitFiniArrayEntry {
@@ -522,6 +530,7 @@ typedef struct Compiler {
   Vector cxx_thread_destructor_calls;   // ASTNode*, owned by synthetic fini body.
   Vector cxx_tls_block_dtor_thunks;  // CXXTlsBlockDtorThunk* entries.
   Vector cxx_this_adjustor_thunks;  // CXXThisAdjustorThunk* entries.
+  Vector cxx_complete_destructor_entries;  // CXXCompleteDestructorEntry*.
   // InitializedStaticVariable* entries for compiler-generated vtables,
   // virtual-base tables, and RTTI records. These are emitted only when
   // reachable code references them.
@@ -662,6 +671,9 @@ extern Compiler* compiler;
 void CompilerQueuePendingTemplateInstantiation(struct ASTNode* declaration);
 void CompilerQueuePendingFunctionDefinition(struct Symbol* symbol);
 bool CompilerPendingTemplateInstantiationHasAsmName(const char* asm_name);
+// The queued definition with mangled name `asm_name`, or NULL.
+struct Symbol* CompilerPendingTemplateInstantiationDefinition(
+    const char* asm_name);
 
 bool CompilerInitFromFile(Compiler* compiler, const char* filename,
                           Vector* options, Vector* target_opts);
