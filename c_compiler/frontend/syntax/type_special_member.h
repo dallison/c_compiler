@@ -17,6 +17,11 @@ bool TypeIsEmptyClass(TypeRecord* type);
 bool CXXTypeIsTriviallyCopyable(TypeRecord* type);
 bool CXXTypeBitCastableInConstantExpression(TypeRecord* type);
 
+// [dcl.fct.def.default]/5: user-declared and not defaulted or deleted on its
+// first declaration.  `is_user_provided` is only set once a body is parsed, so
+// this also covers `T();` defined later or in another translation unit.
+bool CXXFunctionIsUserProvided(const FunctionInfo* info);
+
 bool CXXTypeSpecialMemberIsTrivial(TypeRecord* type, CXXSpecialMemberKind kind);
 bool CXXTypeSpecialMemberIsDeleted(TypeRecord* type, CXXSpecialMemberKind kind);
 bool CXXTypeIsImplicitLifetimeAggregate(TypeRecord* type);

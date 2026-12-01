@@ -54,7 +54,7 @@ static bool CXXConstructorSetHasUserProvidedDefault(TypeRecord* record_type,
     }
     FunctionInfo* info = &candidate->symbol->type->info.function;
     if (!info->is_constructor || info->is_deleted ||
-        !info->is_user_provided ||
+        !CXXFunctionIsUserProvided(info) ||
         info->prototype.length < first_user_formal) {
       continue;
     }

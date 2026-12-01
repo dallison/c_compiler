@@ -507,7 +507,7 @@ static ASTNode* LowerCXXBracedInitToConstructorCall(
       if (!callable_without_arguments) {
         continue;
       }
-      if (info->is_user_provided) {
+      if (CXXFunctionIsUserProvided(info)) {
         user_provided_default = true;
       } else {
         usable_implicit_default = true;

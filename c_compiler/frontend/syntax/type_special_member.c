@@ -2482,6 +2482,11 @@ static bool CXXStructMoveSpecialMemberInaccessible(Struct* str,
 static TypeRecord* CXXFindSpecialMemberFunction(Struct* str,
                                                 CXXSpecialMemberKind kind);
 
+bool CXXFunctionIsUserProvided(const FunctionInfo* info) {
+  return info->is_user_provided ||
+         (info->is_user_declared && !info->is_defaulted && !info->is_deleted);
+}
+
 // What queries read from a class's special member of one kind.
 typedef struct {
   bool found;
@@ -2510,7 +2515,7 @@ static CXXSpecialMemberInfo CXXFindSpecialMember(Struct* str,
   if (func != NULL) {
     info.found = true;
     info.is_user_declared = func->info.function.is_user_declared;
-    info.is_user_provided = func->info.function.is_user_provided;
+    info.is_user_provided = CXXFunctionIsUserProvided(&func->info.function);
     info.is_defaulted = func->info.function.is_defaulted;
     info.is_deleted = func->info.function.is_deleted;
     info.is_noexcept = func->info.function.is_noexcept;
