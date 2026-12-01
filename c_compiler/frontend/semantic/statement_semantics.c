@@ -358,6 +358,22 @@ static bool CXXCompoundLiteralElidesIntoOwnStorage(
       CXXSingleExpressionInitializer(literal->initializer));
 }
 
+// GenerateBracedInitializer builds a class compound literal that is the value
+// of a designated initializer directly in the designated object, so the
+// literal's own temporary is never constructed (`T t = T{};`, `Agg a{T{}}`).
+static bool CXXCompoundLiteralBuiltInDesignatedObject(
+    CompoundLiteralASTNode* literal) {
+  ASTNode* child = &literal->base;
+  ASTNode* parent = child->parent;
+  if (parent != NULL && parent->op == AST_OP(expr_init)) {
+    child = parent;
+    parent = parent->parent;
+  }
+  return parent != NULL && parent->op == AST_OP(designated_init) &&
+         ((DesignatedInitializerASTNode*)parent)->init == child &&
+         CXXSameClassIgnoringQualifiers(parent->type, literal->base.type);
+}
+
 // State threaded through CollectCXXTemporarySymbols: `temps` are the temporaries
 // to destroy at the end of the full expression; `elided` are inner
 // construction-source temporaries that a compound literal elides into its own
@@ -566,7 +582,8 @@ static bool CollectCXXTemporarySymbols(ASTNode* node, void* data, int child_id,
     CompoundLiteralASTNode* literal = (CompoundLiteralASTNode*)node;
     // The copy constructor's prvalue source initializes its destination
     // directly, so this literal is never materialized.
-    if (ASTCXXElidedCopyConstructorSource(node->parent) != NULL) {
+    if (ASTCXXElidedCopyConstructorSource(node->parent) != NULL ||
+        CXXCompoundLiteralBuiltInDesignatedObject(literal)) {
       if (literal->sym != NULL && literal->sym->op == AST_OP(identifier)) {
         Symbol* elided = ((IdentifierASTNode*)literal->sym)->symbol;
         if (elided != NULL &&
