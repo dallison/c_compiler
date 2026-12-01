@@ -332,7 +332,10 @@ static ASTNode* FoldDependentStaticMemberReference(TemplateFunctionBodyClone* cl
       clone->parser->enclosing_template_substitution_source,
   };
   StructMember* member = NULL;
-  for (int i = 0; i < 2 && member == NULL; i++) {
+  // A block-scope name hides a same-named member: folding a local's own
+  // declarator to the member's value leaves the local without storage.
+  for (int i = 0; i < 2 && member == NULL && !symbol->flags.is_block_scope;
+       i++) {
     if (sources[i] == NULL) {
       continue;
     }
@@ -1325,6 +1328,34 @@ static void FinishClonedConstexprDefaultInitializer(
 
 static bool RewriteClonedBodySymbolVisitor(ASTNode* node, void* data,
                                            int child_id, VisitorMode mode);
+static bool NodeNamesClonedBodySymbol(ASTNode* node, void* data);
+
+// A variable length array's bound (`char buf[n]`) is evaluated when the
+// declaration runs, so it has to read this instantiation's locals, not the
+// pattern's, which are never initialized.  Substitution leaves a declarator
+// without template parameters shared with the pattern, so the bounds are
+// rebound on a private copy of the type.
+static TypeRecord* RebindClonedLocalVLABounds(TemplateFunctionBodyClone* clone,
+                                              TypeRecord* type) {
+  bool names_cloned_local = false;
+  for (TypeRecord* t = type; t != NULL && !names_cloned_local; t = t->next) {
+    names_cloned_local =
+        TypeIsVLA(t) && ASTNodeAny(t->info.array.size.vla.size,
+                                   NodeNamesClonedBodySymbol, clone);
+  }
+  if (!names_cloned_local) {
+    return type;
+  }
+  TypeRecord* copy = TypeRecordCloneSpine(type);
+  TypeRecordDelete(type);
+  for (TypeRecord* t = copy; t != NULL; t = t->next) {
+    if (TypeIsVLA(t)) {
+      ASTNodeVisit(t->info.array.size.vla.size, RewriteClonedBodySymbolVisitor,
+                   0, clone);
+    }
+  }
+  return copy;
+}
 
 // A local array bound that names an earlier constexpr local or a static member
 // of the class (`char buf[kN]`) stays an expression in the pattern, where kN
@@ -1407,6 +1438,7 @@ static void CloneTemplateLocalDeclarationSymbol(TemplateFunctionBodyClone* clone
       SubstituteTemplateBodyType(clone, old_symbol->type);
   RebaseTemplateParameterIndices(type, clone->rebase_template_parameter_base);
   FoldClonedLocalArrayBounds(clone, type, old_symbol->type);
+  type = RebindClonedLocalVLABounds(clone, type);
   Symbol* replacement =
       NewSymbol(old_symbol->name.value, type, old_symbol->storage);
   replacement->flags = old_symbol->flags;
