@@ -51,9 +51,17 @@ def guest_libc_shared(
         ]).to_list(),
         outs = [output],
         tools = [":davecc", ":archivist"],
+        # DaveOS/interpreter shared libc keeps errno/TLS in the CRT archive
+        # (local-exec) linked into the main binary.  DSO code must not bake
+        # TPIDR+offset for errno — those offsets disagree with the executable
+        # (sigaction wrote EINVAL at TPIDR+16; StageZero read TPIDR+88 →
+        # "Unknown error: 0").  Use errno-via-location only; full
+        # __DAVECC_DYNAMIC_LIBC__ also expects __davecc_shared_init from CRT
+        # and breaks DaveOS init (call through unresolved PLT → pc=0).
         cmd = _script_cmd(
             target,
-            "--shared %s --cflags \"-ftls-model=local-exec\" %s %s %s %s" % (
+            ("--shared %s --cflags \"-ftls-model=local-exec\" " +
+             "--cflags \"-D__DAVECC_SHARED_LIBC_ERRNO_INDIRECT__\" %s %s %s %s") % (
                 extra_flags, runtime_flags, source_flags, cxx_flags, exclude_flags,
             ),
         ),

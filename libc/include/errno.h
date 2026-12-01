@@ -259,7 +259,11 @@
 #if defined(__6502__)
 #define ERRNO_ADDRESS 0x3d6
 #define errno (*(int*)ERRNO_ADDRESS)
-#elif defined(__DAVECC_DYNAMIC_LIBC__)
+#elif defined(__DAVECC_DYNAMIC_LIBC__) || \
+    defined(__DAVECC_SHARED_LIBC_ERRNO_INDIRECT__)
+/* Shared-libc DSO objects: route errno through the main binary's CRT TLS
+ * (see guest_libc.bzl).  CRT sources that define errno itself must not set
+ * __DAVECC_SHARED_LIBC_ERRNO_INDIRECT__. */
 #ifdef __cplusplus
 extern "C" {
 #endif

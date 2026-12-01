@@ -558,6 +558,12 @@ static void CXXBracedInitTargetRankAggregateExpressionElements(Struct* str,
   }
   size_t member_index = 0;
   bool ok = true;
+  /* [over.ics.list]: the list-init sequence is as good as the worst element
+   * conversion. Ranking aggregates as always-exact (0) made
+   * `Wait({fd, x}, POLLIN)` prefer `Wait(pollfd)` (int→short for events)
+   * over `Wait(const vector<int>&, uint32_t)` — Capcom then registered the
+   * stop-fd number as the epoll interest mask. */
+  int worst = 0;
   for (size_t i = 0; i < elements->length; i++) {
     while (member_index < str->members.length) {
       StructMember* m = str->members.value.p[member_index];
@@ -572,19 +578,27 @@ static void CXXBracedInitTargetRankAggregateExpressionElements(Struct* str,
     }
     StructMember* m = str->members.value.p[member_index++];
     ASTNode* element = elements->value.p[i];
-    if (element == NULL || m->symbol == NULL ||
-        OverloadConversionRank(element, m->symbol->type) < 0) {
+    if (element == NULL || m->symbol == NULL) {
       ok = false;
       break;
     }
+    int rank = OverloadConversionRank(element, m->symbol->type);
+    if (rank < 0) {
+      ok = false;
+      break;
+    }
+    if (rank > worst) {
+      worst = rank;
+    }
   }
   if (ok) {
-    *best = 0;
+    *best = worst;
   }
 }
 
 // Contract: Designated-initializer aggregate (`{.a = 1}`); analyzes init
-// expressions and ranks with OverloadConversionRank; sets `*best` to 0 when ok.
+// expressions and ranks with OverloadConversionRank; sets `*best` to the
+// worst element conversion when ok ([over.ics.list]).
 static void CXXBracedInitTargetRankDesignatedAggregate(Struct* str,
                                                        BracedInitializerASTNode* braced,
                                                        int* best) {
@@ -592,6 +606,7 @@ static void CXXBracedInitTargetRankDesignatedAggregate(Struct* str,
     return;
   }
   bool ok = braced->initializers->length > 0;
+  int worst = 0;
   for (size_t i = 0; ok && i < braced->initializers->length; i++) {
     ASTNode* init = braced->initializers->value.p[i];
     if (init == NULL || init->op != AST_OP(designated_init)) {
@@ -627,19 +642,27 @@ static void CXXBracedInitTargetRankDesignatedAggregate(Struct* str,
       expr = ((ExpressionInitializerASTNode*)expr)->expr;
     }
     expr = AnalyzeExpression(expr);
-    if (expr == NULL ||
-        OverloadConversionRank(expr, member->symbol->type) < 0) {
+    if (expr == NULL) {
       ok = false;
       break;
     }
+    int rank = OverloadConversionRank(expr, member->symbol->type);
+    if (rank < 0) {
+      ok = false;
+      break;
+    }
+    if (rank > worst) {
+      worst = rank;
+    }
   }
   if (ok) {
-    *best = 0;
+    *best = worst;
   }
 }
 
 // Contract: Positional aggregate with nested braces or expr_init wrappers;
-// recurses CXXBracedInitTargetRank for braced elements; sets `*best` to 0 when ok.
+// recurses CXXBracedInitTargetRank for braced elements; sets `*best` to the
+// worst element conversion when ok ([over.ics.list]).
 static void CXXBracedInitTargetRankAggregateMixedElements(Struct* str,
                                                           BracedInitializerASTNode* braced,
                                                           int* best) {
@@ -660,6 +683,7 @@ static void CXXBracedInitTargetRankAggregateMixedElements(Struct* str,
   }
   size_t member_index = 0;
   bool ok = true;
+  int worst = 0;
   for (size_t i = 0; ok && i < braced->initializers->length; i++) {
     while (member_index < str->members.length) {
       StructMember* m = str->members.value.p[member_index];
@@ -692,10 +716,12 @@ static void CXXBracedInitTargetRankAggregateMixedElements(Struct* str,
     }
     if (rank < 0) {
       ok = false;
+    } else if (rank > worst) {
+      worst = rank;
     }
   }
   if (ok) {
-    *best = 0;
+    *best = worst;
   }
 }
 

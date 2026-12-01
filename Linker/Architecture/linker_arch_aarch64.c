@@ -164,6 +164,29 @@ static void HandlePICRelocation(
       }
       break;
 
+    /*
+     * Non-PIC `adrp/add` to an external data symbol (e.g. stderr in
+     * libcdaveos.so) must go through the GOT. Leaving ADR_PREL with S==0
+     * encodes `adrp …, #0` and the following load from that address SEGV
+     * (AdAstra / toolbelt::Logger).
+     */
+    case R_AARCH64_ADR_PREL_PG_HI21:
+    case R_AARCH64_ADR_PREL_PG_HI21_NC:
+      if (symbol != NULL &&
+          (!symbol->defined || symbol->from_dynamic_library)) {
+        symbol->got_index = append_data_to_got(dynamic, symbol);
+        reloc->type = R_AARCH64_ADR_GOT_PAGE;
+      }
+      break;
+
+    case R_AARCH64_ADD_ABS_LO12_NC:
+      if (symbol != NULL &&
+          (!symbol->defined || symbol->from_dynamic_library)) {
+        symbol->got_index = append_data_to_got(dynamic, symbol);
+        reloc->type = R_AARCH64_LD64_GOT_LO12_NC;
+      }
+      break;
+
     case R_AARCH64_ABS64: {
       Relocation* rel_reloc = NewDataAddressRelocation(
           symbol, reloc, R_AARCH64_RELATIVE, R_AARCH64_GLOB_DAT);
@@ -571,8 +594,12 @@ static void ApplyRelocation(Linker* linker, ObjectFile* file, Relocation* reloc,
         LinkerError(file, "Misaligned GOT slot for LD64_GOT_LO12_NC");
         return;
       }
+      /* Preserve Rt/Rn.  Force LDR Xt,[Xn,#imm] so PIC conversion of
+       * ADD_ABS_LO12_NC → LD64_GOT_LO12_NC rewrites the ADD opcode. */
       uint32_t instruction = *(uint32_t*)target_address;
-      instruction &= ~0x003ffc00u;
+      uint32_t rt = instruction & 0x1fu;
+      uint32_t rn = (instruction >> 5) & 0x1fu;
+      instruction = 0xf9400000u | (rn << 5) | rt;
       instruction |= (uint32_t)((lo12 >> 3) << 10);
       *(uint32_t*)target_address = instruction;
       return;

@@ -181,6 +181,16 @@ long ptrace(int request, pid_t pid, void* addr, void* data) {
 
 int sigaction(int signal_number, const struct sigaction* action,
               struct sigaction* old_action) {
+  /* DaveOS supports signals 1..31 (DAVEOS_NSIG=32). Libc NSIG is 65 to match
+   * Linux headers; StageZero resets 1..NSIG-1 and ignores EINVAL. Map
+   * out-of-range / uncatchable signals to EINVAL so the child does not
+   * _exit(1) before the startup-pipe write (seen as "Process … failed to
+   * start"). */
+  if (signal_number < 1 || signal_number >= 32 || signal_number == SIGKILL ||
+      signal_number == SIGSTOP) {
+    errno = EINVAL;
+    return -1;
+  }
   struct daveos_sigaction neu;
   struct daveos_sigaction old;
   memset(&neu, 0, sizeof(neu));
