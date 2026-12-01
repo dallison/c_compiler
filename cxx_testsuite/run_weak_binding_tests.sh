@@ -102,7 +102,8 @@ link_and_run() {
   local bin=$1
   shift
   "$DAVECC" -target "$TARGET" -static "$@" "$LIBC" -o "$bin" -Wl,-e -Wl,main
-  "${TIMEOUT_CMD[@]}" "$INTERPRETER" "${INTERP_ARGS[@]}" "$bin"
+  # bash 3.2 treats an empty array as unset under `set -u`.
+  "${TIMEOUT_CMD[@]}" "$INTERPRETER" ${INTERP_ARGS[@]+"${INTERP_ARGS[@]}"} "$bin"
 }
 
 asm_return_instruction() {
