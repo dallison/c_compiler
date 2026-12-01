@@ -529,6 +529,7 @@ void AddCXXVPtrMember(TypeParser* parser, Struct* str) {
   StructMember* member = NewStructMember(symbol);
   member->access = kAccessPublic;
   member->byte_offset = 0;
+  member->index = str->members.length;
   str->vptr_member = member;
   VectorAppend(&str->members, member);
   StructInsertMemberIntoTables(str, member);

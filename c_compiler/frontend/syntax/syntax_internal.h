@@ -200,6 +200,8 @@ void InsertCXXCompleteObjectGuardedStatements(TypeRecord* func,
 // loop instead of one call per element, which would make the expression as
 // deep as the array is long.
 enum { kCXXUnrolledArrayElementLimit = 16 };
+bool CXXConstructorSetHasUserProvidedDefault(TypeRecord* record_type,
+                                             StructMember* constructor);
 ASTNode* NewCXXElementSpecialMemberCall(ASTNode* element,
                                         TypeRecord* element_type,
                                         const char* name,

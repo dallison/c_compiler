@@ -475,12 +475,13 @@ static ASTNode* LowerCXXBracedInitToConstructorCall(
   // constructor must be run and must *not* be preceded by zero-initialization,
   // so call it here.  A usable defaulted or implicit default constructor is
   // left to the caller's zero-initializing aggregate path, which recurses into
-  // the members that still need construction.  Without one (deleted, missing,
-  // or only reachable through a constructor template) the call is built so
-  // that overload resolution runs or diagnoses it.
+  // the members that still need construction, except that only a constructor
+  // can construct virtual bases.  Without one (deleted, missing, or only
+  // reachable through a constructor template) the call is built so that
+  // overload resolution runs or diagnoses it.
   if (braced->initializers == NULL || braced->initializers->length == 0) {
-    size_t first_user_formal =
-        StructHasVirtualBases(target->info.struct_info) ? 2 : 1;
+    bool has_virtual_bases = StructHasVirtualBases(target->info.struct_info);
+    size_t first_user_formal = has_virtual_bases ? 2 : 1;
     bool user_provided_default = false;
     bool usable_implicit_default = false;
     for (StructMember* candidate = constructor;
@@ -513,7 +514,8 @@ static ASTNode* LowerCXXBracedInitToConstructorCall(
         usable_implicit_default = true;
       }
     }
-    if (!user_provided_default && usable_implicit_default) {
+    if (!user_provided_default && usable_implicit_default &&
+        !has_virtual_bases) {
       return NULL;
     }
   }
@@ -544,10 +546,13 @@ static ASTNode* LowerCXXBracedInitToConstructorCall(
   }
   if (TypeIsStructOrUnion(target) && target->info.struct_info != NULL &&
       StructHasVirtualBases(target->info.struct_info)) {
-    VectorInsertBefore(
-        actuals, 0,
-        NewIntConstantASTNode(1, NewTypeRecordWithSize(kTypeInt, kQualPlain),
-                              location));
+    ASTNode* complete_object = NewIntConstantASTNode(
+        1, NewTypeRecordWithSize(kTypeInt, kQualPlain), location);
+    if (actuals->length == 0) {
+      VectorAppend(actuals, complete_object);
+    } else {
+      VectorInsertBefore(actuals, 0, complete_object);
+    }
   }
 
   TypeRecord* type = TypeRecordCopy(target);

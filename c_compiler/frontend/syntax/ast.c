@@ -5032,15 +5032,16 @@ Designator* NewCXXBaseDesignator(CXXBaseSpecifier* base) {
   Designator* d = malloc(sizeof(Designator));
   d->designator_type = kDesignatorBase;
   d->value.base = base;
-  d->type = base != NULL ? TypeRecordCopy(base->type) : NULL;
+  // Counted, so that a clone of the designator can share it.
+  d->type = base != NULL ? TypeRecordAdopt(TypeRecordCopy(base->type)) : NULL;
   d->is_resolved_member = true;
   d->base_byte_offset = base != NULL ? base->byte_offset : 0;
   return d;
 }
 
-// Frees a Designator's owned resources.  Only array designators take a
-// reference on their type (NewArrayDesignator/clone); struct designators leave
-// it NULL so the decref is a no-op.
+// Frees a Designator's owned resources.  Array and base designators hold a
+// reference on their type (NewArrayDesignator, NewCXXBaseDesignator, clone);
+// struct designators leave it NULL so the decref is a no-op.
 static void DesignatorDestruct(void* p) {
   Designator* d = (Designator*)p;
   TypeRecordDelete(d->type);

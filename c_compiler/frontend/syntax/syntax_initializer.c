@@ -832,6 +832,37 @@ static ASTNode* NewCXXBracedInitializerFromActuals(Vector* actuals,
   return NewBracedInitializerASTNode(initializers, NULL, location);
 }
 
+// `T x{}` for a block-scope object whose default constructor is not
+// user-provided value-initializes it: the object is zero-filled and then
+// default-initialized ([dcl.init.general]/9).  Without virtual bases the
+// member-wise initialization of an empty braced list does both, as for `T{}`,
+// and stays usable in constant evaluation.  Otherwise the storage is zeroed
+// before the constructor runs.  Consumes `actuals`, which is empty.
+static ASTNode* NewCXXValueInitializedLocal(Syntax* syntax, Symbol* sym,
+                                            Vector* actuals,
+                                            SourceLocation location) {
+  if (!StructHasVirtualBases(sym->type->info.struct_info)) {
+    ASTNode* braced = NewCXXBracedInitializerFromActuals(actuals, location);
+    ((BracedInitializerASTNode*)braced)->is_direct_list_initializer = true;
+    return NewVariableInitExpression(syntax, sym, braced);
+  }
+  ASTNode* target = NewIdentifierASTNode(sym, location);
+  target->flags |= kASTNeedAddress;
+  ASTNode* zero = NewBinaryASTNode(
+      AST_OP(init), sym->type, location, target,
+      NewBracedInitializerASTNode(NewVector(), NULL, location));
+  zero->flags |= kASTValueInitMemzero;
+  ASTNode* constructor_call =
+      SyntaxNewCXXConstructorCall(syntax, sym, actuals, location);
+  Vector* statements = NewVector();
+  VectorAppend(statements, NewExpressionStatementASTNode(zero, location));
+  VectorAppend(statements,
+               NewExpressionStatementASTNode(constructor_call, location));
+  return NewUnaryASTNode(
+      AST_OP(stmt_expr), NewTypeRecordWithSize(kTypeVoid, kQualPlain),
+      location, NewCompoundStatementASTNode(statements, location));
+}
+
 // Parses C++ direct initialization `(...)` or `{...}` for `sym`, performs
 // CTAD when needed, and returns an initializer or constructor-call AST, or
 // NULL when no direct-init syntax is present or deduction fails.  When
@@ -958,6 +989,11 @@ ASTNode* ParseCXXDirectInitializer(Syntax* syntax, Symbol* sym,
       return NewVariableInitExpression(syntax, sym, braced_initializer);
     }
     return braced_initializer;
+  }
+  if (braced && actuals->length == 0 && wrap_aggregate_braces &&
+      !StorageIs(sym->storage, STO(static) | STO(thread) | STO(extern)) &&
+      !CXXConstructorSetHasUserProvidedDefault(sym->type, constructor)) {
+    return NewCXXValueInitializedLocal(syntax, sym, actuals, location);
   }
   return SyntaxNewCXXConstructorCall(syntax, sym, actuals, location);
 }

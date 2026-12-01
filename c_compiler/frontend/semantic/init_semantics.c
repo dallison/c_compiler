@@ -423,6 +423,31 @@ static void ValueInitializeOmittedClass(INode* inode, bool constants_only,
   }
 }
 
+// The vptr value of class subobject `inode` when no constructor initializes
+// it: the address point of its complete object's vtable for the slot at
+// `vptr_offset` within `inode`.  A base class subobject belongs to its parent's
+// object.  NULL while the vtables do not exist yet.
+static ASTNode* CXXINodeVPtrInitializer(INode* inode, int vptr_offset,
+                                        SourceLocation location) {
+  while (inode->is_base_subobject && inode->parent != NULL) {
+    Struct* derived = inode->parent->type->info.struct_info;
+    CXXBaseSpecifier* base = derived->bases.value.p[inode->index];
+    vptr_offset += base->byte_offset;
+    inode = inode->parent;
+  }
+  Symbol* vtable = SyntaxCXXVTableForVPtrOffset(inode->type->info.struct_info,
+                                                vptr_offset);
+  if (vtable == NULL) {
+    return NULL;
+  }
+  // The address point follows the offset-to-top and type_info entries.
+  ASTNode* address = NewBinaryASTNode(
+      AST_OP(plus), NULL, location, NewIdentifierASTNode(vtable, location),
+      NewIntConstantASTNode(2, NewTypeRecordWithSize(kTypeInt, kQualPlain),
+                            location));
+  return NewExpressionInitializerASTNode(address, location);
+}
+
 static void ApplyCXXDefaultMemberInitializers(INode* inode,
                                               bool constants_only,
                                               SourceLocation location) {
@@ -466,8 +491,17 @@ static void ApplyCXXDefaultMemberInitializers(INode* inode,
         child->is_base_subobject
             ? NULL
             : inode->type->info.struct_info->members.value.p[child->index];
-    if (member != NULL && member->default_initializer != NULL &&
-        child->expr == NULL && child->children.length == 0) {
+    if (member != NULL && member == inode->type->info.struct_info->vptr_member &&
+        child->expr == NULL) {
+      // A class value-initialized member by member still gets the vptr its
+      // implicit default constructor would store.
+      ASTNode* vptr =
+          CXXINodeVPtrInitializer(inode, member->byte_offset, location);
+      if (vptr != NULL) {
+        InitializeINode(child, vptr, constants_only);
+      }
+    } else if (member != NULL && member->default_initializer != NULL &&
+               child->expr == NULL && child->children.length == 0) {
       ASTNode* default_init = CloneInitializer(member->default_initializer);
       if (default_init != NULL) {
         InitializeINode(child, default_init, constants_only);

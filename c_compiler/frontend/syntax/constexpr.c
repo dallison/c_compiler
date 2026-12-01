@@ -5907,6 +5907,15 @@ static bool EvaluateConstexprDesignatedInitializer(ConstEvalContext* ctx,
   }
 
   if (designator_index + 1 == designators->length) {
+    // The image of a value-initialized class names its vptr, which is not
+    // evaluated (see ConstexprIsVirtualPointerAssignment).
+    if (designator->designator_type == kDesignatorStruct &&
+        TypeIsStructOrUnion(type) && type->info.struct_info != NULL &&
+        type->info.struct_info->vptr_member != NULL &&
+        ConstexprDirectDesignatorMember(type, designator) ==
+            type->info.struct_info->vptr_member) {
+      return true;
+    }
     bool initialized =
         EvaluateConstexprInitializer(ctx, slot_type, initializer, slot);
     if (initialized && designator->designator_type == kDesignatorStruct) {

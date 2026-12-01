@@ -39,8 +39,8 @@
 
 // True when some user-provided default constructor in the overload set for
 // `record_type` has only defaulted parameters after the complete-object slot.
-static bool CXXConstructorSetHasUserProvidedDefault(TypeRecord* record_type,
-                                                    StructMember* constructor) {
+bool CXXConstructorSetHasUserProvidedDefault(TypeRecord* record_type,
+                                             StructMember* constructor) {
   if (record_type == NULL || record_type->info.struct_info == NULL) {
     return false;
   }
