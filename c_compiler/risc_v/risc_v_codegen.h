@@ -342,6 +342,7 @@ typedef enum {
   RV_OP(atomic_fetch_sub),
   RV_OP(atomic_add_fetch),
   RV_OP(atomic_sub_fetch),
+  RV_OP(atomic_exchange),
   RV_OP(atomic_compare_exchange_bool),
   RV_OP(atomic_compare_exchange_val),
   RV_OP(atomic_compare_exchange_n),

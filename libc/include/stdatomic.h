@@ -97,6 +97,11 @@ typedef _Atomic _Bool atomic_flag;
 #define atomic_load(object) \
   atomic_load_explicit((object), memory_order_seq_cst)
 
+#define atomic_exchange_explicit(object, desired, order) \
+  __atomic_exchange_n((object), (desired), (order))
+#define atomic_exchange(object, desired) \
+  atomic_exchange_explicit((object), (desired), memory_order_seq_cst)
+
 #define atomic_compare_exchange_strong_explicit( \
     object, expected, desired, success, failure) \
   __atomic_compare_exchange_n((object), (expected), (desired), 0, \

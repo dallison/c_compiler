@@ -80,6 +80,7 @@ static bool IsAtomic(IRNode* inst) {
     case IR_OP(atomic_fetch_sub):
     case IR_OP(atomic_add_fetch):
     case IR_OP(atomic_sub_fetch):
+    case IR_OP(atomic_exchange):
     case IR_OP(atomic_compare_exchange_bool):
     case IR_OP(atomic_compare_exchange_val):
     case IR_OP(atomic_compare_exchange_n):

@@ -1277,6 +1277,7 @@ static void PrintAtomic64(TargetInstruction* inst, const char* func_name,
   bool is_store = op == ARM_OP(atomic_store);
   bool is_add = op == ARM_OP(atomic_fetch_add) || op == ARM_OP(atomic_add_fetch);
   bool is_sub = op == ARM_OP(atomic_fetch_sub) || op == ARM_OP(atomic_sub_fetch);
+  bool is_exchange = op == ARM_OP(atomic_exchange);
   bool return_new = op == ARM_OP(atomic_add_fetch) || op == ARM_OP(atomic_sub_fetch);
   bool is_cas = op == ARM_OP(atomic_compare_exchange_bool) ||
                 op == ARM_OP(atomic_compare_exchange_val) ||
@@ -1300,7 +1301,7 @@ static void PrintAtomic64(TargetInstruction* inst, const char* func_name,
     a_hi = inst->operand[1];
     addr = inst->operand[2];
     result_lo = NULL;
-  } else if (is_add || is_sub) {
+  } else if (is_add || is_sub || is_exchange) {
     a_lo = inst->operand[1];
     a_hi = inst->operand[2];
     has_result_hi = true;
@@ -1362,12 +1363,14 @@ static void PrintAtomic64(TargetInstruction* inst, const char* func_name,
     fprintf(fp, "\tclrex\n");
     fprintf(fp, "\tstr r4, [sp, #32]\n");
     fprintf(fp, "\tstr r5, [sp, #36]\n");
-  } else if (is_store || is_add || is_sub) {
+  } else if (is_store || is_add || is_sub || is_exchange) {
     fprintf(fp, "\tldr r0, [sp, #4]\n");
     fprintf(fp, "\tldr r1, [sp, #8]\n");
     fprintf(fp, ".L%s_a64_%d:\n", func_name, inst->id);
     fprintf(fp, "\tldrexd r4, r5, [ip]\n");
-    if (is_store) {
+    if (is_store || is_exchange) {
+      fprintf(fp, "\tmov r2, r4\n");
+      fprintf(fp, "\tmov r3, r5\n");
       fprintf(fp, "\tmov r4, r0\n");
       fprintf(fp, "\tmov r5, r1\n");
     } else {
@@ -1538,6 +1541,25 @@ static void PrintAtomicInstruction(TargetInstruction* inst,
         fprintf(fp, "\tdmb ish\n");
       }
       AtomicScratchEnd(scratch, scratch_saved, fp);
+      return;
+    }
+    case ARM_OP(atomic_exchange): {
+      const char* addr = AtomicOperandRegName(inst, 0, b1, sizeof(b1));
+      const char* value =
+          AtomicOperandRegName(inst, 1, b2, sizeof(b2));
+      if (release) {
+        fprintf(fp, "\tdmb ish\n");
+      }
+      fprintf(fp, ".L%s_atomic_retry_%d:\n", func_name, inst->id);
+      fprintf(fp, "\t%s %s, [%s]\n",
+              AtomicLoadMnemonic(size, true), result, addr);
+      fprintf(fp, "\t%s r12, %s, [%s]\n",
+              AtomicStoreMnemonic(size, true), value, addr);
+      fprintf(fp, "\tcmp r12, #0\n");
+      fprintf(fp, "\tbne .L%s_atomic_retry_%d\n", func_name, inst->id);
+      if (acquire) {
+        fprintf(fp, "\tdmb ish\n");
+      }
       return;
     }
     case ARM_OP(atomic_compare_exchange_bool):
@@ -1999,6 +2021,7 @@ static void PrintInstruction(ARMEmitter* emitter, TargetInstruction* inst,
     case ARM_OP(atomic_fetch_sub):
     case ARM_OP(atomic_add_fetch):
     case ARM_OP(atomic_sub_fetch):
+    case ARM_OP(atomic_exchange):
     case ARM_OP(atomic_compare_exchange_bool):
     case ARM_OP(atomic_compare_exchange_val):
     case ARM_OP(atomic_compare_exchange_n):

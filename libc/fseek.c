@@ -9,10 +9,44 @@
 #include <stdio.h>
 #include <unistd.h>
 
+#if !defined(__6502__)
+static long LogicalPos(FILE* stream) {
+  return stream->fd_pos - (stream->rlimit - stream->rindex) -
+         stream->unget_index;
+}
+#endif
+
 int fseek(FILE *stream, long int offset, int whence) {
   if (stream->windex != 0 && fflush(stream) == EOF) {
     return -1;
   }
+
+#if !defined(__6502__)
+  if (stream->fd_pos_valid && whence != SEEK_END) {
+    long target = (whence == SEEK_SET) ? offset : LogicalPos(stream) + offset;
+    long buf_start = stream->fd_pos - stream->rlimit;
+    if (stream->buf != NULL && stream->rlimit > 0 && target >= buf_start &&
+        target <= stream->fd_pos) {
+      stream->rindex = (int)(target - buf_start);
+      stream->unget_index = 0;
+      stream->eof_flag = 0;
+      return 0;
+    }
+    if (target != stream->fd_pos) {
+      long e = lseek(stream->fd, target, SEEK_SET);
+      if (e == -1) {
+        return -1;
+      }
+      stream->fd_pos = e;
+    }
+    stream->rindex = 0;
+    stream->rlimit = 0;
+    stream->eof_flag = 0;
+    stream->unget_index = 0;
+    return 0;
+  }
+#endif
+
   if (whence == SEEK_CUR) {
     offset -= (stream->rlimit - stream->rindex) + stream->unget_index;
   }
@@ -20,6 +54,10 @@ int fseek(FILE *stream, long int offset, int whence) {
   if (e == -1) {
     return -1;
   }
+#if !defined(__6502__)
+  stream->fd_pos = e;
+  stream->fd_pos_valid = 1;
+#endif
   stream->rindex = 0;
   stream->rlimit = 0;
   stream->eof_flag = 0;
@@ -31,10 +69,19 @@ long int ftell(FILE *stream) {
   if (stream->windex != 0 && fflush(stream) == EOF) {
     return -1;
   }
+#if !defined(__6502__)
+  if (stream->fd_pos_valid) {
+    return LogicalPos(stream);
+  }
+#endif
   long position = lseek(stream->fd, 0, SEEK_CUR);
   if (position == -1) {
     return -1;
   }
+#if !defined(__6502__)
+  stream->fd_pos = position;
+  stream->fd_pos_valid = 1;
+#endif
   return position - (stream->rlimit - stream->rindex) - stream->unget_index;
 }
 
@@ -48,11 +95,7 @@ int fgetpos(FILE * restrict stream, fpos_t * restrict pos) {
 }
 
 int fsetpos(FILE *stream, const fpos_t *pos) {
-  fpos_t p = fseek(stream, *pos, SEEK_SET);
-  if (p == -1) {
-    return -1;
-  }
-  return 0;
+  return fseek(stream, *pos, SEEK_SET);
 }
 
 void rewind(FILE *stream) {

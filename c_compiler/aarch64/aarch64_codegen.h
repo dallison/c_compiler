@@ -292,6 +292,7 @@ typedef enum {
   AARCH64_OP(atomic_fetch_sub),
   AARCH64_OP(atomic_add_fetch),
   AARCH64_OP(atomic_sub_fetch),
+  AARCH64_OP(atomic_exchange),
   AARCH64_OP(atomic_compare_exchange_bool),
   AARCH64_OP(atomic_compare_exchange_val),
   AARCH64_OP(atomic_compare_exchange_n),

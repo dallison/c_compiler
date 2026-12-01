@@ -26,6 +26,11 @@ int fputc(int c, FILE* stream) {
       if (n < 0) {
         return EOF;
       }
+#if !defined(__6502__)
+      if (stream->fd_pos_valid) {
+        stream->fd_pos += n;
+      }
+#endif
       remaining -= n;
     }
     return (unsigned char)c;

@@ -2852,6 +2852,33 @@ static TargetInstruction* LowerAtomicFetchAddSub(Wasm32Generator* wasm,
   return SetLoweredNode(node, return_new ? new_value : old_value);
 }
 
+static TargetInstruction* LowerAtomicExchange(Wasm32Generator* wasm,
+                                              IRNode* node) {
+  IRNode* address = node->inputs.value.p[0];
+  IRNode* value_node = node->inputs.value.p[1];
+  TargetInstruction* base;
+  int32_t offset;
+  if (!AtomicAddress(wasm, address, &base, &offset)) {
+    return NULL;
+  }
+  TypeRecord* type = node->type != NULL ? node->type : AtomicPointee(address, value_node);
+  Wasm32Opcode load_op;
+  Wasm32Opcode store_op;
+  WasmValueType value_type;
+  AtomicAccess(type, &load_op, &store_op, &value_type);
+  if (value_type != kWasmTypeI32 && value_type != kWasmTypeI64) {
+    Fail(wasm, "atomic exchange of a non-integer");
+    return NULL;
+  }
+  TargetInstruction* old_value = EmitLoad(wasm, load_op, base, offset, value_type);
+  TargetInstruction* value = Materialize(wasm, value_node);
+  if (value == NULL) {
+    return NULL;
+  }
+  EmitStore(wasm, store_op, base, value, offset);
+  return SetLoweredNode(node, old_value);
+}
+
 static TargetInstruction* LowerAtomicCompareExchange(Wasm32Generator* wasm,
                                                      IRNode* node,
                                                      bool expected_is_pointer,
@@ -3207,6 +3234,8 @@ static TargetInstruction* LowerIRNode(Wasm32Generator* wasm, IRNode* node) {
       return LowerAtomicFetchAddSub(wasm, node, true, true);
     case IR_OP(atomic_sub_fetch):
       return LowerAtomicFetchAddSub(wasm, node, false, true);
+    case IR_OP(atomic_exchange):
+      return LowerAtomicExchange(wasm, node);
     case IR_OP(atomic_compare_exchange_bool):
       return LowerAtomicCompareExchange(wasm, node, false, true);
     case IR_OP(atomic_compare_exchange_val):

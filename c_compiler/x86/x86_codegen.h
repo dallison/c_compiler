@@ -225,6 +225,7 @@ typedef enum {
   X86_OP(atomic_compare_exchange_val),
   X86_OP(atomic_compare_exchange_n),
   X86_OP(atomic_fetch_add_sub),
+  X86_OP(atomic_exchange),
   X86_OP(atomic64),
 
   // Integer argument registers.
@@ -297,6 +298,7 @@ typedef enum {
 #define X86_ATOMIC64_FETCH_SUB 4
 #define X86_ATOMIC64_ADD_FETCH 5
 #define X86_ATOMIC64_SUB_FETCH 6
+#define X86_ATOMIC64_EXCHANGE 10
 #define X86_ATOMIC64_CAS_BOOL 7
 #define X86_ATOMIC64_CAS_VAL 8
 #define X86_ATOMIC64_CAS_N 9

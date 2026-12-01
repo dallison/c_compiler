@@ -84,6 +84,7 @@ const char* ARMOpcodeName(int op) {
   case ARM_OP(atomic_fetch_sub): return "atomic_fetch_sub";
   case ARM_OP(atomic_add_fetch): return "atomic_add_fetch";
   case ARM_OP(atomic_sub_fetch): return "atomic_sub_fetch";
+  case ARM_OP(atomic_exchange): return "atomic_exchange";
   case ARM_OP(atomic_compare_exchange_bool):
     return "atomic_compare_exchange_bool";
   case ARM_OP(atomic_compare_exchange_val):
@@ -5587,6 +5588,15 @@ static TargetInstruction* LowerAtomic64(ARMGenerator* g, IRNode* node) {
                         AtomicIRConstant(node->inputs.value.p[2]), 0, false);
       return FinishWideAtomic(g, node, inst);
     }
+    case IR_OP(atomic_exchange): {
+      TargetInstruction *value_lo, *value_hi;
+      MaterializeWide(g, node->inputs.value.p[1], &value_lo, &value_hi);
+      MarkWideHalf(value_lo, value_hi);
+      inst = NewInstruction3(ARM_OP(atomic_exchange), addr, value_lo, value_hi);
+      SetAtomicMetadata(inst, value_type,
+                        AtomicIRConstant(node->inputs.value.p[2]), 0, false);
+      return FinishWideAtomic(g, node, inst);
+    }
     case IR_OP(atomic_compare_exchange_bool):
     case IR_OP(atomic_compare_exchange_val):
     case IR_OP(atomic_compare_exchange_n): {
@@ -5704,6 +5714,14 @@ static TargetInstruction* LowerAtomic(ARMGenerator* g, IRNode* node) {
                           : ARM_OP(atomic_sub_fetch);
       TargetInstruction* value = Materialize(g, node->inputs.value.p[1]);
       inst = NewInstruction2(opcode, addr, value);
+      SetAtomicMetadata(inst, value_type,
+                        AtomicIRConstant(node->inputs.value.p[2]), 0, false);
+      return FinishAtomicValue(g, node, inst);
+    }
+
+    case IR_OP(atomic_exchange): {
+      TargetInstruction* value = Materialize(g, node->inputs.value.p[1]);
+      inst = NewInstruction2(ARM_OP(atomic_exchange), addr, value);
       SetAtomicMetadata(inst, value_type,
                         AtomicIRConstant(node->inputs.value.p[2]), 0, false);
       return FinishAtomicValue(g, node, inst);
@@ -6203,6 +6221,7 @@ static TargetInstruction* LowerIRNode(ARMGenerator* g, Generator* gen,
     case IR_OP(atomic_fetch_sub):
     case IR_OP(atomic_add_fetch):
     case IR_OP(atomic_sub_fetch):
+    case IR_OP(atomic_exchange):
     case IR_OP(atomic_compare_exchange_bool):
     case IR_OP(atomic_compare_exchange_val):
     case IR_OP(atomic_compare_exchange_n):

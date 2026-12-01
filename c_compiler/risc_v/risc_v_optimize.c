@@ -71,6 +71,7 @@ static bool RVHasImplicitEffect(TargetInstruction* inst) {
     case RV_OP(atomic_fetch_sub):
     case RV_OP(atomic_add_fetch):
     case RV_OP(atomic_sub_fetch):
+    case RV_OP(atomic_exchange):
     case RV_OP(atomic_compare_exchange_bool):
     case RV_OP(atomic_compare_exchange_val):
     case RV_OP(atomic_compare_exchange_n):

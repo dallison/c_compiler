@@ -144,6 +144,7 @@ static bool ExpressionHasSideEffects(ASTNode* node) {
     case AST_OP(builtin_atomic_fetch_sub):
     case AST_OP(builtin_atomic_add_fetch):
     case AST_OP(builtin_atomic_sub_fetch):
+    case AST_OP(builtin_atomic_exchange):
     case AST_OP(builtin_atomic_compare_exchange_bool):
     case AST_OP(builtin_atomic_compare_exchange_val):
     case AST_OP(builtin_atomic_compare_exchange_n):

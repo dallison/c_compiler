@@ -2182,6 +2182,34 @@ static void PrintAtomicCompareExchange(TargetInstruction* inst,
 // xadd leaves the old value in the register that held the delta.  A result in
 // a register of its own gets a copy of the delta first, made in r11 if the
 // result shares the address's register.
+static void PrintAtomicExchange(TargetInstruction* inst, FILE* fp) {
+  int size_log2 =
+      (inst->flags & X86_ATOMIC_SIZE_MASK) >> X86_ATOMIC_SIZE_SHIFT;
+  static const char* xchg[] = {
+      "xchgb", "xchgw", "xchgl", "xchgq"};
+  char b0[16], b1[16], b2[16];
+  TargetInstruction* addr = inst->operand[0];
+  TargetInstruction* value = inst->operand[1];
+
+  if (SamePhysicalReg(inst->reg, value->reg)) {
+    fprintf(fp, "\tlock %s ", xchg[size_log2]);
+    PrintPercentRegFromInst(fp, inst, b2, sizeof(b2));
+    fprintf(fp, ", (");
+    PrintPercentRegFromInst(fp, addr, b1, sizeof(b1));
+    fprintf(fp, ")\n");
+    return;
+  }
+  fprintf(fp, "\tmovq ");
+  PrintPercentRegFromInst(fp, value, b0, sizeof(b0));
+  fprintf(fp, ", ");
+  PrintPercentRegFromInst(fp, inst, b2, sizeof(b2));
+  fprintf(fp, "\n\tlock %s ", xchg[size_log2]);
+  PrintPercentRegFromInst(fp, inst, b2, sizeof(b2));
+  fprintf(fp, ", (");
+  PrintPercentRegFromInst(fp, addr, b1, sizeof(b1));
+  fprintf(fp, ")\n");
+}
+
 static void PrintAtomicFetchAddSub(TargetInstruction* inst, FILE* fp) {
   int size_log2 =
       (inst->flags & X86_ATOMIC_SIZE_MASK) >> X86_ATOMIC_SIZE_SHIFT;
@@ -2286,6 +2314,9 @@ static void PrintInstruction(X86Emitter* emitter, TargetInstruction* inst,
       return;
     case X86_OP(atomic_fetch_add_sub):
       PrintAtomicFetchAddSub(inst, fp);
+      return;
+    case X86_OP(atomic_exchange):
+      PrintAtomicExchange(inst, fp);
       return;
 //    case X86_OP(rmov):
 //    case X86_OP(rmovf):
@@ -5207,6 +5238,24 @@ static void PrintAtomicFetchAddSubI386(TargetInstruction* inst, FILE* fp) {
   fprintf(fp, ")\n");
 }
 
+static void PrintAtomicExchangeI386(TargetInstruction* inst, FILE* fp) {
+  int size_log2 =
+      (inst->flags & X86_ATOMIC_SIZE_MASK) >> X86_ATOMIC_SIZE_SHIFT;
+  static const char* xchg[] = {
+      "xchgb", "xchgw", "xchgl", "xchgl"};
+  char b0[16], b1[16];
+
+  fprintf(fp, "\tmovl ");
+  PrintPercentRegFromInstI386(fp, inst->operand[1], b0, sizeof(b0));
+  fprintf(fp, ", ");
+  PrintPercentRegFromInstI386(fp, inst, b0, sizeof(b0));
+  fprintf(fp, "\n\tlock %s ", xchg[size_log2]);
+  PrintPercentRegFromInstI386(fp, inst, b0, sizeof(b0));
+  fprintf(fp, ", (");
+  PrintPercentRegFromInstI386(fp, inst->operand[0], b1, sizeof(b1));
+  fprintf(fp, ")\n");
+}
+
 static void ReloadStructReturnRegisterAtLandingPad(X86Emitter* emitter,
                                                    FILE* fp);
 
@@ -5246,6 +5295,7 @@ static void PrintAtomic64I386(TargetInstruction* inst, const char* func_name,
   bool is_store = kind == X86_ATOMIC64_STORE;
   bool is_add = kind == X86_ATOMIC64_FETCH_ADD || kind == X86_ATOMIC64_ADD_FETCH;
   bool is_sub = kind == X86_ATOMIC64_FETCH_SUB || kind == X86_ATOMIC64_SUB_FETCH;
+  bool is_exchange = kind == X86_ATOMIC64_EXCHANGE;
   bool return_new =
       kind == X86_ATOMIC64_ADD_FETCH || kind == X86_ATOMIC64_SUB_FETCH;
   bool is_cas = kind == X86_ATOMIC64_CAS_BOOL || kind == X86_ATOMIC64_CAS_VAL ||
@@ -5266,7 +5316,7 @@ static void PrintAtomic64I386(TargetInstruction* inst, const char* func_name,
     a_lo = inst->operand[0];
     a_hi = inst->operand[1];
     addr = inst->operand[2];
-  } else if (is_add || is_sub) {
+  } else if (is_add || is_sub || is_exchange) {
     a_lo = inst->operand[1];
     a_hi = inst->operand[2];
     result_hi = inst->operand[3];
@@ -5315,19 +5365,24 @@ static void PrintAtomic64I386(TargetInstruction* inst, const char* func_name,
   fprintf(fp, "\tmovl %%esi, 56(%%esp)\n");
   fprintf(fp, "\tmovl (%%esp), %%esi\n");
 
-  if (is_load || is_add || is_sub) {
+  if (is_load || is_add || is_sub || is_exchange) {
     fprintf(fp, ".L%s_a64_%d:\n", func_name, inst->id);
     fprintf(fp, "\tmovl (%%esi), %%eax\n");
     fprintf(fp, "\tmovl 4(%%esi), %%edx\n");
-    fprintf(fp, "\tmovl %%eax, %%ebx\n");
-    fprintf(fp, "\tmovl %%edx, %%ecx\n");
-    if (is_add || is_sub) {
-      fprintf(fp, "\t%sl 4(%%esp), %%ebx\n", is_add ? "add" : "sub");
-      fprintf(fp, "\t%sbl 8(%%esp), %%ecx\n", is_add ? "adc" : "sbb");
+    if (is_exchange) {
+      fprintf(fp, "\tmovl 4(%%esp), %%ebx\n");
+      fprintf(fp, "\tmovl 8(%%esp), %%ecx\n");
+    } else {
+      fprintf(fp, "\tmovl %%eax, %%ebx\n");
+      fprintf(fp, "\tmovl %%edx, %%ecx\n");
+      if (is_add || is_sub) {
+        fprintf(fp, "\t%sl 4(%%esp), %%ebx\n", is_add ? "add" : "sub");
+        fprintf(fp, "\t%sbl 8(%%esp), %%ecx\n", is_add ? "adc" : "sbb");
+      }
     }
     fprintf(fp, "\tatomic_cmpxchg8b (%%esi)\n");
     fprintf(fp, "\tjne .L%s_a64_%d\n", func_name, inst->id);
-    if (is_load || !return_new) {
+    if (is_load || is_exchange || !return_new) {
       fprintf(fp, "\tmovl %%eax, 32(%%esp)\n");
       fprintf(fp, "\tmovl %%edx, 36(%%esp)\n");
     } else {
@@ -5461,6 +5516,9 @@ static void PrintInstructionI386(X86Emitter* emitter, TargetInstruction* inst,
       return;
     case X86_OP(atomic_fetch_add_sub):
       PrintAtomicFetchAddSubI386(inst, fp);
+      return;
+    case X86_OP(atomic_exchange):
+      PrintAtomicExchangeI386(inst, fp);
       return;
 //    case X86_OP(rmov):
 //    case X86_OP(rmovf):

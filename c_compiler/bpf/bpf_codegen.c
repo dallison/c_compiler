@@ -563,6 +563,25 @@ static TargetInstruction* LowerAtomicRmw(BPFGenerator* bpf, IRNode* node,
   return FinishWithDest(bpf, node, result);
 }
 
+static TargetInstruction* LowerAtomicExchange(BPFGenerator* bpf, IRNode* node) {
+  TargetInstruction* base;
+  TargetInstruction* offset;
+  GetBaseAndOffset(bpf, node->inputs.value.p[0], &base, &offset);
+  TargetInstruction* value = Materialize(bpf, node->inputs.value.p[1]);
+  BPFOpcode load, store, add_op, sub_op;
+  int bits = AtomicBits(node);
+  AtomicAccessOps(bits, &load, &store, &add_op, &sub_op);
+  (void)add_op;
+  (void)sub_op;
+  TargetInstruction* old = Emit(bpf, NewInstruction2(load, base, offset));
+  Emit(bpf, NewInstruction3(store, base, offset, value));
+  TargetInstruction* result = old;
+  if (bits < 64 && node->type != NULL && !TypeIsUnsigned(node->type)) {
+    result = SignExtend(bpf, result, bits);
+  }
+  return FinishWithDest(bpf, node, result);
+}
+
 static TargetInstruction* LowerAtomicCompareExchange(BPFGenerator* bpf,
                                                      IRNode* node) {
   bool expected_is_pointer =
@@ -2212,6 +2231,8 @@ static TargetInstruction* LowerIRNode(BPFGenerator* bpf, Generator* gen,
       return LowerAtomicRmw(bpf, node, true, true);
     case IR_OP(atomic_sub_fetch):
       return LowerAtomicRmw(bpf, node, false, true);
+    case IR_OP(atomic_exchange):
+      return LowerAtomicExchange(bpf, node);
     case IR_OP(atomic_compare_exchange_bool):
     case IR_OP(atomic_compare_exchange_val):
     case IR_OP(atomic_compare_exchange_n):

@@ -41,6 +41,9 @@ int main(void) {
   if (atomic_compare_exchange_weak(&value, &expected, 10) || expected != 9) {
     return 11;
   }
+  if (atomic_exchange(&value, 9) != 9 || atomic_load(&value) != 9) {
+    return 16;
+  }
   if (atomic_fetch_add(&value, 2) != 9 || atomic_load(&value) != 11) {
     return 6;
   }

@@ -67,6 +67,7 @@ struct OptimizerData {
 static bool X86HasImplicitEffect(TargetInstruction* inst) {
   switch ((X86Opcode)inst->opcode) {
     case X86_OP(atomic_fetch_add_sub):
+    case X86_OP(atomic_exchange):
     case X86_OP(atomic_compare_exchange_bool):
     case X86_OP(atomic_compare_exchange_val):
     case X86_OP(atomic_compare_exchange_n):
