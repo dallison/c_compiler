@@ -121,6 +121,9 @@ typedef struct Syntax {
   Storage init_storage;      // Current storage for symbol being initialized.
   bool c_linkage;            // Effective linkage is from `extern "C"`.
   bool explicit_cxx_linkage; // Effective linkage is explicit `extern "C++"`.
+  // The next declaration is directly contained in a linkage specification
+  // (`extern "C" T x;`), so it is treated as if it were declared `extern`.
+  bool linkage_specification_declaration;
   int export_depth;          // Nesting depth of C++20 `export` regions.
   // At end of input, each unclosed construct used to report its own
   // "Missing }" / "Expected semicolon".  Nested structs then produced one

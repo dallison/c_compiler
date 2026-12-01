@@ -1446,7 +1446,9 @@ static ASTNode* ParseCXXLinkageSpecification(Syntax* syntax) {
   // Single-declaration form: `extern "C" <declaration>`.
   syntax->c_linkage = is_c;
   syntax->explicit_cxx_linkage = is_cpp;
+  syntax->linkage_specification_declaration = true;
   ASTNode* node = SyntaxParseExternalDeclaration(syntax);
+  syntax->linkage_specification_declaration = false;
   syntax->c_linkage = saved_c_linkage;
   syntax->explicit_cxx_linkage = saved_explicit_cxx_linkage;
   return node;
@@ -1552,6 +1554,12 @@ static bool ParseKeywordExternalDeclaration(Syntax* syntax, ASTNode** result) {
 static ASTNode* ParseSimpleExternalDeclaration(Syntax* syntax) {
   Vector* declarations = NewVector();
   Vector attributes = {0};
+  // [dcl.link]: a declaration directly contained in a linkage specification
+  // is treated as if it contains `extern` when deciding whether it is a
+  // definition, so `extern "C" char** environ;` only declares environ.
+  // Cleared before the specifiers so declarations nested in them are not.
+  bool implicit_extern = syntax->linkage_specification_declaration;
+  syntax->linkage_specification_declaration = false;
   
   // Parse common __attribute__ / __declspec / C++ attribute syntax.
   while (SyntaxParseAnyAttribute(syntax, &attributes)) {
@@ -1568,6 +1576,9 @@ static ASTNode* ParseSimpleExternalDeclaration(Syntax* syntax) {
                             &is_consteval, &is_constinit,
                             &is_explicit, &type, &attributes,
                             kParsingFileScope);
+  if (implicit_extern && storage == STO(implicit)) {
+    storage = STO(extern);
+  }
 
   if (!CompilerIsCXX() && is_constexpr) {
     if (StorageIs(storage, STO(extern))) {
