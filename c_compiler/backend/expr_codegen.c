@@ -3124,10 +3124,8 @@ static bool InitializerCoversWholeObject(
           offset += designator->value.struct_member->byte_offset;
           break;
         case kDesignatorBase:
-          offset += designator->value.base != NULL
-                        ? designator->value.base->byte_offset
-                        : designator->base_byte_offset;
-          break;
+          // Derived-class members can occupy a non-POD base's tail padding.
+          return false;
         case kDesignatorArray:
           return false;
       }
@@ -3137,7 +3135,7 @@ static bool InitializerCoversWholeObject(
 }
 
 // We can omit the memzero if the single initializer either initializes from
-// another complete aggregate or writes one non-bitfield member/base that spans
+// another complete aggregate or writes one non-bitfield member that spans
 // the entire object.  The latter handles one-word wrapper structs without
 // weakening zero initialization for padding or omitted members.
 static bool CanElideMemzero(BracedInitializerASTNode* node) {
