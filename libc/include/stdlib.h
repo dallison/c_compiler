@@ -129,6 +129,7 @@ void quick_exit(int status);
 char *getenv(const char *name);
 int setenv(const char *name, const char *value, int overwrite);
 int unsetenv(const char *name);
+int putenv(char *string);
 char *realpath(const char * restrict path, char * restrict resolved_path);
 extern char **environ;
 int system(const char *string);

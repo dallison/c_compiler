@@ -782,18 +782,6 @@ unsigned sleep(unsigned seconds) {
 }
 #endif
 
-int setenv(const char* name, const char* value, int overwrite) {
-  (void)name;
-  (void)value;
-  (void)overwrite;
-  return 0;
-}
-
-int unsetenv(const char* name) {
-  (void)name;
-  return 0;
-}
-
 #if defined(__DAVECC_DAVEOS__)
 uid_t getuid(void) {
   return (uid_t)FailLong(syscall(SYS_getuid));
