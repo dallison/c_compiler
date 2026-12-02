@@ -20,6 +20,12 @@ struct winsize {
 #define TIOCSPGRP 0x5410
 #define TIOCGWINSZ 0x5413
 #define TIOCSWINSZ 0x5414
+#ifndef FIONREAD
+#define FIONREAD 0x541B
+#endif
+#ifndef FIONBIO
+#define FIONBIO 0x5421
+#endif
 
 #ifdef __cplusplus
 extern "C" {

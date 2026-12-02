@@ -289,6 +289,23 @@ char* if_indextoname(unsigned int index, char* name) {
 }
 
 int ioctl(int fd, unsigned long request, ...) {
+  if (request == FIONBIO || request == FIONREAD) {
+    /* Kernel: FIONBIO sets O_NONBLOCK on the open file; FIONREAD writes the
+     * bytes readable now (pipe buffer or regular file remainder). */
+    va_list ap;
+    va_start(ap, request);
+    void* value = va_arg(ap, void*);
+    va_end(ap);
+    if (value == NULL) {
+      errno = EFAULT;
+      return -1;
+    }
+    if (syscall(SYS_ioctl, fd, (long)request, value) < 0) {
+      errno = ENOTTY;
+      return -1;
+    }
+    return 0;
+  }
   if (request == TIOCGWINSZ) {
     va_list ap;
     va_start(ap, request);
