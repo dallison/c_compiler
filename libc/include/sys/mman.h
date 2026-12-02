@@ -29,6 +29,9 @@ typedef long off_t;
 #define MAP_PRIVATE     0x02            /* Changes are private.  */
 
 #define MAP_FIXED       0x10            /* Interpret addr exactly.  */
+#if !defined(__DAVECC_NATIVE_DARWIN__)
+#define MAP_FIXED_NOREPLACE 0x100000    /* Fail with EEXIST on overlap.  */
+#endif
 #if defined(__DAVECC_NATIVE_DARWIN__)
 #define MAP_ANONYMOUS   0x1000          /* Don't use a file.  */
 #else

@@ -81,13 +81,13 @@ static sigset_t DaveToSigset(unsigned mask) {
 }
 
 pid_t fork(void) {
-  return (pid_t)FailLong(syscall(SYS_clone, (long)SIGCHLD, 0, 0, 0, 0));
+  return (pid_t)FailErrno(syscall(SYS_clone, (long)SIGCHLD, 0, 0, 0, 0));
 }
 
 long daveos_clone(unsigned long flags, void* child_stack, int* parent_tid,
                   void* tls, int* child_tid) {
-  return FailLong(syscall(SYS_clone, (long)flags, child_stack,
-                          parent_tid, tls, child_tid));
+  return FailErrno(syscall(SYS_clone, (long)flags, child_stack,
+                           parent_tid, tls, child_tid));
 }
 
 int pidfd_open(int pid, unsigned int flags) {
@@ -594,7 +594,8 @@ void* mmap(void* address, size_t length, int protection, int flags, int fd,
   long result = syscall(SYS_MMAP, address, length, protection, flags, fd,
                         (long)offset);
   if (result < 0) {
-    errno = EIO;
+    /* Kernel: -DAVEOS_E* (e.g. EEXIST for MAP_FIXED_NOREPLACE); bare -1 is EIO. */
+    errno = result == -1 ? EIO : (int)-result;
     return MAP_FAILED;
   }
   return (void*)(uintptr_t)result;

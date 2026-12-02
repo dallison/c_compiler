@@ -84,6 +84,9 @@ typedef long fpos_t;
 #define AT_SYMLINK_FOLLOW 0x0040
 #define AT_REMOVEDIR 0x0080
 #else
+#ifndef AT_FDCWD
+#define AT_FDCWD (-100)
+#endif
 #ifndef O_CREAT
 #define O_CREAT 00000100
 #endif
@@ -191,6 +194,7 @@ typedef long fpos_t;
 extern "C" {
 #endif
 int open(const char* filename, int mode, ...);
+int openat(int dirfd, const char* filename, int mode, ...);
 int close(int fd);
 int fcntl(int fd, int cmd, ...);
 
