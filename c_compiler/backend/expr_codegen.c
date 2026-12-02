@@ -4435,6 +4435,20 @@ static IRNode* GenerateFunctionCall(Generator* gen, VectorASTNode* node) {
       }
     }
 
+    // An array lvalue bound to a reference to a pointer (`const char* const& p`
+    // from the string literal "-") first decays to a pointer prvalue.  The
+    // reference must bind to a temporary holding that pointer.  Binding the
+    // array itself makes the callee read the literal's bytes as the pointer.
+    bool array_decay_reference =
+        reference_formal && !reference_returning_call &&
+        TypeIsArray(arg->type) && formal_type != NULL &&
+        TypeIsReference(formal_type) && formal_type->next != NULL &&
+        TypeIsPointer(formal_type->next);
+    if (array_decay_reference) {
+      arg_value = GeneratorSpillValueToTemp(gen, arg_value, formal_type->next);
+      IRSetType(arg_value, NewPointerTo(kQualPlain, formal_type->next));
+    }
+
     if (reference_formal &&
         !reference_returning_call &&
         (!TypeIsPointerOrArray(arg_value->type) ||
@@ -4507,7 +4521,7 @@ static IRNode* GenerateFunctionCall(Generator* gen, VectorASTNode* node) {
       // Treating this as a definition lets SSA rename the address to a new,
       // uninitialized aggregate slot at optimized levels.
       CheckForVarUse(arg_value, arg);
-    } else if (reference_formal) {
+    } else if (reference_formal && !array_decay_reference) {
       IRSetType(arg_value, NewPointerTo(kQualPlain, arg->type));
     }
     if (cxx_destructor_call && i == 0) {
