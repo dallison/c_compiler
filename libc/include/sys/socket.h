@@ -16,6 +16,12 @@
 
 #define SOCK_STREAM 1
 #define SOCK_DGRAM 2
+#ifndef SOCK_NONBLOCK
+#define SOCK_NONBLOCK 00004000
+#endif
+#ifndef SOCK_CLOEXEC
+#define SOCK_CLOEXEC 02000000
+#endif
 
 #define SOL_SOCKET 1
 #define SO_REUSEADDR 2

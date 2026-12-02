@@ -6,6 +6,7 @@
 //  Copyright © 2020 David Allison. All rights reserved.
 //
 
+#include <errno.h>
 #include <fcntl.h>
 #include <syscall.h>
 #include <stddef.h>
@@ -50,6 +51,13 @@ ssize_t write(int fd, const void* buffer, size_t len) {
   if (result > 0) {
     __builtin_observable_checkpoint();
   }
+#if defined(__DAVECC_DAVEOS__)
+  /* Kernel: -DAVEOS_E* (e.g. EAGAIN on O_NONBLOCK); bare -1 is EIO. */
+  if (result < 0) {
+    errno = result == -1 ? EIO : (int)-result;
+    return -1;
+  }
+#endif
   return result;
 }
 
