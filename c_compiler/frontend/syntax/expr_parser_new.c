@@ -404,8 +404,11 @@ StructMember* FindCXXConstructorForType(TypeRecord* type) {
 }
 
 
-// Reports whether any constructor overload accepts an initializer_list
-// parameter.
+// Reports whether any constructor overload is an initializer-list constructor.
+// [dcl.init.list] defines one by its first parameter alone: an
+// initializer_list<E> there, not an initializer_list anywhere in the list.
+// `expected(unexpect_t, initializer_list<U>, Args&&...)` is not one, so `T{}`
+// must still value-initialize through the default constructor.
 bool CXXNewConstructorSetHasInitializerList(StructMember* ctor) {
   for (StructMember* candidate = ctor; candidate != NULL;
        candidate = candidate->overload_next) {
@@ -418,15 +421,8 @@ bool CXXNewConstructorSetHasInitializerList(StructMember* ctor) {
     if (!info->is_constructor) {
       continue;
     }
-    for (size_t i = 0; i < info->prototype.length; i++) {
-      Symbol* formal = info->prototype.value.p[i];
-      TypeRecord* formal_type = formal->type;
-      if (TypeIsReference(formal_type)) {
-        formal_type = formal_type->next;
-      }
-      if (TypeIsCXXInitializerList(formal_type)) {
-        return true;
-      }
+    if (CXXConstructorIsInitializerListConstructor(info)) {
+      return true;
     }
   }
   return false;
