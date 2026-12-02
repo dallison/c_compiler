@@ -196,6 +196,8 @@ typedef struct Linker {
   Segment dynamic_segment;    // Dynamic library information.
   Segment interpreter_segment; // Interpreter name.
   Segment tls_segment;        // Thread local storage segment.
+  uint64_t tls_align;        // AArch64: largest TLS section alignment (A).
+  uint64_t tls_tcb_base;      // AArch64: TP offset of the TLS block, align_up(16, A).
   uint64_t nobits_address;    // Address of .bss.
   size_t nobit_size;          // Size of .bss.
   Vector library_search_path; // Vector of String*.

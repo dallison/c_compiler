@@ -137,6 +137,8 @@ void LinkerInit(Linker* linker) {
   linker->elf_flags = 0;
   // Default to ELF64; overridden from the first object file read.
   linker->ops = ELFFormatOpsFor(true);
+  linker->tls_align = 0;
+  linker->tls_tcb_base = 0;
   linker->building_dso = false;
   linker->custom_linker_script = false;
   linker->relocatable = false;
@@ -2041,6 +2043,74 @@ static void LinkerLinkRelocatable(Linker* linker) {
 
 // with the same names into the same place and assigns addresses to the
 // sections and symbols.
+// AArch64 static TLS layout (ELF TLS ABI, variant I).  The TLS block starts
+// at TP + B, where B = align_up(16, A) and A is the largest TLS alignment.
+// A section's offset S is measured from the block start, and B + S meets the
+// section's own alignment, so every TLS object is aligned when TP is.  Local
+// exec relocations use TP + B + S (linker_arch_aarch64.c), and the loader lays
+// out the block the same way.  Padding is redone here against B: grouping
+// padded against offset 0, which only matches when B is a multiple of the
+// alignment.
+static void AssignAArch64TLSLayout(Linker* linker) {
+  Segment* segment = &linker->tls_segment;
+  uint64_t max_align = 1;
+  for (size_t i = 0; i < segment->sections.length; i++) {
+    SectionGroup* group = segment->sections.value.p[i];
+    if (group->alignment > max_align) {
+      max_align = group->alignment;
+    }
+  }
+  uint64_t base = max_align > 16 ? max_align : 16;
+  linker->tls_align = max_align;
+  linker->tls_tcb_base = base;
+
+  uint64_t offset = 0;
+  for (size_t i = 0; i < segment->sections.length; i++) {
+    SectionGroup* group = segment->sections.value.p[i];
+    Vector components;
+    VectorInit(&components);
+    group->address = offset;
+    for (size_t j = 0; j < group->components.length; j++) {
+      GroupedSection* gsect = group->components.value.p[j];
+      if (gsect->source == kGroupedSectionPadding) {
+        free(gsect);
+        continue;
+      }
+      uint64_t alignment = 1;
+      if (gsect->source == kGroupedSectionExisting) {
+        alignment = gsect->section.existing->header->addralign;
+      } else {
+        alignment = gsect->section.new->header.addralign;
+      }
+      if (alignment < 1) {
+        alignment = 1;
+      }
+      uint64_t at = base + offset;
+      uint64_t pad = ((at + alignment - 1) & ~(alignment - 1)) - at;
+      if (pad != 0) {
+        ELFWriterSectionContents* padding =
+            NewELFWriterSectionContents(kSectionContentsPad);
+        padding->size = pad;
+        VectorAppend(&components, NewGroupedSectionPadding(padding));
+        offset += pad;
+      }
+      if (gsect->source == kGroupedSectionExisting) {
+        ELFReaderSection* section = gsect->section.existing;
+        section->address = offset;
+        section->offset = offset;
+        offset += section->header->size;
+      } else {
+        ELFWriterSection* section = gsect->section.new;
+        section->address = offset;
+        offset += section->contents->size;
+      }
+      VectorAppend(&components, gsect);
+    }
+    VectorDestruct(&group->components);
+    group->components = components;
+  }
+}
+
 void LinkerLinkAllFiles(Linker* linker) {
   if (linker->relocatable) {
     LinkerLinkRelocatable(linker);
@@ -2229,7 +2299,12 @@ void LinkerLinkAllFiles(Linker* linker) {
 
   // The TLS segment starts at address 0 and doesn't increment the current
   // address.
-  AssignSegmentSectionAddresses(linker, &linker->tls_segment, SegmentEndAddress(&linker->data_segment), 0);
+  if (linker->arch != NULL &&
+      linker->arch->machine_type == ELF_MACHINE_TYPE_AARCH64) {
+    AssignAArch64TLSLayout(linker);
+  } else {
+    AssignSegmentSectionAddresses(linker, &linker->tls_segment, SegmentEndAddress(&linker->data_segment), 0);
+  }
  
   // Define the '_edata' symbol for the last assigned address.
   InventSymbol(linker, "_edata", 8, SegmentEndAddress(&linker->data_segment));
@@ -2242,10 +2317,9 @@ void LinkerLinkAllFiles(Linker* linker) {
   // image, so the loader copies the image to whatever address that file offset
   // maps to.  Nothing claimed that address, and .bss started there, so the
   // image landed on the first bytes of .bss.  Reserve the image its own range
-  // here, before .bss is placed.  Only an executable remaps PT_TLS this way; a
-  // DSO leaves its PT_TLS address alone and never stretches the load segment
-  // over the image, so it needs no room.
-  if (!linker->building_dso) {
+  // here, before .bss is placed.  Executables and DSOs both remap PT_TLS this
+  // way (see elf_writer.c), so a DSO's TLS image needs the same room.
+  {
     uint64_t data_end = SegmentEndAddress(&linker->data_segment);
     uint64_t tls_image_span = LinkerTLSImageSpan(linker, data_end);
     if (tls_image_span != 0) {
@@ -2355,10 +2429,16 @@ static void BuildOutputSection(Linker* linker, ELFWriterFile* elf, Segment* segm
     return;
   }
   ELFWriterSectionContents* contents = NewELFWriterSectionContents(kSectionContentsMulti);
+  // AArch64 TLS sections are aligned by the TP-relative layout, not by file
+  // offset, so the file gets no extra padding for them.
+  uint64_t out_alignment = group->alignment;
+  if ((group->flags & SHF(tls)) != 0 && linker->tls_tcb_base != 0) {
+    out_alignment = 1;
+  }
   ELFWriterSection* section = ELFWriterAddSection(elf, &group->name,
                       group->type,
                       group->flags,
-                      group->alignment,
+                      out_alignment,
                       contents, group->address);
   if (LinkerIsArrayOutputType(group->type)) {
     section->header.entsize = LinkerPointerSize(linker);
@@ -2596,10 +2676,14 @@ static void InsertSegments(Linker* linker, ELFWriterFile* elf) {
   ELFWriterSegment* data_segment = NewELFWriterSegment(PT(load),
                                                        PF(r) | PF(w),
                                                        linker->data_segment.config->alignment);
-  // TODO: TLS alignment.
+  // PT_TLS alignment is the TLS block's alignment (AArch64: A), not the data
+  // segment's page size.
+  uint64_t tls_p_align = linker->tls_align != 0
+                             ? linker->tls_align
+                             : linker->data_segment.config->alignment;
   ELFWriterSegment* tls_segment = NewELFWriterSegment(PT(tls),
                                                        PF(r),
-                                                       linker->data_segment.config->alignment);
+                                                       tls_p_align);
   ELFWriterSegment* dynamic_segment = NULL;
   ELFWriterSegment* interpreter_segment = NULL;
   if (!linker->fully_static) {

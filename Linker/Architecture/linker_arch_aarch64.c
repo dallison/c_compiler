@@ -220,7 +220,11 @@ static void ApplyRelocation(Linker* linker, ObjectFile* file, Relocation* reloc,
   uint64_t P = reloc->section->address + reloc->offset;
   int32_t hi21;
   int32_t lo12;
-  uint64_t tprel = S + A + AARCH64_TLS_TCB_SIZE;
+  // Local exec: TP + B + S, where B is the block base chosen by the layout
+  // (align_up(16, A)); B is 16 unless the TLS block needs more alignment.
+  uint64_t tls_base = linker->tls_tcb_base != 0 ? linker->tls_tcb_base
+                                                : AARCH64_TLS_TCB_SIZE;
+  uint64_t tprel = S + A + tls_base;
 
   // NOTE: a break in this switch will result in a linker error due to an
   // unsupported relocation.  To support a relocation, use return, not break.

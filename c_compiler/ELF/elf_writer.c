@@ -525,8 +525,10 @@ static void WriteProgramHeaders(ELFWriterFile* elf, size_t num_segments,
     // Native loaders require the PT_TLS initialization image to be backed by
     // a PT_LOAD mapping. Keep TLS symbol values section-relative for local-exec
     // relocations, but map the file image through the writable load segment
-    // and describe its mapped address in PT_TLS.
-    if (elf->header.type == ET(exec)) {
+    // and describe its mapped address in PT_TLS. Shared objects need this too:
+    // a loader copies a DSO's TLS image from p_vaddr when it creates thread
+    // blocks, and a p_vaddr of 0 points at the ELF header.
+    if (elf->header.type == ET(exec) || elf->header.type == ET(dyn)) {
       size_t data_index = (size_t)-1;
       size_t tls_index = (size_t)-1;
       for (size_t i = 0; i < elf->segments.length; i++) {
@@ -560,12 +562,15 @@ static void WriteProgramHeaders(ELFWriterFile* elf, size_t num_segments,
           if (required_memsz > data->header.memsz) {
             data->header.memsz = required_memsz;
           }
+          // Program header slots follow the order of elf->segments, with a
+          // leading PT_PHDR entry only in executables (see above).
+          size_t phdr_base = elf->header.type == ET(exec) ? 1 : 0;
           long data_position =
               (long)(elf->header.phoff +
-                     (data_index + 1) * elf->ops->program_header_size);
+                     (data_index + phdr_base) * elf->ops->program_header_size);
           long tls_position =
               (long)(elf->header.phoff +
-                     (tls_index + 1) * elf->ops->program_header_size);
+                     (tls_index + phdr_base) * elf->ops->program_header_size);
           fseek(fp, data_position, SEEK_SET);
           elf->ops->WriteProgramHeader(&data->header, fp);
           fseek(fp, tls_position, SEEK_SET);
