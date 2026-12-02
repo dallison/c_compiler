@@ -24,7 +24,14 @@ def guest_libc_shared(
         crt_srcs = [],
         crt_cxx_srcs = [],
         crt_runtime_srcs = [],
-        no_cxx = False):
+        no_cxx = False,
+        # Compile crt_srcs into the shared object too (the DSO then provides
+        # malloc/errno/threads for Linux-linked programs; the main's own CRT
+        # still wins for DaveOS programs because the main is searched first).
+        shared_keep_crt = False,
+        # TLS model for the shared object.  initial-exec lets ld-daveos place
+        # the DSO's TLS in the static block after the main's.
+        shared_tls_model = "local-exec"):
     extra_flags = " ".join(['--cflags "%s"' % flag for flag in cflags])
     # libc's own syscall() must not be rewritten to the guest wrapper.
     extra_flags += ' --cflags "-D__DAVECC_LIBC_BUILD__"'
@@ -37,9 +44,10 @@ def guest_libc_shared(
     cxx_flags = "--no-cxx"
     if not no_cxx and libc_cxx_srcs:
         cxx_flags = " ".join(['--cxx-source "%s"' % src for src in libc_cxx_srcs])
+    shared_excludes = exclude if shared_keep_crt else exclude + crt_srcs + crt_cxx_srcs
     exclude_flags = " ".join([
         '--exclude "%s"' % pattern
-        for pattern in exclude + crt_srcs + crt_cxx_srcs
+        for pattern in shared_excludes
     ])
     native.genrule(
         name = name,
@@ -60,7 +68,7 @@ def guest_libc_shared(
         # and breaks DaveOS init (call through unresolved PLT → pc=0).
         cmd = _script_cmd(
             target,
-            ("--shared %s --cflags \"-ftls-model=local-exec\" " +
+            ("--shared %s --cflags \"-ftls-model=" + shared_tls_model + "\" " +
              "--cflags \"-D__DAVECC_SHARED_LIBC_ERRNO_INDIRECT__\" %s %s %s %s") % (
                 extra_flags, runtime_flags, source_flags, cxx_flags, exclude_flags,
             ),

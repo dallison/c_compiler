@@ -4106,6 +4106,17 @@ guest_libc_shared(
     libc_cxx_srcs = LIBC_CXX_SRCS,
     exclude = DAVEOS_LIBC_SHARED_EXCLUDE,
     crt_srcs = INTERPRETER_DYNAMIC_CRT_SRCS,
+    # The DSO carries the CRT (heap, errno, threads, time) and the glibc-ABI
+    # entry so Linux-linked programs need no DaveOS-specific crt.
+    # TLS is general-dynamic (DaveCC's only non-local-exec model: every access
+    # is a __tls_get_addr call); ld-daveos resolves DTPMOD64/DTPREL64 and
+    # provides __tls_get_addr over the static TLS block.
+    extra_c = [
+        "libc/guest_heap.c",
+        "libc/glibc_start.c",
+    ],
+    shared_keep_crt = True,
+    shared_tls_model = "global-dynamic",
 )
 
 filegroup(

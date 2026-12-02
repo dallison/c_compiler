@@ -28,13 +28,5 @@ __builtin_return_address:
 	mov x0, #0
 	ret
 
-.global __tls_get_addr
-.type __tls_get_addr, @function
-
-// x0 = &tls_index { module, offset }.  Single-module: TP + TCB + offset.
-__tls_get_addr:
-	mrs x1, tpidr_el0
-	ldr x2, [x0, #8]
-	add x0, x1, #16
-	add x0, x0, x2
-	ret
+// __tls_get_addr is provided by the dynamic linker (ld-daveos): the static
+// TLS layout spans the main and every DSO, so the module id must be honored.
