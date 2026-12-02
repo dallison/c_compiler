@@ -753,6 +753,66 @@ static bool ValidateNativeObjectRequest(Vector* compiler_options) {
   return true;
 }
 
+// -MD / -MF: after each successful -c compile, write a Make-style
+// dependency file listing the object, its source, and every header the
+// preprocessor resolved.  Build systems (Bazel) use it to rebuild when a
+// header changes.
+static bool g_depfile_requested = false;
+static const char* g_depfile_path = NULL;
+
+static void DepfileWritePath(FILE* fp, const char* path) {
+  for (const char* c = path; *c != '\0'; c++) {
+    if (*c == ' ' || *c == '\t' || *c == '#') {
+      fputc('\\', fp);
+    } else if (*c == '$') {
+      fputc('$', fp);
+    }
+    fputc(*c, fp);
+  }
+}
+
+static bool WriteDepfile(const char* target, const char* source) {
+  char* derived = NULL;
+  const char* path = g_depfile_path;
+  if (path == NULL) {
+    // -MD without -MF: foo.o gets foo.d beside it.
+    size_t n = strlen(target);
+    derived = malloc(n + 3);
+    if (derived == NULL) {
+      return false;
+    }
+    memcpy(derived, target, n + 1);
+    if (n >= 2 && strcmp(derived + n - 2, ".o") == 0) {
+      strcpy(derived + n - 2, ".d");
+    } else {
+      strcat(derived, ".d");
+    }
+    path = derived;
+  }
+  FILE* fp = fopen(path, "w");
+  if (fp == NULL) {
+    fprintf(stderr, "Cannot write dependency file %s\n", path);
+    free(derived);
+    return false;
+  }
+  DepfileWritePath(fp, target);
+  fputs(":", fp);
+  fputs(" ", fp);
+  DepfileWritePath(fp, source);
+  const Vector* deps = PreprocessorIncludeDependencies();
+  for (size_t i = 0; i < deps->length; i++) {
+    fputs(" \\\n  ", fp);
+    DepfileWritePath(fp, (const char*)deps->value.p[i]);
+  }
+  fputs("\n", fp);
+  bool ok = fclose(fp) == 0;
+  if (!ok) {
+    fprintf(stderr, "Failed to finish dependency file %s\n", path);
+  }
+  free(derived);
+  return ok;
+}
+
 // The number of operands of an ld64 option the native Darwin link forwards, or
 // -1 for an argument it does not forward this way.
 static int DarwinLinkerOptionArity(const char* arg) {
@@ -1759,6 +1819,18 @@ static int ParseArg(int i, int argc, char** argv,
       // Get next arg into compiler_args too.
       VectorAppend(compiler_args, argv[i+1]);
         i++;
+    } else if (StringEqual(option, "-MD")) {
+      // Write a dependency file for each -c compile (see WriteDepfile).  Not
+      // passed to the compiler: the dependency list is produced by us.
+      g_depfile_requested = true;
+    } else if (StringEqual(option, "-MF")) {
+      if (i == argc-1) {
+        fprintf(stderr, "-MF needs the name of a file\n");
+        exit(1);
+      }
+      g_depfile_requested = true;
+      g_depfile_path = argv[i+1];
+      i++;
     } else if (StringEqual(option, "-I") || StringEqual(option, "-D") ||
                StringEqual(option, "-U")) {
       // GCC and Clang take the value of these either joined to the flag or as
@@ -2935,6 +3007,7 @@ int main(int argc, char * argv[]) {
             StringDelete(temp_path);
             VectorAppend(&compiler_options, temp_output);
           }
+          PreprocessorResetIncludeDependencies();
           String* object_file = CompileTranslationUnit(opt->value.svalue.value,
                                                        &compiler_options,
                                                        target_opts);
@@ -2949,6 +3022,10 @@ int main(int argc, char * argv[]) {
           TranslationUnitImportStateDelete(import_state);
 
           if (object_file != NULL) {
+            if (compile_only && g_depfile_requested &&
+                !WriteDepfile(object_file->value, opt->value.svalue.value)) {
+              exit(1);
+            }
             VectorAppend(&linker_args, object_file->value);
           } else {
             if (!syntax_only) {
@@ -3003,6 +3080,7 @@ int main(int argc, char * argv[]) {
       // Create and run the assembler.
       // We need to initialize the compiler because we use it for expressions.  This
       // also handles options like -D, -I, etc.
+      PreprocessorResetIncludeDependencies();
       bool ok = CompilerInitForAssembler(asm_filename->value, &compiler_options);
       if (!ok) {
         fprintf(stderr, "Failed to assemble\n");
@@ -3088,6 +3166,10 @@ int main(int argc, char * argv[]) {
         exit(1);
       }
       CompilerDelete(compiler);
+      if (compile_only && g_depfile_requested &&
+          !WriteDepfile(output_filename.value, asm_filename->value)) {
+        exit(1);
+      }
       String* object_file = NewString(output_filename.value);
       VectorAppend(&object_files, object_file);
       VectorAppend(&linker_args, object_file->value);

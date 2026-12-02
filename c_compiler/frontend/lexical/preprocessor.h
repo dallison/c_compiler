@@ -72,6 +72,14 @@ void PreprocessorInit(Preprocessor* p);
 void PreprocessorDestruct(Preprocessor* p);
 void PreprocessorReset(Preprocessor* p);
 void PreprocessorAddUserIncludePath(Preprocessor* p, const char* path);
+
+// Header dependencies for -MD/-MF depfiles.  Every header that #include
+// resolves (opened or skipped by its include guard) is recorded once, in
+// first-seen order, for the translation unit being compiled.  The caller
+// resets the list before each translation unit.
+void PreprocessorResetIncludeDependencies(void);
+void PreprocessorRecordIncludeDependency(const char* path);
+const Vector* PreprocessorIncludeDependencies(void);
 void PreprocessorAddSystemIncludePath(Preprocessor* p, const char* path);
 void PreprocessorInsertSystemIncludePath(Preprocessor* p, int index,
                                          const char* path);

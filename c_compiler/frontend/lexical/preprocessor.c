@@ -1003,6 +1003,37 @@ static bool IncludePathListContains(Vector* paths, const char* path) {
   return false;
 }
 
+// Header dependencies of the translation unit being compiled (see
+// PreprocessorRecordIncludeDependency).  Each entry is a malloc'd string.
+static Vector g_include_dependencies = {0};
+
+void PreprocessorResetIncludeDependencies(void) {
+  for (size_t i = 0; i < g_include_dependencies.length; i++) {
+    free(g_include_dependencies.value.p[i]);
+  }
+  VectorDestruct(&g_include_dependencies);
+  VectorInit(&g_include_dependencies);
+}
+
+void PreprocessorRecordIncludeDependency(const char* path) {
+  for (size_t i = 0; i < g_include_dependencies.length; i++) {
+    if (strcmp((const char*)g_include_dependencies.value.p[i], path) == 0) {
+      return;
+    }
+  }
+  size_t n = strlen(path);
+  char* copy = malloc(n + 1);
+  if (copy == NULL) {
+    return;
+  }
+  memcpy(copy, path, n + 1);
+  VectorAppend(&g_include_dependencies, copy);
+}
+
+const Vector* PreprocessorIncludeDependencies(void) {
+  return &g_include_dependencies;
+}
+
 void PreprocessorAddUserIncludePath(Preprocessor* p, const char* path) {
   if (IncludePathListContains(&p->user_include_paths, path)) {
     return;
@@ -2810,6 +2841,7 @@ static FILE* OpenIncludeBesideCurrentFile(Preprocessor* p, String* filename,
   }
   FILE* fp = NULL;
   if (ProbeIncludeCandidate(p, path, &fp) != kIncludeCandidateMissing) {
+    PreprocessorRecordIncludeDependency(path);
     StringSet(filename, path);
     *guarded = fp == NULL;
   }
@@ -2839,6 +2871,7 @@ static FILE* FindFileInPath(Preprocessor* p, Vector* path, String* filename,
     candidate[dir->length] = '/';
     memcpy(candidate + dir->length + 1, filename->value, filename->length + 1);
     if (ProbeIncludeCandidate(p, candidate, &fp) != kIncludeCandidateMissing) {
+      PreprocessorRecordIncludeDependency(candidate);
       StringSet(filename, candidate);
       *start = i;
       *guarded = fp == NULL;
