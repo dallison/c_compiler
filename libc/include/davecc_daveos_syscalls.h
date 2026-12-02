@@ -170,6 +170,9 @@ struct DaveOsTermios {
 #define DAVEOS_NR_OPEN_MAX 65536
 #define DAVEOS_NR_OPEN_DEFAULT DAVEOS_NR_OPEN_MAX
 
+/* Negated in x0 when a blocking syscall is interrupted by a signal. */
+#define DAVEOS_EINTR 12
+
 /* RLIMIT_* ids — keep in sync with <sys/resource.h>. */
 #define DAVEOS_RLIMIT_CPU 0
 #define DAVEOS_RLIMIT_FSIZE 1

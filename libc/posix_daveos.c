@@ -40,16 +40,16 @@
 #include <davecc_daveos_syscalls.h>
 #include <vdso_daveos.h>
 
-/* DaveOS returns -1 on error without a negative errno code in x0. */
+/* Negative errno (-DAVEOS_E*, e.g. -EINTR) in x0; bare -1 means EIO. */
 static int Fail(long result) {
   if (result >= 0) return (int)result;
-  errno = EIO;
+  errno = result == -1 ? EIO : (int)-result;
   return -1;
 }
 
 static long FailLong(long result) {
   if (result >= 0) return result;
-  errno = EIO;
+  errno = result == -1 ? EIO : (int)-result;
   return -1;
 }
 
@@ -329,7 +329,7 @@ int select(int nfds, fd_set* readfds, fd_set* writefds, fd_set* exceptfds,
               writefds != NULL ? &w : (void*)0,
               exceptfds != NULL ? &e : (void*)0, timeout);
   if (result < 0) {
-    errno = EIO;
+    errno = result == -1 ? EIO : (int)-result;
     return -1;
   }
   if (readfds != NULL) {

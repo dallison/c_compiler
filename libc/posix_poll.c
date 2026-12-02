@@ -1,3 +1,4 @@
+#include <errno.h>
 #include <poll.h>
 #include <syscall.h>
 
@@ -27,7 +28,14 @@ int poll(struct pollfd* fds, nfds_t nfds, int timeout) {
     ts.tv_nsec = (long long)(timeout % 1000) * 1000000;
     tsp = &ts;
   }
-  return (int)syscall(__DAVECC_SYS_PPOLL, fds, nfds, tsp, 0, 8);
+  long r = syscall(__DAVECC_SYS_PPOLL, fds, nfds, tsp, 0, 8);
+#if defined(__DAVECC_DAVEOS__)
+  if (r < 0) {
+    errno = r == -1 ? EIO : (int)-r;
+    return -1;
+  }
+#endif
+  return (int)r;
 }
 #else
 int poll(struct pollfd* fds, nfds_t nfds, int timeout) {
