@@ -152,9 +152,9 @@ int tcsendbreak(int fd, int duration);
 
 #else
 
-typedef unsigned tcflag_t;
-typedef unsigned cc_t;
-typedef unsigned speed_t;
+typedef unsigned int tcflag_t;
+typedef unsigned char cc_t;
+typedef unsigned int speed_t;
 
 #define NCCS 32
 
@@ -186,6 +186,23 @@ struct termios {
 #define XTABS 0014000
 #define VMIN 6
 #define VTIME 5
+#define VINTR 0
+#define VQUIT 1
+#define VERASE 2
+#define VKILL 3
+#define VEOF 4
+#define VSUSP 10
+#define IGNBRK 0000001
+#define BRKINT 0000002
+#define PARMRK 0000010
+#define ISTRIP 0000040
+#define IXON 0002000
+#define OPOST 0000001
+#define ONLCR 0000004
+#define CSIZE 0000060
+#define CS8 0000060
+#define CREAD 0000200
+#define PARENB 0000400
 
 /* tcsetattr() optional_actions (Linux UAPI). */
 #define TCSANOW 0
@@ -196,6 +213,7 @@ struct termios {
 extern "C" {
 #endif
 
+void cfmakeraw(struct termios* termios);
 int tcgetattr(int fd, struct termios* termios);
 int tcsetattr(int fd, int actions, const struct termios* termios);
 

@@ -176,5 +176,17 @@ int strfroml(char* restrict output, size_t count,
 #include <sys/wait.h>
 #endif
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+/* Pseudo terminals (DaveOS /dev/ptmx and /dev/pts/N). */
+int posix_openpt(int flags);
+int grantpt(int fd);
+int unlockpt(int fd);
+int ptsname_r(int fd, char* buf, size_t buflen);
+char* ptsname(int fd);
+#ifdef __cplusplus
+}
+#endif
 #endif /* __DAVECC__ */
 #endif /* stdlib_h */

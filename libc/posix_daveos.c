@@ -5,6 +5,7 @@
 
 #include <dlfcn.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <poll.h>
 #include <signal.h>
@@ -933,14 +934,85 @@ static int Unsupported(void) {
   return -1;
 }
 
-int openpty(int* amaster, int* aslave, char* name, const struct termios* termp,
-            const struct winsize* winp) {
-  (void)amaster;
-  (void)aslave;
-  (void)name;
-  (void)termp;
-  (void)winp;
-  return Unsupported();
+/* Pseudo terminals. The kernel gives each master a slave index (TIOCGPTN);
+ * the slave is /dev/pts/<index>. */
+static int DaveosIoctl(int fd, unsigned long request, void* arg) {
+  if (syscall(SYS_ioctl, (long)fd, (long)request, arg) < 0) {
+    errno = ENOTTY;
+    return -1;
+  }
+  return 0;
+}
+
+int posix_openpt(int flags) { return open("/dev/ptmx", flags); }
+
+int grantpt(int fd) {
+  unsigned int index = 0;
+  return DaveosIoctl(fd, DAVEOS_TIOCGPTN, &index);
+}
+
+int unlockpt(int fd) {
+  int zero = 0;
+  return DaveosIoctl(fd, DAVEOS_TIOCSPTLCK, &zero);
+}
+
+int ptsname_r(int fd, char* buf, size_t buflen) {
+  unsigned int index = 0;
+  if (DaveosIoctl(fd, DAVEOS_TIOCGPTN, &index) < 0) {
+    return errno;
+  }
+  int n = snprintf(buf, buflen, "/dev/pts/%u", index);
+  if (n < 0 || (size_t)n >= buflen) {
+    return ERANGE;
+  }
+  return 0;
+}
+
+char* ptsname(int fd) {
+  static char name[32];
+  int rc = ptsname_r(fd, name, sizeof(name));
+  if (rc != 0) {
+    errno = rc;
+    return NULL;
+  }
+  return name;
+}
+
+int openpty(int* amaster, int* aslave, char* name,
+            const struct termios* termp, const struct winsize* winp) {
+  int master = posix_openpt(O_RDWR | O_NOCTTY);
+  if (master < 0) {
+    return -1;
+  }
+  char path[32];
+  if (grantpt(master) < 0 || unlockpt(master) < 0 ||
+      ptsname_r(master, path, sizeof(path)) != 0) {
+    int saved = errno;
+    close(master);
+    errno = saved;
+    return -1;
+  }
+  int slave = open(path, O_RDWR | O_NOCTTY);
+  if (slave < 0) {
+    int saved = errno;
+    close(master);
+    errno = saved;
+    return -1;
+  }
+  if ((termp != NULL && DaveosIoctl(slave, DAVEOS_TCSETS, (void*)termp) < 0) ||
+      (winp != NULL && DaveosIoctl(slave, DAVEOS_TIOCSWINSZ, (void*)winp) < 0)) {
+    int saved = errno;
+    close(master);
+    close(slave);
+    errno = saved;
+    return -1;
+  }
+  if (name != NULL) {
+    strcpy(name, path);
+  }
+  *amaster = master;
+  *aslave = slave;
+  return 0;
 }
 
 int prctl(int option, unsigned long arg2, unsigned long arg3,
@@ -1006,39 +1078,48 @@ int inotify_rm_watch(int fd, int wd) {
   return Unsupported();
 }
 
-/* Console is already byte-oriented; keep a per-process termios copy so
- * tcgetattr/tcsetattr succeed for interactive tools (e.g. AdAstra flight). */
-static struct termios g_daveos_termios = {
-    .c_iflag = 0,
-    .c_oflag = 0,
-    .c_cflag = 0,
-    .c_lflag = 0,
-    .c_cc = {[VMIN] = 1, [VTIME] = 0},
-};
-
+/* Terminal attributes live in the kernel: the console keeps a stored
+ * (advisory) copy, and pty slaves run the line discipline. */
 int tcgetattr(int fd, struct termios* termios_p) {
   if (termios_p == NULL) {
     errno = EINVAL;
     return -1;
   }
-  if (!isatty(fd)) {
-    return -1;
-  }
-  *termios_p = g_daveos_termios;
-  return 0;
+  return DaveosIoctl(fd, DAVEOS_TCGETS, termios_p);
 }
 
 int tcsetattr(int fd, int actions, const struct termios* termios_p) {
-  (void)actions;
+  unsigned long request = 0;
   if (termios_p == NULL) {
     errno = EINVAL;
     return -1;
   }
-  if (!isatty(fd)) {
-    return -1;
+  switch (actions) {
+    case TCSANOW:
+      request = DAVEOS_TCSETS;
+      break;
+    case TCSADRAIN:
+      request = DAVEOS_TCSETSW;
+      break;
+    case TCSAFLUSH:
+      request = DAVEOS_TCSETSF;
+      break;
+    default:
+      errno = EINVAL;
+      return -1;
   }
-  g_daveos_termios = *termios_p;
-  return 0;
+  return DaveosIoctl(fd, request, (void*)termios_p);
+}
+
+void cfmakeraw(struct termios* t) {
+  t->c_iflag &= ~(IGNBRK | BRKINT | PARMRK | ISTRIP | INLCR | IGNCR | ICRNL |
+                  IXON);
+  t->c_oflag &= ~OPOST;
+  t->c_lflag &= ~(ECHO | ECHONL | ICANON | ISIG | IEXTEN);
+  t->c_cflag &= ~(CSIZE | PARENB);
+  t->c_cflag |= CS8;
+  t->c_cc[VMIN] = 1;
+  t->c_cc[VTIME] = 0;
 }
 
 #endif /* __DAVECC_DAVEOS__ */

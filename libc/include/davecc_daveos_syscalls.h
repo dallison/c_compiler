@@ -135,6 +135,26 @@ int pidfd_send_signal(int pidfd, int sig, void* info, unsigned int flags);
 #define DAVEOS_TIOCSPGRP 0x5410
 #define DAVEOS_TIOCGWINSZ 0x5413
 #define DAVEOS_TIOCSWINSZ 0x5414
+/* termios ioctls (Linux request numbers). struct DaveOsTermios is the libc
+ * struct termios on DaveOS: four flag words, then 32 control characters. */
+#define DAVEOS_TCGETS 0x5401
+#define DAVEOS_TCSETS 0x5402
+#define DAVEOS_TCSETSW 0x5403
+#define DAVEOS_TCSETSF 0x5404
+/* pty master only: slave index (TIOCGPTN) and slave lock (TIOCSPTLCK). */
+#define DAVEOS_TIOCGPTN 0x80045430UL
+#define DAVEOS_TIOCSPTLCK 0x40045431UL
+
+#ifndef DAVEOS_TERMIOS_STRUCT
+#define DAVEOS_TERMIOS_STRUCT
+struct DaveOsTermios {
+  unsigned int c_iflag;
+  unsigned int c_oflag;
+  unsigned int c_cflag;
+  unsigned int c_lflag;
+  unsigned char c_cc[32];
+};
+#endif
 
 /* mount(2) flags (Linux values). */
 #define DAVEOS_MS_BIND 4096
