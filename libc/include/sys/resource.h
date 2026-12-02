@@ -46,6 +46,16 @@ int setrlimit(int resource, const struct rlimit* limit);
 #include <sys/types.h>
 int prlimit(pid_t pid, int resource, const struct rlimit* new_limit,
             struct rlimit* old_limit);
+
+/* Nice values. DaveOS implements PRIO_PROCESS only. */
+#define PRIO_PROCESS 0
+#define PRIO_PGRP 1
+#define PRIO_USER 2
+#define PRIO_MIN (-20)
+#define PRIO_MAX 20
+typedef unsigned id_t; /* same type as <sys/wait.h> */
+int getpriority(int which, id_t who);
+int setpriority(int which, id_t who, int prio);
 #endif
 
 #ifdef __cplusplus

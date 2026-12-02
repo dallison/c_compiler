@@ -647,6 +647,21 @@ int prlimit(pid_t pid, int resource, const struct rlimit* new_limit,
   return 0;
 }
 
+/* Kernel returns 20 - nice on success (Linux raw ABI); the POSIX wrapper
+ * hands back the nice value. */
+int getpriority(int which, id_t who) {
+  long raw = FailErrno(syscall(SYS_getpriority, (long)which, (long)who));
+  if (raw < 0) {
+    return -1;
+  }
+  return 20 - (int)raw;
+}
+
+int setpriority(int which, id_t who, int prio) {
+  return (int)FailErrno(syscall(SYS_setpriority, (long)which, (long)who,
+                                (long)prio));
+}
+
 int getrlimit(int resource, struct rlimit* limit) {
   if (limit == NULL) {
     errno = EFAULT;
