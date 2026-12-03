@@ -291,3 +291,48 @@ SRC
 "$DAVECC" -target 65c02 -O2 "$WORK/printf_local_labels.cpp" \
   -o "$WORK/printf_local_labels.exe"
 "$INTERPRETER" -rom "$ROM" "$WORK/printf_local_labels.exe"
+
+cat >"$WORK/class_by_invisible_reference.cpp" <<'SRC'
+int ctor, dtor;
+
+// A class with a non-trivial copy is declared by value but passed as the
+// address of a copy, so the caller and callee must agree that it travels as a
+// pointer: in a register, ahead of the scalars that follow it.
+struct Small {
+  int value;
+  Small(int v) : value(v) { ++ctor; }
+  Small(const Small& other) : value(other.value) { ++ctor; }
+  ~Small() { ++dtor; }
+};
+
+struct Big {
+  int a, b, c;
+  Big(int x) : a(x), b(x + 1), c(x + 2) { ++ctor; }
+  Big(const Big& other) : a(other.a), b(other.b), c(other.c) { ++ctor; }
+  ~Big() { ++dtor; }
+};
+
+struct Plain {
+  int x, y;
+};
+
+int take_small(Small s) { return s.value; }
+
+long mix(char c, Big big, long l, Plain p, int i) {
+  return c + big.a + big.b * 2 + big.c * 3 + l + p.x + p.y * 2 + i;
+}
+
+int main() {
+  if (take_small(Small(7)) != 7) return 1;
+  Plain p = {5, 6};
+  // 1 + 10 + 22 + 36 + 100 + 5 + 12 + 7
+  if (mix(1, Big(10), 100L, p, 7) != 193) return 2;
+  return ctor == dtor ? 0 : 3;
+}
+SRC
+
+# Declared parameter types alone say "struct" for these, which would put them on
+# the stack while the callee reads a register.
+"$DAVECC" -target 65c02 -O2 "$WORK/class_by_invisible_reference.cpp" \
+  -o "$WORK/class_by_invisible_reference.exe"
+"$INTERPRETER" -rom "$ROM" "$WORK/class_by_invisible_reference.exe"

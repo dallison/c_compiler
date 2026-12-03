@@ -6252,6 +6252,7 @@ static void LowerPushArg(W65C02Generator* g, IRNode* node) {
 }
 
 static int64_t CalculateArgumentSize(Symbol* arg);
+static int64_t CalculateArgumentTypeSize(TypeRecord* type);
 
 static TypeRecord* CalleeFunctionType(IRNode* callee) {
   if (callee == NULL || callee->type == NULL) {
@@ -6361,23 +6362,43 @@ static W65C02ArgLocation NextArgLocation(ArgRegisterState* state,
   return loc;
 }
 
+// The type that decides how the argument at input `index` of `call` is
+// passed: the declared parameter type, or the type of the value when the call
+// has no prototype.  A class with a non-trivial copy is declared by value but
+// passed as the address of a copy, which the callee also sees as a reference,
+// so there the value's pointer type decides.
+static TypeRecord* CallArgumentType(IRNode* call, size_t index,
+                                    TypeRecord* declared) {
+  TypeRecord* value_type =
+      ((IRNode*)((IRNode*)call->inputs.value.p[index])->inputs.value.p[0])->type;
+  if (declared == NULL ||
+      (TypeIsStructOrUnion(declared) && value_type != NULL &&
+       !TypeIsStructOrUnion(value_type))) {
+    return value_type;
+  }
+  return declared;
+}
+
+static TypeRecord* CallFormalType(TypeRecord* function_type, size_t formal) {
+  if (function_type == NULL || function_type->info.function.unknown_args) {
+    return NULL;
+  }
+  Vector* prototype = &function_type->info.function.prototype;
+  return formal < prototype->length
+             ? ((Symbol*)prototype->value.p[formal])->type
+             : NULL;
+}
+
 // Where the argument at input `index` of `call` is passed.  The hidden
 // struct-return pointer is always on the stack.
 static W65C02ArgLocation CallArgLocation(IRNode* call, size_t index) {
   TypeRecord* function_type = CalleeFunctionType(call->inputs.value.p[0]);
   ArgRegisterState state = NewArgRegisterState(function_type);
-  Vector* prototype = function_type != NULL &&
-                              !function_type->info.function.unknown_args
-                          ? &function_type->info.function.prototype
-                          : NULL;
   size_t hidden = TypeIsStructOrUnion(call->type) ? 1 : 0;
   W65C02ArgLocation loc = {.in_reg = false};
   for (size_t i = 1 + hidden; i <= index; i++) {
-    size_t formal = i - 1 - hidden;
-    IRNode* push = call->inputs.value.p[i];
-    TypeRecord* type = prototype != NULL && formal < prototype->length
-                           ? ((Symbol*)prototype->value.p[formal])->type
-                           : ((IRNode*)push->inputs.value.p[0])->type;
+    TypeRecord* type = CallArgumentType(
+        call, i, CallFormalType(function_type, i - 1 - hidden));
     loc = NextArgLocation(&state, type);
   }
   return index < 1 + hidden ? (W65C02ArgLocation){.in_reg = false} : loc;
@@ -6394,14 +6415,19 @@ static bool FunctionUsesCalleeArgCleanup(TypeRecord* function_type) {
          !TypeIsStructOrUnion(function_type->next);
 }
 
-static COMPILER_UNUSED size_t FunctionArgumentStackSize(TypeRecord* function_type) {
+// The bytes of stack arguments that the callee of `call` removes when it
+// returns, from its declared parameters.
+static COMPILER_UNUSED size_t FunctionArgumentStackSize(IRNode* call) {
+  TypeRecord* function_type = CalleeFunctionType(call->inputs.value.p[0]);
   size_t size = 0;
   ArgRegisterState state = NewArgRegisterState(function_type);
   Vector* prototype = &function_type->info.function.prototype;
+  size_t hidden = TypeIsStructOrUnion(call->type) ? 1 : 0;
   for (size_t i = 0; i < prototype->length; i++) {
     Symbol* arg = prototype->value.p[i];
-    if (!NextArgLocation(&state, arg->type).in_reg) {
-      size += (size_t)CalculateArgumentSize(arg);
+    TypeRecord* type = CallArgumentType(call, i + 1 + hidden, arg->type);
+    if (!NextArgLocation(&state, type).in_reg) {
+      size += (size_t)CalculateArgumentTypeSize(type);
     }
   }
   return size;
@@ -6555,36 +6581,6 @@ static bool CanForwardTailCallArguments(W65C02Generator* g, IRNode* call) {
          (g->num_reg_params == 0 || CanElideForwardingTailFrame(g));
 }
 
-// True when `value`, the call result or a cast that shares its register, has
-// a user in another block or past a later call.
-static bool ValueUsedAcrossCall(IRNode* call, IRNode* value) {
-  for (size_t i = 0; i < value->outputs.length; i++) {
-    IRNode* use = value->outputs.value.p[i];
-    if (use->block != call->block) {
-      return true;
-    }
-    for (IRNode* p = IRNext(call); p != NULL && p != use; p = IRNext(p)) {
-      if (IRIsCall(p)) {
-        return true;
-      }
-    }
-    // A cast without a destination is lowered to its input's register, so its
-    // users read the call result too.
-    if (use->opcode == IR_OP(cast) && use->dest == NULL &&
-        ValueUsedAcrossCall(call, use)) {
-      return true;
-    }
-  }
-  return false;
-}
-
-// True when the result of `call` is still needed after a later call.  The
-// callee writes it to a caller-saved register, which that later call (or the
-// setarg for one of its register arguments) can overwrite.
-static bool CallResultLiveAcrossCall(IRNode* call) {
-  return ValueUsedAcrossCall(call, call);
-}
-
 // True when nothing can point into this function's frame, so the frame can be
 // released before a call that doesn't return here.
 static bool FrameIsPrivate(W65C02Generator* g) {
@@ -6699,7 +6695,7 @@ static void LowerCall(W65C02Generator* g, IRNode* node) {
       FunctionUsesCalleeArgCleanup(CalleeFunctionType(callee));
   if (callee_pops_args) {
     assert(args_size ==
-           FunctionArgumentStackSize(CalleeFunctionType(callee)));
+           FunctionArgumentStackSize(node));
   }
 
   if (CanForwardTailCallArguments(g, node)) {
@@ -8713,21 +8709,22 @@ static void LowerIRNode(W65C02Generator* g, IRNode* node) {
 }
 
 // Calculate the size of an argument based on its type.
-static int64_t CalculateArgumentSize(Symbol* arg) {
-  if (TypeIsFloatingPoint(arg->type)) {
-    if (TypeUsesFloat64Representation(arg->type)) {
-      return 4;
-    }
+static int64_t CalculateArgumentTypeSize(TypeRecord* type) {
+  if (TypeIsFloatingPoint(type)) {
     return 4;
   }
-  if (TypeIsPointerOrArray(arg->type)) {
+  if (TypeIsPointerOrArray(type)) {
     return 2;
   }
-  if (TypeIsStructOrUnion(arg->type)) {
-    return arg->type->info.struct_info->size;
+  if (TypeIsStructOrUnion(type)) {
+    return type->info.struct_info->size;
   }
-  int size = Sizeof(arg->type);
+  int size = Sizeof(type);
   return size < 2 ? 2 : size;
+}
+
+static int64_t CalculateArgumentSize(Symbol* arg) {
+  return CalculateArgumentTypeSize(arg->type);
 }
 
 static RegisterVariableSet* TypeToRegisterVarSet(W65C02Generator* g, TypeRecord* type) {
