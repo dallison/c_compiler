@@ -91,6 +91,12 @@ typedef enum {
 // Need address of symbol, not value.
 #define k6502NeedAddress (1 << 30)
 
+// A register variable that is a parameter pinned to the register it arrived in.
+// The register is fixed when the instruction is created, so the allocator
+// leaves it alone and keeps the register out of its pool.  Only a register
+// variable's opcode uses this bit.
+#define k6502PinnedParam (1 << 29)
+
 // Don't emit this instruction.  Used when we can't delete the instruction
 // but need it not to be emitted (for example, a CMP #0).
 #define k6502DontEmit (1 << 31)
@@ -739,6 +745,8 @@ typedef struct W65C02Generator {
   // Parameters of the current function passed in registers.
   int num_reg_params;
   W65C02RegisterParam reg_params[W65C02_MAX_REG_PARAMS];
+  // How many parameters of each register type stay in their argument register.
+  int num_pinned_params[5];
 
   Symbol* jmp_t0;
   

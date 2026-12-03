@@ -72,9 +72,18 @@ static bool IsReload(TargetInstruction* inst) {
   return op >= W65C02_OP(reload1) && op <= W65C02_OP(reload8);
 }
 
+static bool IsPinnedParam(TargetInstruction* inst) {
+  return IsRegVar(inst) && (inst->flags & k6502PinnedParam) != 0;
+}
+
+// A parameter pinned to its argument register has the register from the start
+// and keeps it out of the allocator's pool, so it is not a value to color.
 // A structreturn loads the address of the caller's result buffer into its
 // own cell.
 static TargetRAKind Kind(TargetInstruction* inst) {
+  if (IsPinnedParam(inst)) {
+    return kTargetRANone;
+  }
   return IsCell(inst) || IsRegVar(inst) || IsReload(inst) ||
                  TargetOpcodeEq(inst->opcode, W65C02_OP(structreturn))
              ? kTargetRAValue
@@ -657,11 +666,23 @@ void W65C02AllocateRegistersByColoring(W65C02RegisterAllocator* allocator) {
       .held_since_previous = HeldSincePrevious,
       .assign = Assign,
   };
+  // The registers that pinned parameters hold for the whole function are not
+  // the allocator's to give.
+  bool pinned[32] = {false};
+  for (TargetInstruction* inst = TargetFirstInstruction(gen); inst != NULL;
+       inst = TargetNext(inst)) {
+    if (IsPinnedParam(inst)) {
+      W65C02Register* reg = (W65C02Register*)inst->reg;
+      pinned[kKeyBase[reg->type] + reg->base.num] = true;
+    }
+  }
   // The temps first, then the preserved registers in the order __enter saves
   // them, so that it saves few.
   for (int c = 0; c < kNumClasses; c++) {
     for (int r = 0; r < kNumRegs[c]; r++) {
-      desc.classes[c].regs[desc.classes[c].num_regs++] = kKeyBase[c] + r;
+      if (!pinned[kKeyBase[c] + r]) {
+        desc.classes[c].regs[desc.classes[c].num_regs++] = kKeyBase[c] + r;
+      }
     }
   }
 

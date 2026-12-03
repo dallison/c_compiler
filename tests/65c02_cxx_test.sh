@@ -365,3 +365,47 @@ for opt in -O0 -O2; do
     -o "$WORK/array_plus_global_index.exe"
   "$INTERPRETER" -rom "$ROM" "$WORK/array_plus_global_index.exe"
 done
+
+cat >"$WORK/pinned_params.cpp" <<'SRC'
+__attribute__((noinline)) int add(int a, int b) { return a + b; }
+__attribute__((noinline)) int leaf(int a, int b, unsigned char c) {
+  return a * 2 + b + c;
+}
+// The parameter is read after a call, so it cannot stay in its register.
+__attribute__((noinline)) int after_call(int a, int b) {
+  int t = add(b, 1);
+  return t + a + b;
+}
+// The loop's back edge returns to the first block after the call.
+__attribute__((noinline)) int loop(int n, int step) {
+  int sum = 0;
+  while (n > 0) {
+    sum = add(sum, step);
+    n--;
+  }
+  return sum + n;
+}
+// Everything is used before the call.
+__attribute__((noinline)) int before_call(int a, int b) {
+  int x = a * 3 + b;
+  return add(x, x);
+}
+__attribute__((noinline)) long wide(long a, int b, long c) {
+  return a + b + c + after_call(b, 2);
+}
+
+int main() {
+  if (leaf(3, 4, 5) != 15) return 1;
+  if (after_call(10, 20) != 10 + 20 + 21) return 2;
+  if (loop(5, 7) != 35) return 3;
+  if (before_call(2, 1) != 14) return 4;
+  return wide(100000L, 3, 7L) == 100018L ? 0 : 5;
+}
+SRC
+
+# Parameters stay in their argument registers only while nothing overwrites them.
+for opt in -O0 -O1 -O2 -Os; do
+  "$DAVECC" -target 65c02 $opt "$WORK/pinned_params.cpp" \
+    -o "$WORK/pinned_params.exe"
+  "$INTERPRETER" -rom "$ROM" "$WORK/pinned_params.exe"
+done

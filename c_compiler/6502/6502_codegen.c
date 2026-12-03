@@ -8812,8 +8812,110 @@ static W65C02RegisterParam* FindRegisterParam(W65C02Generator* g,
   return NULL;
 }
 
-// Give a parameter that arrives in a register its home for the function: a
-// register variable or a slot in the local frame.  This
+// Can anything other than allocated instructions overwrite the argument
+// registers?
+static bool ClobbersArgRegisters(W65C02Generator* g, IRNode* inst) {
+  return (inst->opcode == IR_OP(calla) && !IsIntrinsicCall(g, inst)) ||
+         inst->opcode == IR_OP(asm);
+}
+
+static bool MayClobberArgRegisters(W65C02Generator* g) {
+  for (IRNode* inst = GeneratorFirstInstruction(g->gen); inst != NULL;
+       inst = IRNext(inst)) {
+    if (ClobbersArgRegisters(g, inst)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// True when the parameter `var`, and everything computed from it, is only
+// used before the first instruction that can overwrite the argument
+// registers, in an entry block that nothing branches back to.  The first
+// call's own setargs may still read it.
+static bool ParamUnusedAfterClobber(W65C02Generator* g, IRNode* var) {
+  IRNode* first = GeneratorFirstInstruction(g->gen);
+  if (first == NULL || first->block == NULL ||
+      first->block->in_edges.length != 0) {
+    return false;
+  }
+  Set before;
+  SetInitForPointers(&before);
+  IRNode* clobber = NULL;
+  for (IRNode* inst = first; inst != NULL && inst->block == first->block;
+       inst = IRNext(inst)) {
+    if (ClobbersArgRegisters(g, inst)) {
+      clobber = inst;
+      break;
+    }
+    SetInsert(&before, inst);
+  }
+  // Some nodes are only lowered where they are used, so follow every value
+  // computed from the parameter, not just its loads.
+  bool unused_after = true;
+  Set seen;
+  SetInitForPointers(&seen);
+  Vector work = {0};
+  VectorAppendVector(&work, &var->outputs);
+  while (work.length > 0 && unused_after) {
+    IRNode* node = work.value.p[--work.length];
+    if (node == clobber || SetContains(&seen, node)) {
+      continue;
+    }
+    SetInsert(&seen, node);
+    unused_after = SetContains(&before, node);
+    VectorAppendVector(&work, &node->outputs);
+  }
+  VectorDestruct(&work);
+  SetDestruct(&seen);
+  SetDestruct(&before);
+  return unused_after;
+}
+
+// A parameter can stay in the register it arrived in for the whole function
+// if nothing overwrites that register while the parameter is still needed.
+// The register leaves the allocator's pool, and a single instruction can need
+// three registers of a class, so keep three of them free after the register
+// variables and every pinned parameter.
+static bool CanPinRegisterParam(W65C02Generator* g, Symbol* symbol, IRNode* var,
+                                const W65C02ArgLocation* loc) {
+  static const int num_free[] = {
+      [k6502RegTypeB] = W65C02_NUM_B_REGS - kNumBVars,
+      [k6502RegTypeI] = W65C02_NUM_I_REGS - kNumIVars,
+      [k6502RegTypeL] = W65C02_NUM_L_REGS - kNumLVars,
+      [k6502RegTypeX] = W65C02_NUM_X_REGS - kNumXVars,
+      [k6502RegTypeF] = W65C02_NUM_F_REGS - kNumFVars,
+  };
+  TypeRecord* type = symbol->type;
+  if (num_free[loc->type] - (g->num_pinned_params[loc->type] + 1) < 3 ||
+      TypeIsArray(type) || !TypeIsScalar(type) ||
+      symbol->flags.address_taken || Sizeof(type) != loc->size ||
+      TypeToRegisterVarSet(g, type)->type != loc->type) {
+    return false;
+  }
+  return !MayClobberArgRegisters(g) || ParamUnusedAfterClobber(g, var);
+}
+
+static W65C02Register* ArgumentRegister(W65C02Generator* g,
+                                        W65C02RegisterType type, int num) {
+  W65C02RegisterAllocator* alloc = &g->register_allocator;
+  switch (type) {
+    case k6502RegTypeB:
+      return &alloc->b_regs[num];
+    case k6502RegTypeI:
+      return &alloc->i_regs[num];
+    case k6502RegTypeL:
+      return &alloc->l_regs[num];
+    case k6502RegTypeX:
+      return &alloc->x_regs[num];
+    case k6502RegTypeF:
+      return &alloc->f_regs[num];
+  }
+  abort();
+}
+
+// Give a parameter that arrives in a register its home for the function: the
+// register itself, a register variable or a slot in the local frame.  This
 // happens before anything else can overwrite the argument registers.
 static void AssignRegisterParam(W65C02Generator* g, PoolEntry* entry,
                                 const W65C02RegisterParam* param,
@@ -8823,6 +8925,20 @@ static void AssignRegisterParam(W65C02Generator* g, PoolEntry* entry,
   const W65C02ArgLocation* loc = &param->loc;
   int size = Sizeof(type);
   assert(size <= loc->size);
+
+  if (CanPinRegisterParam(g, symbol, entry->pooled, loc)) {
+    TargetSymbol* reg = malloc(sizeof(TargetSymbol));
+    TargetInitInstruction(&reg->base,
+                          (TargetOpcode)TypeToRegisterVarSet(g, type)->opcode);
+    SetAddrMode(&reg->base, kAddrModeZeroPage);
+    reg->base.flags |= k6502PinnedParam;
+    reg->base.reg = &ArgumentRegister(g, loc->type, loc->num)->base;
+    reg->symbol = symbol;
+    Emit(g, &reg->base);
+    g->num_pinned_params[loc->type]++;
+    entry->pooled->data.ptr = &reg->base;
+    return;
+  }
 
   RegisterVariableSet* varset = MaybeUseRegister(g, entry);
   if (varset != NULL) {
@@ -9110,6 +9226,7 @@ void W65C02Lower(W65C02Generator* g, Generator* gen) {
   Vector* prototype = &compiler->current_function->info.function.prototype;
   ArgRegisterState arg_regs = NewArgRegisterState(compiler->current_function);
   g->num_reg_params = 0;
+  memset(g->num_pinned_params, 0, sizeof(g->num_pinned_params));
   for (size_t i = 0; i < prototype->length; i++) {
     Symbol* arg = prototype->value.p[i];
     W65C02ArgLocation loc = NextArgLocation(&arg_regs, arg->type);
