@@ -626,6 +626,10 @@ int mprotect(const void* address, size_t length, int protection) {
   return Fail(syscall(SYS_MPROTECT, address, length, protection));
 }
 
+int msync(const void* address, size_t length, int flags) {
+  return Fail(syscall(SYS_msync, address, length, flags));
+}
+
 int mlock(const void* addr, size_t len) {
   return Fail(syscall(SYS_mlock, addr, len));
 }

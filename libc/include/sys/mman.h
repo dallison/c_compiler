@@ -40,10 +40,29 @@ typedef long off_t;
 
 #define MAP_ANON  MAP_ANONYMOUS
 
+#if !defined(__DAVECC_NATIVE_DARWIN__)
+#ifndef MAP_NORESERVE
+#define MAP_NORESERVE 0x4000
+#endif
+#ifndef MAP_POPULATE
+#define MAP_POPULATE 0x8000
+#endif
+#endif
+
 #define MAP_FAILED ((void *)-1)
 
 #define MREMAP_MAYMOVE  1
 #define MREMAP_FIXED    2
+
+#ifndef MS_ASYNC
+#define MS_ASYNC 1
+#endif
+#ifndef MS_INVALIDATE
+#define MS_INVALIDATE 2
+#endif
+#ifndef MS_SYNC
+#define MS_SYNC 4
+#endif
 
 /* mlockall(2) flags (Linux). */
 #ifndef MCL_CURRENT
