@@ -147,6 +147,21 @@ struct sigaction {
 #define SIG_SETMASK 3
 #endif
 
+union sigval {
+  int sival_int;
+  void* sival_ptr;
+};
+
+#define SIGEV_SIGNAL 0
+#define SIGEV_NONE 1
+#define SIGEV_THREAD 2
+
+struct sigevent {
+  union sigval sigev_value;
+  int sigev_signo;
+  int sigev_notify;
+};
+
 #ifdef __cplusplus
 extern "C" {
 #endif

@@ -7,10 +7,16 @@
 
 #include <threads.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
+#include <stdarg.h>
 #include <stdint.h>
+#include <string.h>
 #include <syscall.h>
 #include <stdlib.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #if defined(__DAVECC_HAS_NATIVE_THREADS__)
 #include <pthread.h>
@@ -1901,59 +1907,294 @@ int pthread_rwlock_unlock(pthread_rwlock_t* lock) {
   }
 }
 
+struct SemRep {
+  volatile int value;
+  int magic;
+  int pshared;
+  volatile int state;
+};
+
+#define SEM_MAGIC 0x53454d31
+
+static int SemFail(int err) {
+  errno = err;
+  return -1;
+}
+
+static struct SemRep* SemOf(sem_t* sem) { return (struct SemRep*)sem; }
+
+static int SemCheck(sem_t* sem) {
+  if (sem == NULL || SemOf(sem)->magic != SEM_MAGIC) return EINVAL;
+  return 0;
+}
+
+#if defined(__DAVECC_DAVEOS__) || defined(__DAVECC_HAS_NATIVE_THREADS__)
+#define SEM_HAS_ADDR_WAIT 1
+#endif
+
+static int SemBlock(struct SemRep* sem, long long timeout_us) {
+#if defined(SEM_HAS_ADDR_WAIT)
+  int expected = __atomic_load_n(&sem->value, __ATOMIC_ACQUIRE);
+  int waited = __davecc_addr_wait(&sem->value, &expected, sizeof(expected),
+                                  timeout_us);
+  if (waited == thrd_timedout) return ETIMEDOUT;
+  if (waited == thrd_error) return EINVAL;
+  return 0;
+#else
+  (void)sem;
+  if (timeout_us == 0) return ETIMEDOUT;
+  thrd_yield();
+  return 0;
+#endif
+}
+
+static int SemDown(sem_t* sem, long long abs_us, int timed) {
+  int bad = SemCheck(sem);
+  if (bad != 0) return SemFail(bad);
+  struct SemRep* rep = SemOf(sem);
+  for (;;) {
+    int value = __atomic_load_n(&rep->value, __ATOMIC_ACQUIRE);
+    while (value > 0) {
+      if (__atomic_compare_exchange_n(&rep->value, &value, value - 1, 0,
+                                      __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+        return 0;
+      }
+    }
+    long long slice = -1;
+    if (timed) {
+      long long now = __davecc_realtime_time_us();
+      if (now >= abs_us) return SemFail(ETIMEDOUT);
+      slice = abs_us - now;
+    }
+    int blocked = SemBlock(rep, slice);
+    if (blocked != 0) return SemFail(blocked);
+  }
+}
+
 int sem_init(sem_t* sem, int shared, unsigned int value) {
-  (void)shared;
-  if (sem == NULL) return -1;
-  sem->__alignment = (long)value;
+  if (sem == NULL || (shared != 0 && shared != 1) || value > SEM_VALUE_MAX) {
+    return SemFail(EINVAL);
+  }
+  memset(sem, 0, sizeof(*sem));
+  struct SemRep* rep = SemOf(sem);
+  rep->value = (int)value;
+  rep->pshared = shared;
+  rep->magic = SEM_MAGIC;
+  rep->state = 1;
   return 0;
 }
 
 int sem_destroy(sem_t* sem) {
-  (void)sem;
+  int bad = SemCheck(sem);
+  if (bad != 0) return SemFail(bad);
+  SemOf(sem)->magic = 0;
   return 0;
 }
 
 int sem_post(sem_t* sem) {
-  if (sem == NULL) return -1;
-  __atomic_fetch_add(&sem->__alignment, 1, 0);
-  return 0;
-}
-
-int sem_wait(sem_t* sem) {
-  if (sem == NULL) return -1;
+  int bad = SemCheck(sem);
+  if (bad != 0) return SemFail(bad);
+  struct SemRep* rep = SemOf(sem);
   for (;;) {
-    long value = __atomic_load_n(&sem->__alignment, 0);
-    if (value > 0 &&
-        __atomic_compare_exchange_n(&sem->__alignment, &value, value - 1, 0, 2,
-                                    0)) {
+    int value = __atomic_load_n(&rep->value, __ATOMIC_RELAXED);
+    if (value >= SEM_VALUE_MAX) return SemFail(EOVERFLOW);
+    if (__atomic_compare_exchange_n(&rep->value, &value, value + 1, 0,
+                                    __ATOMIC_RELEASE, __ATOMIC_RELAXED)) {
+#if defined(SEM_HAS_ADDR_WAIT)
+      (void)__davecc_addr_wake(&rep->value, 0);
+#endif
       return 0;
     }
-    thrd_yield();
   }
 }
 
+int sem_wait(sem_t* sem) { return SemDown(sem, 0, 0); }
+
 int sem_trywait(sem_t* sem) {
-  if (sem == NULL) return -1;
-  long value = __atomic_load_n(&sem->__alignment, 0);
-  if (value > 0 &&
-      __atomic_compare_exchange_n(&sem->__alignment, &value, value - 1, 0, 2,
-                                  0)) {
-    return 0;
+  int bad = SemCheck(sem);
+  if (bad != 0) return SemFail(bad);
+  struct SemRep* rep = SemOf(sem);
+  for (;;) {
+    int value = __atomic_load_n(&rep->value, __ATOMIC_ACQUIRE);
+    if (value <= 0) return SemFail(EAGAIN);
+    if (__atomic_compare_exchange_n(&rep->value, &value, value - 1, 0,
+                                    __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+      return 0;
+    }
   }
-  errno = EAGAIN;
-  return -1;
 }
 
 int sem_timedwait(sem_t* sem, const struct timespec* deadline) {
-  (void)deadline;
-  return sem_wait(sem);
+  if (deadline == NULL || deadline->tv_nsec < 0 ||
+      deadline->tv_nsec >= 1000000000) {
+    return SemFail(EINVAL);
+  }
+  return SemDown(sem, TimespecToMicroseconds(deadline), 1);
 }
 
 int sem_getvalue(sem_t* sem, int* value) {
-  if (sem == NULL || value == NULL) return -1;
-  *value = (int)sem->__alignment;
+  int bad = SemCheck(sem);
+  if (bad != 0 || value == NULL) return SemFail(bad != 0 ? bad : EINVAL);
+  *value = __atomic_load_n(&SemOf(sem)->value, __ATOMIC_ACQUIRE);
   return 0;
 }
+
+#if defined(__DAVECC_DAVEOS__)
+#define SEM_NAMED_MAX 16
+#define SEM_MAP_BYTES 4096
+
+static sem_t* sem_named[SEM_NAMED_MAX];
+static int sem_named_lock;
+
+static void SemNamedLock(void) {
+  int expected = 0;
+  while (!__atomic_compare_exchange_n(&sem_named_lock, &expected, 1, 0,
+                                      __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+    expected = 0;
+  }
+}
+
+static void SemNamedUnlock(void) {
+  __atomic_store_n(&sem_named_lock, 0, __ATOMIC_RELEASE);
+}
+
+static int SemShmName(const char* name, char* out, int out_len) {
+  int n = 0;
+  const char* prefix = "/sem.";
+  const char* rest;
+  if (name == NULL || name[0] != '/' || name[1] == '\0' ||
+      strchr(name + 1, '/') != NULL) {
+    return -1;
+  }
+  while (*prefix != '\0') {
+    if (n >= out_len - 1) return -1;
+    out[n++] = *prefix++;
+  }
+  rest = name + 1;
+  while (*rest != '\0') {
+    if (n >= out_len - 1) return -1;
+    out[n++] = *rest++;
+  }
+  out[n] = '\0';
+  return 0;
+}
+
+static int SemRemember(sem_t* sem) {
+  int i;
+  int slot = -1;
+  SemNamedLock();
+  for (i = 0; i < SEM_NAMED_MAX; i++) {
+    if (sem_named[i] == NULL && slot < 0) slot = i;
+  }
+  if (slot >= 0) sem_named[slot] = sem;
+  SemNamedUnlock();
+  return slot >= 0 ? 0 : -1;
+}
+
+sem_t* sem_open(const char* name, int oflag, ...) {
+  char shm_name[64];
+  int fd;
+  int created_empty = 0;
+  unsigned int initial = 0;
+  struct stat st;
+  void* mapped;
+  struct SemRep* rep;
+  if (SemShmName(name, shm_name, (int)sizeof(shm_name)) != 0) {
+    errno = EINVAL;
+    return SEM_FAILED;
+  }
+  if ((oflag & O_CREAT) != 0) {
+    va_list ap;
+    int mode;
+    va_start(ap, oflag);
+    mode = va_arg(ap, int);
+    initial = va_arg(ap, unsigned int);
+    va_end(ap);
+    if (initial > SEM_VALUE_MAX) {
+      errno = EINVAL;
+      return SEM_FAILED;
+    }
+    fd = shm_open(shm_name, (oflag & (O_CREAT | O_EXCL)) | O_RDWR, mode);
+  } else {
+    fd = shm_open(shm_name, O_RDWR, 0);
+  }
+  if (fd < 0) return SEM_FAILED;
+  if (fstat(fd, &st) != 0) {
+    close(fd);
+    return SEM_FAILED;
+  }
+  created_empty = st.st_size == 0;
+  if (created_empty) {
+    if ((oflag & O_CREAT) == 0 || ftruncate(fd, SEM_MAP_BYTES) != 0) {
+      if ((oflag & O_CREAT) == 0) errno = ENOENT;
+      close(fd);
+      return SEM_FAILED;
+    }
+  }
+  mapped = mmap(NULL, SEM_MAP_BYTES, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+  close(fd);
+  if (mapped == MAP_FAILED) return SEM_FAILED;
+  rep = (struct SemRep*)mapped;
+  if (created_empty) {
+    int zero = 0;
+    if (__atomic_compare_exchange_n(&rep->state, &zero, 2, 0, __ATOMIC_ACQ_REL,
+                                    __ATOMIC_ACQUIRE)) {
+      rep->value = (int)initial;
+      rep->pshared = 1;
+      rep->magic = SEM_MAGIC;
+      __atomic_store_n(&rep->state, 1, __ATOMIC_RELEASE);
+    }
+  }
+  {
+    int spins = 0;
+    while (__atomic_load_n(&rep->state, __ATOMIC_ACQUIRE) != 1) {
+      if (++spins > 1000000) {
+        munmap(mapped, SEM_MAP_BYTES);
+        errno = EINVAL;
+        return SEM_FAILED;
+      }
+      thrd_yield();
+    }
+  }
+  if (rep->magic != SEM_MAGIC) {
+    munmap(mapped, SEM_MAP_BYTES);
+    errno = EINVAL;
+    return SEM_FAILED;
+  }
+  if (SemRemember((sem_t*)mapped) != 0) {
+    munmap(mapped, SEM_MAP_BYTES);
+    errno = EMFILE;
+    return SEM_FAILED;
+  }
+  return (sem_t*)mapped;
+}
+
+int sem_close(sem_t* sem) {
+  int i;
+  int found = 0;
+  if (sem == NULL) return SemFail(EINVAL);
+  SemNamedLock();
+  for (i = 0; i < SEM_NAMED_MAX; i++) {
+    if (sem_named[i] == sem) {
+      sem_named[i] = NULL;
+      found = 1;
+      break;
+    }
+  }
+  SemNamedUnlock();
+  if (!found) return SemFail(EINVAL);
+  if (munmap(sem, SEM_MAP_BYTES) != 0) return -1;
+  return 0;
+}
+
+int sem_unlink(const char* name) {
+  char shm_name[64];
+  if (SemShmName(name, shm_name, (int)sizeof(shm_name)) != 0) {
+    return SemFail(EINVAL);
+  }
+  return shm_unlink(shm_name);
+}
+#endif
 #endif
 
 #if !defined(__XTENSA__) && !defined(__6502__)

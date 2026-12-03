@@ -254,6 +254,8 @@
 #define ENOLCK          61
 #define ENOLINK         62
 #define ECANCELED       63
+#define EINPROGRESS     64      /* Operation now in progress */
+#define EMSGSIZE        65      /* Message too long */
 #endif
 
 #if defined(__6502__)

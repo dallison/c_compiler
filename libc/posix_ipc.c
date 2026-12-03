@@ -1046,6 +1046,332 @@ int setrlimit(int resource, const struct rlimit* limit) {
 }
 #endif
 
+#if defined(__DAVECC_DAVEOS__)
+#include <aio.h>
+#include <mqueue.h>
+#include <pthread.h>
+#include <threads.h>
+
+mqd_t mq_open(const char* name, int oflag, ...) {
+  int mode = 0;
+  struct mq_attr* attr = NULL;
+  if ((oflag & O_CREAT) != 0) {
+    va_list ap;
+    va_start(ap, oflag);
+    mode = va_arg(ap, int);
+    attr = va_arg(ap, struct mq_attr*);
+    va_end(ap);
+  }
+  return (mqd_t)Fail(syscall(SYS_mq_open, name, oflag, mode, attr));
+}
+
+int mq_close(mqd_t mqdes) { return close(mqdes); }
+
+int mq_unlink(const char* name) {
+  return Fail(syscall(SYS_mq_unlink, name));
+}
+
+int mq_timedsend(mqd_t mqdes, const char* msg_ptr, size_t msg_len,
+                 unsigned int msg_prio, const struct timespec* abs_timeout) {
+  return Fail(syscall(SYS_mq_timedsend, mqdes, msg_ptr, msg_len, msg_prio,
+                      abs_timeout));
+}
+
+ssize_t mq_timedreceive(mqd_t mqdes, char* msg_ptr, size_t msg_len,
+                        unsigned int* msg_prio,
+                        const struct timespec* abs_timeout) {
+  return (ssize_t)Fail(syscall(SYS_mq_timedreceive, mqdes, msg_ptr, msg_len,
+                               msg_prio, abs_timeout));
+}
+
+int mq_send(mqd_t mqdes, const char* msg_ptr, size_t msg_len,
+            unsigned int msg_prio) {
+  return mq_timedsend(mqdes, msg_ptr, msg_len, msg_prio, NULL);
+}
+
+ssize_t mq_receive(mqd_t mqdes, char* msg_ptr, size_t msg_len,
+                   unsigned int* msg_prio) {
+  return mq_timedreceive(mqdes, msg_ptr, msg_len, msg_prio, NULL);
+}
+
+int mq_getattr(mqd_t mqdes, struct mq_attr* attr) {
+  return Fail(syscall(SYS_mq_getsetattr, mqdes, 0, attr));
+}
+
+int mq_setattr(mqd_t mqdes, const struct mq_attr* newattr,
+               struct mq_attr* oldattr) {
+  return Fail(syscall(SYS_mq_getsetattr, mqdes, newattr, oldattr));
+}
+
+int mq_notify(mqd_t mqdes, const struct sigevent* notification) {
+  return Fail(syscall(SYS_mq_notify, mqdes, notification));
+}
+
+#define AIO_LIVE 16
+
+static struct aiocb* aio_live[AIO_LIVE];
+static int aio_live_lock;
+
+static void AioLock(void) {
+  int expected = 0;
+  while (!__atomic_compare_exchange_n(&aio_live_lock, &expected, 1, 0,
+                                      __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+    expected = 0;
+  }
+}
+
+static void AioUnlock(void) {
+  __atomic_store_n(&aio_live_lock, 0, __ATOMIC_RELEASE);
+}
+
+static int AioTrack(struct aiocb* cb) {
+  int i;
+  int slot = -1;
+  AioLock();
+  for (i = 0; i < AIO_LIVE; i++) {
+    if (aio_live[i] == NULL && slot < 0) slot = i;
+  }
+  if (slot >= 0) aio_live[slot] = cb;
+  AioUnlock();
+  return slot >= 0 ? 0 : -1;
+}
+
+static void AioUntrack(struct aiocb* cb) {
+  int i;
+  AioLock();
+  for (i = 0; i < AIO_LIVE; i++) {
+    if (aio_live[i] == cb) aio_live[i] = NULL;
+  }
+  AioUnlock();
+}
+
+static void* AioWorker(void* arg) {
+  struct aiocb* cb = (struct aiocb*)arg;
+  int state = 1;
+  ssize_t n;
+  if (!__atomic_compare_exchange_n(&cb->__state, &state, 2, 0, __ATOMIC_ACQ_REL,
+                                   __ATOMIC_ACQUIRE)) {
+    cb->__error = ECANCELED;
+    cb->__result = -1;
+  } else if (cb->aio_lio_opcode == LIO_WRITE) {
+    n = pwrite(cb->aio_fildes, (const void*)cb->aio_buf, cb->aio_nbytes,
+               cb->aio_offset);
+    if (n < 0) {
+      cb->__error = errno;
+      cb->__result = -1;
+    } else {
+      cb->__error = 0;
+      cb->__result = (long)n;
+    }
+  } else {
+    n = pread(cb->aio_fildes, (void*)cb->aio_buf, cb->aio_nbytes,
+              cb->aio_offset);
+    if (n < 0) {
+      cb->__error = errno;
+      cb->__result = -1;
+    } else {
+      cb->__error = 0;
+      cb->__result = (long)n;
+    }
+  }
+  __atomic_store_n(&cb->__state, 3, __ATOMIC_RELEASE);
+  (void)__davecc_addr_wake(&cb->__state, 1);
+  return NULL;
+}
+
+static int AioSubmit(struct aiocb* cb, int opcode) {
+  pthread_t thread;
+  if (cb == NULL || (cb->aio_nbytes != 0 && cb->aio_buf == NULL) ||
+      cb->aio_fildes < 0) {
+    errno = EINVAL;
+    return -1;
+  }
+  if (AioTrack(cb) != 0) {
+    errno = EAGAIN;
+    return -1;
+  }
+  cb->aio_lio_opcode = opcode;
+  cb->__error = EINPROGRESS;
+  cb->__result = 0;
+  __atomic_store_n(&cb->__state, 1, __ATOMIC_RELEASE);
+  if (pthread_create(&thread, NULL, AioWorker, cb) != 0) {
+    __atomic_store_n(&cb->__state, 0, __ATOMIC_RELEASE);
+    AioUntrack(cb);
+    errno = EAGAIN;
+    return -1;
+  }
+  pthread_detach(thread);
+  return 0;
+}
+
+int aio_read(struct aiocb* cb) { return AioSubmit(cb, LIO_READ); }
+
+int aio_write(struct aiocb* cb) { return AioSubmit(cb, LIO_WRITE); }
+
+int aio_error(const struct aiocb* cb) {
+  int state;
+  if (cb == NULL) {
+    errno = EINVAL;
+    return -1;
+  }
+  state = __atomic_load_n(&cb->__state, __ATOMIC_ACQUIRE);
+  if (state == 0) {
+    errno = EINVAL;
+    return -1;
+  }
+  if (state == 4) return ECANCELED;
+  if (state != 3) return EINPROGRESS;
+  return cb->__error;
+}
+
+ssize_t aio_return(struct aiocb* cb) {
+  int state;
+  int err;
+  if (cb == NULL) {
+    errno = EINVAL;
+    return -1;
+  }
+  state = __atomic_load_n(&cb->__state, __ATOMIC_ACQUIRE);
+  if (state != 3 && state != 4) {
+    errno = EINVAL;
+    return -1;
+  }
+  err = state == 4 ? ECANCELED : cb->__error;
+  __atomic_store_n(&cb->__state, 0, __ATOMIC_RELEASE);
+  AioUntrack(cb);
+  if (err != 0) {
+    errno = err;
+    return -1;
+  }
+  return (ssize_t)cb->__result;
+}
+
+int aio_cancel(int fd, struct aiocb* cb) {
+  int i;
+  int canceled = 0;
+  int pending = 0;
+  if (cb != NULL) {
+    int state = 1;
+    if (cb->aio_fildes != fd) {
+      errno = EINVAL;
+      return -1;
+    }
+    if (__atomic_compare_exchange_n(&cb->__state, &state, 4, 0, __ATOMIC_ACQ_REL,
+                                    __ATOMIC_ACQUIRE)) {
+      return AIO_CANCELED;
+    }
+    if (state == 3 || state == 4 || state == 0) return AIO_ALLDONE;
+    return AIO_NOTCANCELED;
+  }
+  AioLock();
+  for (i = 0; i < AIO_LIVE; i++) {
+    struct aiocb* live = aio_live[i];
+    int state;
+    if (live == NULL || live->aio_fildes != fd) continue;
+    state = 1;
+    if (__atomic_compare_exchange_n(&live->__state, &state, 4, 0,
+                                    __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+      canceled++;
+    } else if (state != 3 && state != 0 && state != 4) {
+      pending++;
+    }
+  }
+  AioUnlock();
+  if (pending != 0) return AIO_NOTCANCELED;
+  if (canceled != 0) return AIO_CANCELED;
+  return AIO_ALLDONE;
+}
+
+static long long AioMonotonicUs(void) {
+  struct timespec now;
+  if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) return 0;
+  return (long long)now.tv_sec * 1000000LL + now.tv_nsec / 1000LL;
+}
+
+int aio_suspend(const struct aiocb* const list[], int nent,
+                const struct timespec* timeout) {
+  long long remain = -1;
+  long long start;
+  if (nent < 0 || (nent > 0 && list == NULL)) {
+    errno = EINVAL;
+    return -1;
+  }
+  if (timeout != NULL) {
+    if (timeout->tv_nsec < 0 || timeout->tv_nsec >= 1000000000L) {
+      errno = EINVAL;
+      return -1;
+    }
+    remain = (long long)timeout->tv_sec * 1000000LL + timeout->tv_nsec / 1000LL;
+    if (remain < 0) remain = 0;
+  }
+  start = AioMonotonicUs();
+  for (;;) {
+    int i;
+    const struct aiocb* wait = NULL;
+    int any = 0;
+    for (i = 0; i < nent; i++) {
+      int state;
+      if (list[i] == NULL) continue;
+      any = 1;
+      state = __atomic_load_n(&list[i]->__state, __ATOMIC_ACQUIRE);
+      if (state == 3 || state == 4) return 0;
+      if (state != 0) wait = list[i];
+    }
+    if (!any || wait == NULL) return 0;
+    if (remain == 0) {
+      errno = EAGAIN;
+      return -1;
+    }
+    {
+      int expected = __atomic_load_n(&wait->__state, __ATOMIC_ACQUIRE);
+      long long slice = remain;
+      int waited;
+      if (expected == 3 || expected == 4) return 0;
+      if (remain >= 0) {
+        long long used = AioMonotonicUs() - start;
+        if (used >= remain) {
+          errno = EAGAIN;
+          return -1;
+        }
+        slice = remain - used;
+      }
+      waited = __davecc_addr_wait(&wait->__state, &expected, sizeof(expected),
+                                  slice);
+      if (waited == thrd_timedout) {
+        errno = EAGAIN;
+        return -1;
+      }
+    }
+  }
+}
+
+int lio_listio(int mode, struct aiocb* const list[], int nent,
+               struct sigevent* sevp) {
+  int i;
+  (void)sevp;
+  if ((mode != LIO_WAIT && mode != LIO_NOWAIT) || nent < 0 ||
+      (nent > 0 && list == NULL)) {
+    errno = EINVAL;
+    return -1;
+  }
+  for (i = 0; i < nent; i++) {
+    int rc;
+    if (list[i] == NULL || list[i]->aio_lio_opcode == LIO_NOP) continue;
+    if (list[i]->aio_lio_opcode == LIO_READ) rc = aio_read(list[i]);
+    else if (list[i]->aio_lio_opcode == LIO_WRITE) rc = aio_write(list[i]);
+    else {
+      errno = EINVAL;
+      return -1;
+    }
+    if (rc != 0) return -1;
+  }
+  if (mode == LIO_WAIT) {
+    return aio_suspend((const struct aiocb* const*)list, nent, NULL);
+  }
+  return 0;
+}
+#endif
+
 int getaddrinfo(const char* node, const char* service,
                 const struct addrinfo* hints, struct addrinfo** result) {
   (void)node;
