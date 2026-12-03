@@ -27,6 +27,8 @@
 #include <sys/select.h>
 #include <sys/stat.h>
 #include <sys/timerfd.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <sys/time.h>
 #include <sys/ptrace.h>
 #include <sys/wait.h>
@@ -1142,22 +1144,188 @@ int sched_getaffinity(int pid, unsigned long cpusetsize, cpu_set_t* mask) {
              : 0;
 }
 
+static char log_ident[64];
+static int log_opt;
+static int log_fac = LOG_USER;
+static int log_mask = 0xff;
+static int log_fd = -1;
+
+static void log_copy_ident(const char* ident) {
+  size_t i = 0;
+  if (ident == NULL) return;
+  while (ident[i] != '\0' && i + 1 < sizeof(log_ident)) {
+    log_ident[i] = ident[i];
+    i++;
+  }
+  log_ident[i] = '\0';
+}
+
+static const char log_path[] = "/dev/log";
+
+static void log_ensure(void) {
+  int fd;
+  if (log_fd >= 0) return;
+  fd = socket(AF_UNIX, SOCK_DGRAM, 0);
+  if (fd < 0) return;
+  log_fd = fd;
+}
+
+/* Copy a hostname or app-name. Spaces and controls become '_'. Empty is a
+ * failure so the caller can substitute the RFC 5424 NILVALUE "-". */
+static int log_token(char* dst, size_t cap, const char* src, size_t limit) {
+  size_t i = 0;
+  size_t o = 0;
+  if (dst == NULL || cap < 2) return 0;
+  dst[0] = '\0';
+  if (src == NULL || src[0] == '\0') return 0;
+  if (limit > cap - 1) limit = cap - 1;
+  while (src[i] != '\0' && o < limit) {
+    unsigned char c = (unsigned char)src[i];
+    i++;
+    if (c <= 32 || c >= 127) c = '_';
+    dst[o++] = (char)c;
+  }
+  dst[o] = '\0';
+  return o > 0;
+}
+
+static void log_stamp(char* dst, size_t cap) {
+  struct timespec ts;
+  struct tm tm;
+  if (dst == NULL || cap == 0) return;
+  dst[0] = '\0';
+  if (clock_gettime(CLOCK_REALTIME, &ts) != 0) return;
+  if (gmtime_r(&ts.tv_sec, &tm) == NULL) return;
+  (void)snprintf(dst, cap, "%04d-%02d-%02dT%02d:%02d:%02d.%03ldZ",
+                 tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour,
+                 tm.tm_min, tm.tm_sec, (long)(ts.tv_nsec / 1000000L));
+}
+
+static int log_send(const char* line, int len) {
+  struct sockaddr_un addr;
+  if (line == NULL || len <= 0) return -1;
+  log_ensure();
+  if (log_fd < 0) return -1;
+  memset(&addr, 0, sizeof(addr));
+  addr.sun_family = AF_UNIX;
+  memcpy(addr.sun_path, log_path, sizeof(log_path));
+  if (sendto(log_fd, line, (size_t)len, 0, (struct sockaddr*)&addr,
+             sizeof(addr)) < 0) {
+    (void)close(log_fd);
+    log_fd = -1;
+    return -1;
+  }
+  return 0;
+}
+
+static void log_fallback(const char* line, int len) {
+  int fd;
+  fd = open("/dev/kmsg", O_WRONLY);
+  if (fd >= 0) {
+    (void)write(fd, line, (size_t)len);
+    (void)close(fd);
+    return;
+  }
+  if ((log_opt & LOG_CONS) == 0) return;
+  fd = open("/dev/console", O_WRONLY);
+  if (fd < 0) return;
+  (void)write(fd, line, (size_t)len);
+  (void)write(fd, "\n", 1);
+  (void)close(fd);
+}
+
+static void log_emit(const char* line, int len) {
+  if (line == NULL || len <= 0) return;
+  if (log_send(line, len) != 0 && log_send(line, len) != 0) {
+    log_fallback(line, len);
+  }
+  if ((log_opt & LOG_PERROR) != 0) {
+    (void)write(2, line, (size_t)len);
+    (void)write(2, "\n", 1);
+  }
+}
+
 void openlog(const char* ident, int option, int facility) {
-  (void)ident;
-  (void)option;
-  (void)facility;
+  log_copy_ident(ident);
+  log_opt = option;
+  /* Facility 0 leaves the previous default (LOG_USER until set). */
+  if ((facility & LOG_FACMASK) != 0) log_fac = facility & LOG_FACMASK;
+  if ((option & LOG_NDELAY) != 0) log_ensure();
+}
+
+void closelog(void) {
+  if (log_fd >= 0) {
+    (void)close(log_fd);
+    log_fd = -1;
+  }
+  log_ident[0] = '\0';
+  log_opt = 0;
+  log_fac = LOG_USER;
+}
+
+int setlogmask(int maskpri) {
+  int previous = log_mask;
+  if (maskpri != 0) log_mask = maskpri;
+  return previous;
+}
+
+void vsyslog(int priority, const char* format, va_list ap) {
+  char body[256];
+  char line[512];
+  char stamp[32];
+  char host[65];
+  char app[49];
+  char proc[16];
+  char raw_host[64];
+  const char* stamp_f;
+  const char* host_f;
+  const char* app_f;
+  const char* proc_f;
+  int level;
+  int n;
+  int len;
+  if (format == NULL) return;
+  level = priority & LOG_PRIMASK;
+  if ((log_mask & (1 << level)) == 0) return;
+  if ((priority & LOG_FACMASK) == 0) priority |= log_fac;
+  priority &= LOG_PRIMASK | LOG_FACMASK;
+  if (priority > 191) priority = 191;
+  n = vsnprintf(body, sizeof(body), format, ap);
+  if (n < 0) return;
+  if (n >= (int)sizeof(body)) n = (int)sizeof(body) - 1;
+  while (n > 0 && body[n - 1] == '\n') {
+    n--;
+    body[n] = '\0';
+  }
+  log_stamp(stamp, sizeof(stamp));
+  raw_host[0] = '\0';
+  if (gethostname(raw_host, sizeof(raw_host)) != 0) raw_host[0] = '\0';
+  raw_host[sizeof(raw_host) - 1] = '\0';
+  if (!log_token(host, sizeof(host), raw_host, 64)) host[0] = '\0';
+  if (!log_token(app, sizeof(app), log_ident, 48)) app[0] = '\0';
+  proc[0] = '\0';
+  if ((log_opt & LOG_PID) != 0) {
+    (void)snprintf(proc, sizeof(proc), "%d", (int)getpid());
+  }
+  stamp_f = stamp[0] != '\0' ? stamp : "-";
+  host_f = host[0] != '\0' ? host : "-";
+  app_f = app[0] != '\0' ? app : "-";
+  proc_f = proc[0] != '\0' ? proc : "-";
+  /* RFC 5424: PRI VERSION TIMESTAMP HOST APP PROCID MSGID SD MSG.
+   * MSG is UTF-8, so it starts with the byte-order mark. */
+  len = snprintf(line, sizeof(line), "<%d>1 %s %s %s %s - - \xef\xbb\xbf%s",
+                 priority, stamp_f, host_f, app_f, proc_f, body);
+  if (len < 0) return;
+  if (len >= (int)sizeof(line)) len = (int)sizeof(line) - 1;
+  log_emit(line, len);
 }
 
 void syslog(int priority, const char* format, ...) {
   va_list ap;
-  (void)priority;
   va_start(ap, format);
-  vfprintf(stderr, format, ap);
+  vsyslog(priority, format, ap);
   va_end(ap);
-  fputc('\n', stderr);
 }
-
-void closelog(void) {}
 
 int inotify_init(void) { return Unsupported(); }
 
