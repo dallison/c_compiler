@@ -2757,6 +2757,13 @@ static IRNode* GeneratePointerScale(Generator* gen, PtrScaleASTNode* node) {
   // pointee array (`char[]` size 0) that `suba` inherited.
   TypeRecord* result_type =
       node->base.type != NULL ? node->base.type : expr->type;
+  if (result_type != NULL && TypeIsArray(result_type)) {
+    // `array + n` scales n with the array operand's type.  The index is a
+    // pointer-sized value, not an array: an array-typed IR value is taken to
+    // be an object address (the 6502 backend then adds the address of n's
+    // variable instead of n).
+    result_type = NewPointerTo(kQualPlain, result_type->next);
+  }
   IRNode* size_expr;
   if (TypeIsVLA(node->ref_type)) {
     size_expr = node->ref_type->info.array.size.vla.codegen_info;

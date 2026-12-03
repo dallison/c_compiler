@@ -336,3 +336,32 @@ SRC
 "$DAVECC" -target 65c02 -O2 "$WORK/class_by_invisible_reference.cpp" \
   -o "$WORK/class_by_invisible_reference.exe"
 "$INTERPRETER" -rom "$ROM" "$WORK/class_by_invisible_reference.exe"
+
+cat >"$WORK/array_plus_global_index.cpp" <<'SRC'
+static unsigned char pool[96];
+static unsigned used;
+static int ints[8];
+static int slot;
+
+__attribute__((noinline)) void* grab(unsigned n) {
+  void* p = pool + used;
+  used += n;
+  return p;
+}
+
+int main() {
+  used = 3;
+  if (grab(4) != pool + 3 || used != 7) return 1;
+  if (grab(2) != pool + 7 || used != 9) return 2;
+  slot = 5;
+  return (ints + slot == &ints[5] && slot + ints == &ints[5]) ? 0 : 3;
+}
+SRC
+
+# `array + variable` scales by 1 and used to type the variable's value as the
+# array, which the 6502 backend then read as an address.
+for opt in -O0 -O2; do
+  "$DAVECC" -target 65c02 $opt "$WORK/array_plus_global_index.cpp" \
+    -o "$WORK/array_plus_global_index.exe"
+  "$INTERPRETER" -rom "$ROM" "$WORK/array_plus_global_index.exe"
+done
