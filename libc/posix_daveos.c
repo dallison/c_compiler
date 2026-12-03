@@ -513,6 +513,22 @@ int daveos_ping(unsigned addr, unsigned timeout_ms) {
   return Fail(syscall(DAVEOS_SYS_PING, (long)addr, (long)timeout_ms));
 }
 
+int daveos_netif6(int op, struct daveos_netif6* nif) {
+  if (nif == NULL || (op != DAVEOS_NETIF_GET && op != DAVEOS_NETIF_SET)) {
+    errno = EINVAL;
+    return -1;
+  }
+  return Fail(syscall(DAVEOS_SYS_NETIF6, op, nif));
+}
+
+int daveos_ping6(const unsigned char addr[16], unsigned timeout_ms) {
+  if (addr == NULL) {
+    errno = EINVAL;
+    return -1;
+  }
+  return Fail(syscall(DAVEOS_SYS_PING6, addr, (long)timeout_ms));
+}
+
 int daveos_netstat(struct daveos_sockinfo* buf, int max) {
   return Fail(syscall(DAVEOS_SYS_NETSTAT, buf, (long)max));
 }

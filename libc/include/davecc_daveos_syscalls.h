@@ -61,6 +61,8 @@ struct daveos_thread_create {
 #define DAVEOS_SYS_HARDWARE_CONCURRENCY (DAVEOS_SYS_BASE + 35)
 #define DAVEOS_SYS_GET_TP (DAVEOS_SYS_BASE + 36)
 #define DAVEOS_SYS_SET_TP (DAVEOS_SYS_BASE + 54)
+#define DAVEOS_SYS_PING6 (DAVEOS_SYS_BASE + 55)
+#define DAVEOS_SYS_NETIF6 (DAVEOS_SYS_BASE + 56)
 #define DAVEOS_SYS_MONOTONIC_TIME (DAVEOS_SYS_BASE + 37)
 #define DAVEOS_SYS_REALTIME_TIME (DAVEOS_SYS_BASE + 38)
 #define DAVEOS_SYS_STATFS (DAVEOS_SYS_BASE + 39)
@@ -111,6 +113,15 @@ struct daveos_netif {
   unsigned flags; /* bit0 = configured/up */
 };
 
+/* Network-order IPv6. prefix_len is in bits. flags bit0 = configured. */
+struct daveos_netif6 {
+  char name[16];
+  unsigned char addr[16];
+  unsigned char gateway[16];
+  unsigned prefix_len;
+  unsigned flags;
+};
+
 /* Host-endian; TCP state matches kernel TcpSock::State; UDP 0=bound 1=connected. */
 struct daveos_sockinfo {
   unsigned proto;
@@ -127,7 +138,9 @@ extern "C" {
 int init_module(const char* path);
 int delete_module(const char* name);
 int daveos_netif(int op, struct daveos_netif* nif);
+int daveos_netif6(int op, struct daveos_netif6* nif);
 int daveos_ping(unsigned addr, unsigned timeout_ms);
+int daveos_ping6(const unsigned char addr[16], unsigned timeout_ms);
 /* Copy up to |max| AF_INET socket rows; returns count or -1. */
 int daveos_netstat(struct daveos_sockinfo* buf, int max);
 /*

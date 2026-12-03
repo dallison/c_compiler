@@ -420,11 +420,7 @@ uint16_t ntohs(uint16_t value) { return Swap16(value); }
 uint32_t htonl(uint32_t value) { return Swap32(value); }
 uint32_t ntohl(uint32_t value) { return Swap32(value); }
 
-int inet_pton(int family, const char* text, void* destination) {
-  if (family != AF_INET || text == NULL || destination == NULL) {
-    errno = EAFNOSUPPORT;
-    return -1;
-  }
+static int ParseV4(const char* text, unsigned char* out) {
   unsigned parts[4];
   const char* cursor = text;
   for (int i = 0; i < 4; i++) {
@@ -446,7 +442,6 @@ int inet_pton(int family, const char* text, void* destination) {
     }
   }
   if (*cursor != '\0') return 0;
-  unsigned char* out = destination;
   out[0] = (unsigned char)parts[0];
   out[1] = (unsigned char)parts[1];
   out[2] = (unsigned char)parts[2];
@@ -454,14 +449,86 @@ int inet_pton(int family, const char* text, void* destination) {
   return 1;
 }
 
-const char* inet_ntop(int family, const void* source, char* destination,
-                      unsigned int size) {
-  if (family != AF_INET || source == NULL || destination == NULL) {
-    errno = EAFNOSUPPORT;
-    return NULL;
+static int HexValue(char c) {
+  if (c >= '0' && c <= '9') return c - '0';
+  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+  return -1;
+}
+
+static int ParseV6(const char* text, unsigned char* out) {
+  unsigned char buf[16];
+  int zeros = -1;
+  int filled = 0;
+  const char* p = text;
+  memset(buf, 0, sizeof(buf));
+  if (*p == ':') {
+    if (p[1] != ':') return 0;
+    p += 2;
+    zeros = 0;
+    if (*p == '\0') {
+      memset(out, 0, 16);
+      return 1;
+    }
   }
-  const unsigned char* in = source;
-  char text[16];
+  while (*p != '\0') {
+    if (*p == ':' || filled > 14) return 0;
+    const char* mark = p;
+    int dotted = 0;
+    while (*mark != '\0' && *mark != ':') {
+      if (*mark == '.') dotted = 1;
+      mark++;
+    }
+    if (dotted) {
+      char v4text[16];
+      int n = (int)(mark - p);
+      unsigned char v4[4];
+      if (n <= 0 || n >= (int)sizeof(v4text)) return 0;
+      memcpy(v4text, p, (size_t)n);
+      v4text[n] = '\0';
+      if (ParseV4(v4text, v4) != 1 || filled > 12) return 0;
+      memcpy(buf + filled, v4, 4);
+      filled += 4;
+      p = mark;
+    } else {
+      unsigned value = 0;
+      int digits = 0;
+      for (;;) {
+        int d = HexValue(*p);
+        if (d < 0) break;
+        if (digits == 4) return 0;
+        value = (value << 4) | (unsigned)d;
+        p++;
+        digits++;
+      }
+      if (digits == 0 || (*p != '\0' && *p != ':')) return 0;
+      buf[filled++] = (unsigned char)(value >> 8);
+      buf[filled++] = (unsigned char)value;
+    }
+    if (*p == '\0') break;
+    if (*p != ':') return 0;
+    p++;
+    if (*p == ':') {
+      if (zeros >= 0) return 0;
+      zeros = filled;
+      p++;
+      if (*p == '\0') break;
+    }
+  }
+  if (zeros >= 0) {
+    int tail = filled - zeros;
+    int pad = 16 - filled;
+    if (pad <= 0 || tail < 0) return 0;
+    memmove(buf + zeros + pad, buf + zeros, (size_t)tail);
+    memset(buf + zeros, 0, (size_t)pad);
+    filled = 16;
+  }
+  if (filled != 16) return 0;
+  memcpy(out, buf, 16);
+  return 1;
+}
+
+static int FormatV4(const unsigned char* in, char* text) {
   int n = 0;
   for (int i = 0; i < 4; i++) {
     unsigned value = in[i];
@@ -475,6 +542,100 @@ const char* inet_ntop(int family, const void* source, char* destination,
     if (i < 3) text[n++] = '.';
   }
   text[n] = '\0';
+  return n;
+}
+
+static int FormatV6(const unsigned char* in, char* text) {
+  int mapped = 1;
+  int i;
+  for (i = 0; i < 10; i++) {
+    if (in[i] != 0) mapped = 0;
+  }
+  if (mapped && in[10] == 0xff && in[11] == 0xff) {
+    char tail[16];
+    int n;
+    FormatV4(in + 12, tail);
+    text[0] = ':';
+    text[1] = ':';
+    text[2] = 'f';
+    text[3] = 'f';
+    text[4] = 'f';
+    text[5] = 'f';
+    text[6] = ':';
+    n = 7;
+    for (i = 0; tail[i] != '\0'; i++) text[n++] = tail[i];
+    text[n] = '\0';
+    return n;
+  }
+  int best_start = -1;
+  int best_len = 0;
+  int run = -1;
+  for (i = 0; i < 8; i++) {
+    int zero = in[i * 2] == 0 && in[i * 2 + 1] == 0;
+    if (zero) {
+      if (run < 0) run = i;
+    } else if (run >= 0) {
+      int len = i - run;
+      if (len > best_len) {
+        best_len = len;
+        best_start = run;
+      }
+      run = -1;
+    }
+  }
+  if (run >= 0 && 8 - run > best_len) {
+    best_len = 8 - run;
+    best_start = run;
+  }
+  if (best_len < 2) best_start = -1;
+  int n = 0;
+  i = 0;
+  while (i < 8) {
+    unsigned value;
+    char digits[4];
+    int count;
+    if (i == best_start) {
+      if (n == 0 || text[n - 1] != ':') text[n++] = ':';
+      text[n++] = ':';
+      i += best_len;
+      continue;
+    }
+    if (n > 0 && text[n - 1] != ':') text[n++] = ':';
+    value = ((unsigned)in[i * 2] << 8) | in[i * 2 + 1];
+    count = 0;
+    do {
+      unsigned d = value & 0xfu;
+      digits[count++] = (char)(d < 10 ? '0' + d : 'a' + (d - 10));
+      value >>= 4;
+    } while (value != 0);
+    while (count > 0) text[n++] = digits[--count];
+    i++;
+  }
+  text[n] = '\0';
+  return n;
+}
+
+int inet_pton(int family, const char* text, void* destination) {
+  if (text == NULL || destination == NULL ||
+      (family != AF_INET && family != AF_INET6)) {
+    errno = EAFNOSUPPORT;
+    return -1;
+  }
+  if (family == AF_INET6) return ParseV6(text, destination);
+  return ParseV4(text, destination);
+}
+
+const char* inet_ntop(int family, const void* source, char* destination,
+                      unsigned int size) {
+  char text[INET6_ADDRSTRLEN];
+  int n;
+  if (source == NULL || destination == NULL ||
+      (family != AF_INET && family != AF_INET6)) {
+    errno = EAFNOSUPPORT;
+    return NULL;
+  }
+  if (family == AF_INET6) n = FormatV6(source, text);
+  else n = FormatV4(source, text);
   if ((unsigned)n + 1 > size) {
     errno = ENOSPC;
     return NULL;
@@ -1372,20 +1533,230 @@ int lio_listio(int mode, struct aiocb* const list[], int nent,
 }
 #endif
 
-int getaddrinfo(const char* node, const char* service,
-                const struct addrinfo* hints, struct addrinfo** result) {
-  (void)node;
-  (void)service;
-  (void)hints;
-  if (result != NULL) *result = NULL;
-  return EAI_NONAME;
+struct AiStorage {
+  struct addrinfo ai;
+  struct sockaddr_storage ss;
+  struct AiStorage* link;
+  char canon[256];
+};
+
+static int ParseService(const char* service, int numeric_only, uint16_t* port) {
+  static const struct {
+    const char* name;
+    unsigned port;
+  } kNames[] = {
+      {"echo", 7},   {"discard", 9}, {"ftp", 21},  {"ssh", 22},
+      {"telnet", 23}, {"smtp", 25},  {"domain", 53}, {"http", 80},
+      {"pop3", 110}, {"ntp", 123},   {"imap", 143}, {"https", 443},
+  };
+  unsigned value;
+  const char* p;
+  int i;
+  if (service == NULL) {
+    *port = 0;
+    return 0;
+  }
+  if (service[0] == '\0') return EAI_SERVICE;
+  value = 0;
+  p = service;
+  if (*p >= '0' && *p <= '9') {
+    while (*p >= '0' && *p <= '9') {
+      value = value * 10u + (unsigned)(*p - '0');
+      if (value > 65535u) return EAI_SERVICE;
+      p++;
+    }
+    if (*p == '\0') {
+      *port = (uint16_t)value;
+      return 0;
+    }
+  }
+  if (numeric_only) return EAI_SERVICE;
+  for (i = 0; i < (int)(sizeof(kNames) / sizeof(kNames[0])); i++) {
+    if (strcmp(service, kNames[i].name) == 0) {
+      *port = (uint16_t)kNames[i].port;
+      return 0;
+    }
+  }
+  return EAI_SERVICE;
 }
 
-void freeaddrinfo(struct addrinfo* result) { (void)result; }
+static struct AiStorage* AiPush(struct AiStorage** head, struct AiStorage** tail,
+                                int family, int socktype, int protocol,
+                                uint16_t port, const unsigned char* addr,
+                                int addr_len) {
+  struct AiStorage* node = (struct AiStorage*)malloc(sizeof(*node));
+  struct sockaddr_in* v4;
+  struct sockaddr_in6* v6;
+  if (node == NULL) return NULL;
+  memset(node, 0, sizeof(*node));
+  if (family == AF_INET6) {
+    v6 = (struct sockaddr_in6*)&node->ss;
+    v6->sin6_family = AF_INET6;
+    v6->sin6_port = htons(port);
+    if (addr != NULL) memcpy(v6->sin6_addr.s6_addr, addr, 16);
+    node->ai.ai_addrlen = sizeof(*v6);
+  } else {
+    v4 = (struct sockaddr_in*)&node->ss;
+    v4->sin_family = AF_INET;
+    v4->sin_port = htons(port);
+    if (addr != NULL && addr_len >= 4) memcpy(&v4->sin_addr, addr, 4);
+    node->ai.ai_addrlen = sizeof(*v4);
+  }
+  node->ai.ai_family = family;
+  node->ai.ai_socktype = socktype;
+  node->ai.ai_protocol = protocol;
+  node->ai.ai_addr = (struct sockaddr*)&node->ss;
+  if (*tail != NULL) (*tail)->ai.ai_next = &node->ai;
+  else *head = node;
+  *tail = node;
+  return node;
+}
+
+int getaddrinfo(const char* node, const char* service,
+                const struct addrinfo* hints, struct addrinfo** result) {
+  int flags = 0;
+  int family = AF_UNSPEC;
+  int socktype = 0;
+  int protocol = 0;
+  int numeric_host = 0;
+  int numeric_serv = 0;
+  uint16_t port = 0;
+  int prc;
+  unsigned char v6[16];
+  unsigned char v4[4];
+  int have6 = 0;
+  int have4 = 0;
+  int want6;
+  int want4;
+  struct AiStorage* head = NULL;
+  struct AiStorage* tail = NULL;
+  const unsigned char* addr6 = NULL;
+  const unsigned char* addr4 = NULL;
+  static const unsigned char kLoop6[16] = {0, 0, 0, 0, 0, 0, 0, 0,
+                                            0, 0, 0, 0, 0, 0, 0, 1};
+  static const unsigned char kLoop4[4] = {127, 0, 0, 1};
+  if (result == NULL) return EAI_FAIL;
+  *result = NULL;
+  if (hints != NULL) {
+    flags = hints->ai_flags;
+    family = hints->ai_family;
+    socktype = hints->ai_socktype;
+    protocol = hints->ai_protocol;
+  }
+  if ((flags & ~(AI_PASSIVE | AI_CANONNAME | AI_NUMERICHOST | AI_NUMERICSERV |
+                 AI_ADDRCONFIG)) != 0) {
+    return EAI_BADFLAGS;
+  }
+  if (family != AF_UNSPEC && family != AF_INET && family != AF_INET6) {
+    return EAI_FAMILY;
+  }
+  if (socktype == 0 && protocol == IPPROTO_UDP) socktype = SOCK_DGRAM;
+  if (socktype == 0 && protocol == IPPROTO_TCP) socktype = SOCK_STREAM;
+  if (socktype == SOCK_STREAM && protocol == 0) protocol = IPPROTO_TCP;
+  if (socktype == SOCK_DGRAM && protocol == 0) protocol = IPPROTO_UDP;
+  if (socktype != 0 && socktype != SOCK_STREAM && socktype != SOCK_DGRAM) {
+    return EAI_SOCKTYPE;
+  }
+  if ((socktype == SOCK_STREAM && protocol != IPPROTO_TCP) ||
+      (socktype == SOCK_DGRAM && protocol != IPPROTO_UDP)) {
+    return EAI_SOCKTYPE;
+  }
+  numeric_host = (flags & AI_NUMERICHOST) != 0;
+  numeric_serv = (flags & AI_NUMERICSERV) != 0;
+  prc = ParseService(service, numeric_serv, &port);
+  if (prc != 0) return prc;
+  want6 = family == AF_UNSPEC || family == AF_INET6;
+  want4 = family == AF_UNSPEC || family == AF_INET;
+  if (node == NULL || node[0] == '\0') {
+    if ((flags & AI_PASSIVE) != 0) {
+      have6 = want6;
+      have4 = want4;
+      addr6 = NULL;
+      addr4 = NULL;
+    } else {
+      have6 = want6;
+      have4 = want4;
+      addr6 = kLoop6;
+      addr4 = kLoop4;
+    }
+  } else if (strcmp(node, "localhost") == 0 && !numeric_host) {
+    have6 = want6;
+    have4 = want4;
+    addr6 = kLoop6;
+    addr4 = kLoop4;
+  } else {
+    if (want6 && inet_pton(AF_INET6, node, v6) == 1) {
+      have6 = 1;
+      addr6 = v6;
+    } else if (want4 && inet_pton(AF_INET, node, v4) == 1) {
+      have4 = 1;
+      addr4 = v4;
+    } else {
+      return EAI_NONAME;
+    }
+  }
+  if (!have6 && !have4) return EAI_NONAME;
+  if (have6) {
+    if (AiPush(&head, &tail, AF_INET6, socktype, protocol, port, addr6, 16) ==
+        NULL) {
+      freeaddrinfo(head != NULL ? &head->ai : NULL);
+      return EAI_MEMORY;
+    }
+  }
+  if (have4) {
+    if (AiPush(&head, &tail, AF_INET, socktype, protocol, port, addr4, 4) ==
+        NULL) {
+      freeaddrinfo(head != NULL ? &head->ai : NULL);
+      return EAI_MEMORY;
+    }
+  }
+  if ((flags & AI_CANONNAME) != 0 && node != NULL && head != NULL) {
+    size_t nlen = strlen(node);
+    if (nlen >= sizeof(head->canon)) {
+      freeaddrinfo(&head->ai);
+      return EAI_OVERFLOW;
+    }
+    memcpy(head->canon, node, nlen + 1);
+    head->ai.ai_canonname = head->canon;
+  }
+  *result = &head->ai;
+  return 0;
+}
+
+void freeaddrinfo(struct addrinfo* result) {
+  while (result != NULL) {
+    struct AiStorage* node = (struct AiStorage*)result;
+    struct addrinfo* next = result->ai_next;
+    free(node);
+    result = next;
+  }
+}
 
 const char* gai_strerror(int error) {
-  (void)error;
-  return "name resolution is not available";
+  switch (error) {
+    case 0:
+      return "success";
+    case EAI_BADFLAGS:
+      return "invalid flags";
+    case EAI_NONAME:
+      return "name does not resolve";
+    case EAI_AGAIN:
+      return "name resolution temporarily failed";
+    case EAI_FAIL:
+      return "name resolution failed";
+    case EAI_FAMILY:
+      return "address family not supported";
+    case EAI_SOCKTYPE:
+      return "socket type not supported";
+    case EAI_SERVICE:
+      return "service not supported";
+    case EAI_MEMORY:
+      return "out of memory";
+    case EAI_OVERFLOW:
+      return "argument buffer overflow";
+    default:
+      return "unknown name resolution error";
+  }
 }
 
 #endif
