@@ -190,6 +190,17 @@ typedef long fpos_t;
 #define SEEK_END 2
 
 #include <unistd.h>
+
+#ifndef __DAVECC_NATIVE_DARWIN__
+struct flock {
+  short l_type;
+  short l_whence;
+  off_t l_start;
+  off_t l_len;
+  pid_t l_pid;
+};
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif

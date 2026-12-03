@@ -213,11 +213,15 @@ int pipe2(int* fildes, int flags) {
 int fcntl(int fd, int cmd, ...) {
   if (cmd == F_GETPIPE_SZ) return 65536;
   if (cmd == F_SETPIPE_SZ) return 0;
-  int arg = 0;
+  long arg = 0;
   if (cmd != F_GETFL && cmd != F_GETFD) {
     va_list ap;
     va_start(ap, cmd);
-    arg = va_arg(ap, int);
+    if (cmd == F_GETLK || cmd == F_SETLK || cmd == F_SETLKW) {
+      arg = (long)(uintptr_t)va_arg(ap, void*);
+    } else {
+      arg = va_arg(ap, int);
+    }
     va_end(ap);
   }
   return Fail(syscall(SYS_FCNTL, fd, cmd, arg));
@@ -730,12 +734,16 @@ int select(int nfds, fd_set* readfds, fd_set* writefds, fd_set* exceptfds,
 #endif
 
 int flock(int fd, int operation) {
+#if defined(__DAVECC_DAVEOS__)
+  return Fail(syscall(SYS_flock, fd, operation));
+#else
   (void)operation;
   if (fd < 0) {
     errno = EBADF;
     return -1;
   }
   return 0;
+#endif
 }
 
 int dl_iterate_phdr(int (*callback)(struct dl_phdr_info* info, size_t size,
