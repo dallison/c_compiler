@@ -84,6 +84,8 @@ extern int chmod(const char* path, mode_t mode);
 extern int lchmod(const char* path, mode_t mode);
 extern mode_t umask(mode_t mask);
 extern int mkdir(const char* path, unsigned short mode);
+extern int mkfifo(const char* path, mode_t mode);
+extern int mknod(const char* path, mode_t mode, dev_t dev);
 
 #ifdef __cplusplus
 }

@@ -210,6 +210,36 @@ int mkdir(const char* path, unsigned short mode) {
   return Failed(result) ? -1 : 0;
 }
 
+int mkfifo(const char* path, mode_t mode) {
+#if defined(__DAVECC_DAVEOS__)
+  /* S_IFIFO is 0010000. The kernel applies the process umask. */
+  long result = syscall(SYS_mknodat, AT_FDCWD, path,
+                        (unsigned)(mode | 0010000), 0);
+  return Failed(result) ? -1 : 0;
+#else
+  (void)path;
+  (void)mode;
+  errno = ENOSYS;
+  return -1;
+#endif
+}
+
+int mknod(const char* path, mode_t mode, dev_t dev) {
+#if defined(__DAVECC_DAVEOS__)
+  /* |mode| carries the file type (S_IFIFO, S_IFCHR, or S_IFBLK). The kernel
+   * applies the process umask to the permission bits. */
+  long result = syscall(SYS_mknodat, AT_FDCWD, path, (unsigned)mode,
+                        (unsigned long)dev);
+  return Failed(result) ? -1 : 0;
+#else
+  (void)path;
+  (void)mode;
+  (void)dev;
+  errno = ENOSYS;
+  return -1;
+#endif
+}
+
 int rmdir(const char* path) {
   struct stat status;
   if (stat(path, &status) != 0) return -1;
