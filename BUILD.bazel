@@ -456,6 +456,7 @@ LIBC_SRCS = [
     "libc/posix_daveos.c",
     "libc/posix_spawn.c",
     "libc/regex.c",
+    "libc/glob.c",
     "libc/pow.c",
     "libc/printf.c",
     "libc/printf_common.c",
@@ -2080,6 +2081,7 @@ libc_srcs=(
   "libc/memstream.c"
   "libc/posix_events.c"
   "libc/regex.c"
+  "libc/glob.c"
   "libc/printf.c"
   "libc/printf_common.c"
   "libc/printf_literal.c"
@@ -2286,6 +2288,7 @@ libc_srcs=(
   "libc/memstream.c"
   "libc/posix_events.c"
   "libc/regex.c"
+  "libc/glob.c"
   "libc/printf.c"
   "libc/printf_common.c"
   "libc/printf_literal.c"
@@ -2490,6 +2493,7 @@ libc_srcs=(
   "libc/memstream.c"
   "libc/posix_events.c"
   "libc/regex.c"
+  "libc/glob.c"
   "libc/printf.c"
   "libc/printf_common.c"
   "libc/printf_literal.c"
@@ -2696,6 +2700,7 @@ libc_srcs=(
   "libc/memstream.c"
   "libc/posix_events.c"
   "libc/regex.c"
+  "libc/glob.c"
   "libc/printf.c"
   "libc/printf_common.c"
   "libc/printf_literal.c"
@@ -2914,6 +2919,7 @@ libc_srcs=(
   "libc/posix_spawn.c"
   "libc/vdso_daveos.c"
   "libc/regex.c"
+  "libc/glob.c"
   "libc/printf.c"
   "libc/printf_common.c"
   "libc/printf_literal.c"
@@ -3164,6 +3170,7 @@ libc_srcs=(
   "libc/memstream.c"
   "libc/posix_events.c"
   "libc/regex.c"
+  "libc/glob.c"
   "libc/printf.c"
   "libc/printf_common.c"
   "libc/printf_literal.c"
@@ -3718,6 +3725,7 @@ libc_srcs=(
   "libc/memstream.c"
   "libc/posix_events.c"
   "libc/regex.c"
+  "libc/glob.c"
   "libc/printf.c"
   "libc/printf_common.c"
   "libc/printf_literal.c"

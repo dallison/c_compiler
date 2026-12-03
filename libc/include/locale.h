@@ -2,7 +2,7 @@
 //  locale.h
 //  c_compiler
 //
-//  C locale support. DaveCC currently provides the C/POSIX locale.
+//  C locale support. Named locales are aliases of the C locale.
 //
 
 #ifndef __davecc_locale_h__

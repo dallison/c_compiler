@@ -7,6 +7,8 @@
 typedef struct {
   size_t re_nsub;
   char* __pattern;
+  void* __prog;
+  int __cflags;
 } regex_t;
 
 typedef long regoff_t;
