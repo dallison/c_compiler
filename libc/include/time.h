@@ -70,6 +70,23 @@ extern int timespec_getres(struct timespec *ts, int base);
 extern int clock_gettime(clockid_t clock_id, struct timespec *tp);
 extern int clock_getres(clockid_t clock_id, struct timespec *res);
 extern int nanosleep(const struct timespec *requested, struct timespec *remaining);
+#if defined(__DAVECC_DAVEOS__)
+typedef int timer_t;
+#define TIMER_ABSTIME 1
+#ifndef __DAVECC_ITIMERSPEC__
+#define __DAVECC_ITIMERSPEC__ 1
+struct itimerspec {
+  struct timespec it_interval;
+  struct timespec it_value;
+};
+#endif
+struct sigevent;
+int timer_create(clockid_t clockid, struct sigevent* sevp, timer_t* timerid);
+int timer_settime(timer_t timerid, int flags, const struct itimerspec* neu,
+                  struct itimerspec* old);
+int timer_gettime(timer_t timerid, struct itimerspec* curr);
+int timer_delete(timer_t timerid);
+#endif
 extern time_t   time(time_t *);
 
 struct tm {

@@ -241,6 +241,111 @@ int sigaltstack(const stack_t* stack, stack_t* old_stack) {
   return Fail(syscall(SYS_sigaltstack, stack, old_stack));
 }
 
+int pause(void) {
+  sigset_t set;
+  if (sigprocmask(SIG_SETMASK, NULL, &set) != 0) {
+    return -1;
+  }
+  return sigsuspend(&set);
+}
+
+int sigsuspend(const sigset_t* mask) {
+  if (mask == NULL) {
+    errno = EFAULT;
+    return -1;
+  }
+  unsigned neu = SigsetToDave(*mask);
+  return Fail(syscall(SYS_rt_sigsuspend, &neu, sizeof(neu)));
+}
+
+int sigpending(sigset_t* set) {
+  if (set == NULL) {
+    errno = EFAULT;
+    return -1;
+  }
+  unsigned pend = 0;
+  long result = syscall(SYS_rt_sigpending, &pend, sizeof(pend));
+  if (result < 0) {
+    return Fail(result);
+  }
+  *set = DaveToSigset(pend);
+  return 0;
+}
+
+int sigtimedwait(const sigset_t* set, siginfo_t* info,
+                 const struct timespec* timeout) {
+  if (set == NULL) {
+    errno = EFAULT;
+    return -1;
+  }
+  unsigned watch = SigsetToDave(*set);
+  return Fail(syscall(SYS_rt_sigtimedwait, &watch, info, timeout, sizeof(watch)));
+}
+
+int sigwait(const sigset_t* set, int* sig) {
+  siginfo_t info;
+  int rc = sigtimedwait(set, &info, NULL);
+  if (rc < 0) {
+    return errno;
+  }
+  if (sig != NULL) {
+    *sig = rc;
+  }
+  return 0;
+}
+
+int sigqueue(pid_t pid, int sig, const union sigval value) {
+  siginfo_t info;
+  memset(&info, 0, sizeof(info));
+  info.si_signo = sig;
+  info.si_code = SI_QUEUE;
+  info.si_value = value.sival_int;
+  return Fail(syscall(SYS_rt_sigqueueinfo, (long)pid, sig, &info));
+}
+
+unsigned alarm(unsigned seconds) {
+  struct itimerval neu;
+  struct itimerval old;
+  memset(&neu, 0, sizeof(neu));
+  memset(&old, 0, sizeof(old));
+  neu.it_value.tv_sec = (time_t)seconds;
+  if (setitimer(ITIMER_REAL, &neu, &old) != 0) {
+    return 0;
+  }
+  if (old.it_value.tv_usec > 0) {
+    old.it_value.tv_sec++;
+  }
+  if (old.it_value.tv_sec < 0) {
+    return 0;
+  }
+  return (unsigned)old.it_value.tv_sec;
+}
+
+int getitimer(int which, struct itimerval* value) {
+  return Fail(syscall(SYS_getitimer, which, value));
+}
+
+int setitimer(int which, const struct itimerval* neu, struct itimerval* old) {
+  return Fail(syscall(SYS_setitimer, which, neu, old));
+}
+
+int timer_create(clockid_t clockid, struct sigevent* sevp, timer_t* timerid) {
+  return Fail(syscall(SYS_timer_create, clockid, sevp, timerid));
+}
+
+int timer_settime(timer_t timerid, int flags, const struct itimerspec* neu,
+                  struct itimerspec* old) {
+  return Fail(syscall(SYS_timer_settime, timerid, flags, neu, old));
+}
+
+int timer_gettime(timer_t timerid, struct itimerspec* curr) {
+  return Fail(syscall(SYS_timer_gettime, timerid, curr));
+}
+
+int timer_delete(timer_t timerid) {
+  return Fail(syscall(SYS_timer_delete, timerid));
+}
+
 int eventfd(unsigned int initval, int flags) {
   return Fail(syscall(SYS_eventfd2, (long)initval, flags));
 }

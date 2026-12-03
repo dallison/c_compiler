@@ -118,6 +118,7 @@ typedef struct {
   int si_uid;
   int si_status;
   void* si_addr;
+  long si_value;
 #else
   void* si_addr;
 #endif
@@ -179,6 +180,19 @@ int sigaction(int signal_number, const struct sigaction* action,
               struct sigaction* old_action);
 int sigaltstack(const stack_t* stack, stack_t* old_stack);
 unsigned alarm(unsigned seconds);
+#if defined(__DAVECC_DAVEOS__)
+#define SI_USER 0
+#define SI_QUEUE 2
+#define SI_TIMER 3
+int pause(void);
+int sigsuspend(const sigset_t* mask);
+int sigpending(sigset_t* set);
+int sigwait(const sigset_t* set, int* sig);
+struct timespec;
+int sigtimedwait(const sigset_t* set, siginfo_t* info,
+                 const struct timespec* timeout);
+int sigqueue(int pid, int sig, const union sigval value);
+#endif
 
 #ifdef __cplusplus
 }

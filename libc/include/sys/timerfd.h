@@ -3,10 +3,13 @@
 
 #include <time.h>
 
+#ifndef __DAVECC_ITIMERSPEC__
+#define __DAVECC_ITIMERSPEC__ 1
 struct itimerspec {
   struct timespec it_interval;
   struct timespec it_value;
 };
+#endif
 
 #define TFD_TIMER_ABSTIME 1
 #define TFD_CLOEXEC 02000000

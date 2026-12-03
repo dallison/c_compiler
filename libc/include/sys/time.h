@@ -14,6 +14,18 @@ extern "C" {
 
 int gettimeofday(struct timeval* tv, void* tz);
 
+#if defined(__DAVECC_DAVEOS__)
+#define ITIMER_REAL 0
+#define ITIMER_VIRTUAL 1
+#define ITIMER_PROF 2
+struct itimerval {
+  struct timeval it_interval;
+  struct timeval it_value;
+};
+int getitimer(int which, struct itimerval* value);
+int setitimer(int which, const struct itimerval* neu, struct itimerval* old);
+#endif
+
 #ifdef __cplusplus
 }
 #endif

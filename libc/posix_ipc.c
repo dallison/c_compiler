@@ -1189,10 +1189,12 @@ int execve(const char* path, char** argv, char** envp) {
 }
 #endif
 
+#if !defined(__DAVECC_DAVEOS__)
 unsigned alarm(unsigned seconds) {
   (void)seconds;
   return 0;
 }
+#endif
 
 #if !defined(__DAVECC_DAVEOS__)
 int sigaction(int signal_number, const struct sigaction* action,
