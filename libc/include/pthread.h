@@ -59,7 +59,12 @@ typedef struct {
 } pthread_condattr_t;
 
 typedef struct {
-  int dummy;
+  unsigned int magic;
+  int detachstate;
+  size_t stacksize;
+  void* stackaddr;
+  size_t guardsize;
+  int stack_set;
 } pthread_attr_t;
 
 #define PTHREAD_MUTEX_INITIALIZER {0, 0, 0, 0}
@@ -127,6 +132,8 @@ int pthread_equal(pthread_t, pthread_t);
 #else
 #define PTHREAD_CREATE_JOINABLE 0
 #define PTHREAD_CREATE_DETACHED 1
+/* DaveOS and DaveCC's own pthread. Linux aarch64 uses the same floor. */
+#define PTHREAD_STACK_MIN 16384
 #endif
 int pthread_attr_init(pthread_attr_t*);
 int pthread_attr_destroy(pthread_attr_t*);
@@ -134,6 +141,10 @@ int pthread_attr_getdetachstate(const pthread_attr_t*, int*);
 int pthread_attr_setdetachstate(pthread_attr_t*, int);
 int pthread_attr_getstacksize(const pthread_attr_t*, size_t*);
 int pthread_attr_setstacksize(pthread_attr_t*, size_t);
+int pthread_attr_getstack(const pthread_attr_t*, void**, size_t*);
+int pthread_attr_setstack(pthread_attr_t*, void*, size_t);
+int pthread_attr_getguardsize(const pthread_attr_t*, size_t*);
+int pthread_attr_setguardsize(pthread_attr_t*, size_t);
 int pthread_create(pthread_t*, const pthread_attr_t*, void* (*)(void*), void*);
 int pthread_join(pthread_t, void**);
 int pthread_detach(pthread_t);

@@ -79,6 +79,7 @@ typedef struct LinuxThread {
   void* argument;
   void* stack;
   size_t stack_size;
+  int owns_stack;
   void* tls;
   size_t tls_size;
 } LinuxThread;
@@ -122,7 +123,9 @@ static void ReapDetachedThreads(void) {
   while (ready != NULL) {
     LinuxThread* thread = ready;
     ready = thread->next_detached;
-    syscall(SYS_munmap, thread->stack, thread->stack_size);
+    if (thread->owns_stack) {
+      syscall(SYS_munmap, thread->stack, thread->stack_size);
+    }
     syscall(SYS_munmap, thread->tls, thread->tls_size);
     free(thread);
   }
@@ -139,19 +142,44 @@ int __davecc_linux_thread_entry(void* value) {
   return result;
 }
 
-int thrd_create(thrd_t* thr, thrd_start_t func, void* arg) {
+static size_t LinuxPageUp(size_t n) {
+  const size_t page = 4096;
+  return (n + page - 1u) & ~(page - 1u);
+}
+
+/* stack_addr == NULL allocates stack_size plus an optional guard below it.
+ * A caller-owned stack is not unmapped when the thread is reaped. */
+static int LinuxThreadSpawn(thrd_t* thr, thrd_start_t func, void* arg,
+                            void* stack_addr, size_t stack_size, size_t guard) {
   if (thr == NULL || func == NULL) return thrd_error;
+  if (stack_size < 16384) return thrd_error;
   ReapDetachedThreads();
   LinuxThread* thread = (LinuxThread*)calloc(1, sizeof(LinuxThread));
   if (thread == NULL) return thrd_nomem;
-  thread->stack_size = 1024 * 1024;
   thread->tls_size = 64 * 1024;
-  thread->stack = (void*)syscall(DAVE_THREAD_MMAP, 0, thread->stack_size, 3,
-                                 0x22, -1, 0);
   thread->tls =
       (void*)syscall(DAVE_THREAD_MMAP, 0, thread->tls_size, 3, 0x22, -1, 0);
+  if (stack_addr != NULL) {
+    thread->stack = stack_addr;
+    thread->stack_size = stack_size;
+    thread->owns_stack = 0;
+  } else {
+    size_t guard_bytes = guard == 0 ? 0 : LinuxPageUp(guard);
+    size_t usable = LinuxPageUp(stack_size);
+    thread->stack_size = guard_bytes + usable;
+    thread->owns_stack = 1;
+    thread->stack = (void*)syscall(DAVE_THREAD_MMAP, 0, thread->stack_size, 3,
+                                   0x22, -1, 0);
+    if (thread->stack != (void*)-1 && guard_bytes != 0) {
+      long protect = syscall(SYS_mprotect, thread->stack, guard_bytes, 0);
+      if (protect < 0) {
+        syscall(SYS_munmap, thread->stack, thread->stack_size);
+        thread->stack = (void*)-1;
+      }
+    }
+  }
   if (thread->stack == (void*)-1 || thread->tls == (void*)-1) {
-    if (thread->stack != (void*)-1)
+    if (thread->owns_stack && thread->stack != (void*)-1)
       syscall(SYS_munmap, thread->stack, thread->stack_size);
     if (thread->tls != (void*)-1)
       syscall(SYS_munmap, thread->tls, thread->tls_size);
@@ -166,13 +194,18 @@ int thrd_create(thrd_t* thr, thrd_start_t func, void* arg) {
       (char*)thread->stack + thread->stack_size, flags, thread,
       __davecc_linux_thread_entry, thread->tls, (int*)&thread->tid);
   if (child < 0) {
-    syscall(SYS_munmap, thread->stack, thread->stack_size);
+    if (thread->owns_stack)
+      syscall(SYS_munmap, thread->stack, thread->stack_size);
     syscall(SYS_munmap, thread->tls, thread->tls_size);
     free(thread);
     return child == -ENOMEM || child == -EAGAIN ? thrd_nomem : thrd_error;
   }
   *thr = (thrd_t)(uintptr_t)thread;
   return thrd_success;
+}
+
+int thrd_create(thrd_t* thr, thrd_start_t func, void* arg) {
+  return LinuxThreadSpawn(thr, func, arg, NULL, 1024 * 1024, 0);
 }
 
 int thrd_detach(thrd_t thr) {
@@ -200,7 +233,8 @@ int thrd_join(thrd_t thr, int* res) {
       syscall(SYS_futex, &thread->tid, 0, expected, 0, 0, 0);
   }
   if (res != NULL) *res = thread->result;
-  syscall(SYS_munmap, thread->stack, thread->stack_size);
+  if (thread->owns_stack)
+    syscall(SYS_munmap, thread->stack, thread->stack_size);
   syscall(SYS_munmap, thread->tls, thread->tls_size);
   free(thread);
   ReapDetachedThreads();
@@ -349,7 +383,7 @@ int thrd_create(thrd_t* thr, thrd_start_t func, void* arg) {
     return thrd_error;
   }
   long tid = syscall(SYS_THREAD_CREATE, func, arg, __davecc_tls_thread_init,
-                     __davecc_tls_thread_fini);
+                     __davecc_tls_thread_fini, 0);
   if (tid <= 0) {
     return tid == -ENOMEM || tid == -EAGAIN ? thrd_nomem : thrd_error;
   }
@@ -1135,10 +1169,106 @@ int sched_yield(void) {
   return 0;
 }
 
+enum {
+  kPthreadAttrMagic = 0x70746131u,
+  kPthreadStackLimit = 8u * 1024u * 1024u
+};
+
+static int PthreadAttrLive(const pthread_attr_t* attr) {
+  return attr != NULL && attr->magic == kPthreadAttrMagic;
+}
+
+int pthread_attr_init(pthread_attr_t* attr) {
+  if (attr == NULL) return EINVAL;
+  attr->magic = kPthreadAttrMagic;
+  attr->detachstate = PTHREAD_CREATE_JOINABLE;
+#if defined(__DAVECC_DAVEOS__)
+  attr->stacksize = 256u * 1024u;
+  attr->guardsize = 4096u;
+#else
+  attr->stacksize = 1024u * 1024u;
+  attr->guardsize = 0;
+#endif
+  attr->stackaddr = NULL;
+  attr->stack_set = 0;
+  return 0;
+}
+
+int pthread_attr_destroy(pthread_attr_t* attr) {
+  if (!PthreadAttrLive(attr)) return EINVAL;
+  attr->magic = 0;
+  return 0;
+}
+
+int pthread_attr_getdetachstate(const pthread_attr_t* attr, int* state) {
+  if (!PthreadAttrLive(attr) || state == NULL) return EINVAL;
+  *state = attr->detachstate;
+  return 0;
+}
+
+int pthread_attr_setdetachstate(pthread_attr_t* attr, int state) {
+  if (!PthreadAttrLive(attr)) return EINVAL;
+  if (state != PTHREAD_CREATE_JOINABLE && state != PTHREAD_CREATE_DETACHED) {
+    return EINVAL;
+  }
+  attr->detachstate = state;
+  return 0;
+}
+
+int pthread_attr_getstacksize(const pthread_attr_t* attr, size_t* stacksize) {
+  if (!PthreadAttrLive(attr) || stacksize == NULL) return EINVAL;
+  *stacksize = attr->stacksize;
+  return 0;
+}
+
+int pthread_attr_setstacksize(pthread_attr_t* attr, size_t stacksize) {
+  if (!PthreadAttrLive(attr) || stacksize < PTHREAD_STACK_MIN ||
+      stacksize > kPthreadStackLimit) {
+    return EINVAL;
+  }
+  attr->stacksize = stacksize;
+  return 0;
+}
+
+int pthread_attr_getstack(const pthread_attr_t* attr, void** stackaddr,
+                          size_t* stacksize) {
+  if (!PthreadAttrLive(attr) || stackaddr == NULL || stacksize == NULL) {
+    return EINVAL;
+  }
+  *stackaddr = attr->stack_set ? attr->stackaddr : NULL;
+  *stacksize = attr->stacksize;
+  return 0;
+}
+
+int pthread_attr_setstack(pthread_attr_t* attr, void* stackaddr,
+                          size_t stacksize) {
+  if (!PthreadAttrLive(attr) || stackaddr == NULL ||
+      stacksize < PTHREAD_STACK_MIN || stacksize > kPthreadStackLimit) {
+    return EINVAL;
+  }
+  attr->stackaddr = stackaddr;
+  attr->stacksize = stacksize;
+  attr->stack_set = 1;
+  return 0;
+}
+
+int pthread_attr_getguardsize(const pthread_attr_t* attr, size_t* guardsize) {
+  if (!PthreadAttrLive(attr) || guardsize == NULL) return EINVAL;
+  *guardsize = attr->guardsize;
+  return 0;
+}
+
+int pthread_attr_setguardsize(pthread_attr_t* attr, size_t guardsize) {
+  if (!PthreadAttrLive(attr) || guardsize > kPthreadStackLimit) return EINVAL;
+  attr->guardsize = guardsize;
+  return 0;
+}
+
 #if defined(__DAVECC_HAS_GUEST_THREADS__)
 typedef struct PthreadStart {
   void* (*fn)(void*);
   void* arg;
+  int detached;
 } PthreadStart;
 
 typedef struct PthreadResult {
@@ -1147,7 +1277,13 @@ typedef struct PthreadResult {
   struct PthreadResult* next;
 } PthreadResult;
 
+typedef struct PthreadDetached {
+  thrd_t tid;
+  struct PthreadDetached* next;
+} PthreadDetached;
+
 static PthreadResult* pthread_results;
+static PthreadDetached* pthread_detached;
 static unsigned int pthread_results_lock;
 
 static void PthreadResultsLock(void) {
@@ -1163,17 +1299,57 @@ static void PthreadResultsUnlock(void) {
   __atomic_store_n(&pthread_results_lock, 0, 3);
 }
 
-static void PthreadResultStore(thrd_t tid, void* value) {
-  PthreadResult* entry = (PthreadResult*)malloc(sizeof(PthreadResult));
-  if (entry == NULL) {
+static int PthreadDetachedHas(thrd_t tid) {
+  for (PthreadDetached* entry = pthread_detached; entry != NULL;
+       entry = entry->next) {
+    if (entry->tid == tid) return 1;
+  }
+  return 0;
+}
+
+static PthreadDetached* PthreadDetachedNew(thrd_t tid) {
+  PthreadDetached* entry = (PthreadDetached*)malloc(sizeof(PthreadDetached));
+  if (entry == NULL) return NULL;
+  entry->tid = tid;
+  entry->next = NULL;
+  return entry;
+}
+
+/* Lock is held. Frees |entry| when this tid is already marked. */
+static void PthreadDetachedPush(PthreadDetached* entry) {
+  if (entry == NULL) return;
+  if (PthreadDetachedHas(entry->tid)) {
+    free(entry);
     return;
   }
-  entry->tid = tid;
-  entry->value = value;
-  PthreadResultsLock();
-  entry->next = pthread_results;
-  pthread_results = entry;
-  PthreadResultsUnlock();
+  entry->next = pthread_detached;
+  pthread_detached = entry;
+}
+
+static void PthreadDetachedDel(thrd_t tid) {
+  PthreadDetached** link = &pthread_detached;
+  while (*link != NULL) {
+    if ((*link)->tid == tid) {
+      PthreadDetached* entry = *link;
+      *link = entry->next;
+      free(entry);
+      return;
+    }
+    link = &(*link)->next;
+  }
+}
+
+static void PthreadResultFreeLocked(thrd_t tid) {
+  PthreadResult** link = &pthread_results;
+  while (*link != NULL) {
+    if ((*link)->tid == tid) {
+      PthreadResult* entry = *link;
+      *link = entry->next;
+      free(entry);
+      return;
+    }
+    link = &(*link)->next;
+  }
 }
 
 static void* PthreadResultTake(thrd_t tid) {
@@ -1194,49 +1370,171 @@ static void* PthreadResultTake(thrd_t tid) {
   return value;
 }
 
+/* Drop the return value of a detached thread. Joinable threads keep it for
+ * pthread_join. The detached set and the result list share one lock. */
+static void PthreadFinish(thrd_t self, void* value) {
+  PthreadResult* entry = (PthreadResult*)malloc(sizeof(PthreadResult));
+  PthreadResultsLock();
+  if (PthreadDetachedHas(self)) {
+    PthreadDetachedDel(self);
+    PthreadResultsUnlock();
+    free(entry);
+    return;
+  }
+  if (entry != NULL) {
+    entry->tid = self;
+    entry->value = value;
+    entry->next = pthread_results;
+    pthread_results = entry;
+  }
+  PthreadResultsUnlock();
+}
+
 static int PthreadStartThunk(void* value) {
   PthreadStart* wrap = (PthreadStart*)value;
   void* (*fn)(void*) = wrap->fn;
   void* arg = wrap->arg;
+  int detached = wrap->detached;
   free(wrap);
+  thrd_t self = thrd_current();
+  if (detached) {
+    PthreadDetached* mark = PthreadDetachedNew(self);
+    PthreadResultsLock();
+    PthreadDetachedPush(mark);
+    PthreadResultsUnlock();
+  }
   void* result = fn(arg);
-  PthreadResultStore(thrd_current(), result);
+  PthreadFinish(self, result);
   return (int)(intptr_t)result;
 }
+
 #endif
 
 int pthread_create(pthread_t* thread, const pthread_attr_t* attr,
                    void* (*start)(void*), void* arg) {
-  (void)attr;
   if (thread == NULL || start == NULL) {
     return EINVAL;
   }
-#if defined(__DAVECC_HAS_GUEST_THREADS__)
-  PthreadStart* wrap = (PthreadStart*)malloc(sizeof(PthreadStart));
-  if (wrap == NULL) {
-    return EAGAIN;
+  int detached = 0;
+  size_t stack_size = 0;
+  size_t guard_size = 0;
+  void* stack_addr = NULL;
+  int stack_set = 0;
+  if (attr != NULL) {
+    if (!PthreadAttrLive(attr)) return EINVAL;
+    detached = attr->detachstate == PTHREAD_CREATE_DETACHED;
+    stack_size = attr->stacksize;
+    guard_size = attr->guardsize;
+    stack_set = attr->stack_set;
+    stack_addr = attr->stackaddr;
   }
+#if defined(__DAVECC_DAVEOS__)
+  if (attr == NULL) {
+    stack_size = 256u * 1024u;
+    guard_size = 4096u;
+  }
+  PthreadStart* wrap = (PthreadStart*)malloc(sizeof(PthreadStart));
+  if (wrap == NULL) return EAGAIN;
   wrap->fn = start;
   wrap->arg = arg;
+  wrap->detached = detached;
+  struct daveos_thread_create req;
+  req.stack_base = stack_set ? (unsigned long long)(uintptr_t)stack_addr : 0;
+  req.stack_size = stack_size;
+  req.guard_size = stack_set ? 0 : guard_size;
+  req.flags = detached ? DAVEOS_THREAD_DETACHED : 0;
+  req.reserved = 0;
+  long tid = syscall(SYS_THREAD_CREATE, PthreadStartThunk, wrap,
+                     __davecc_tls_thread_init, __davecc_tls_thread_fini, &req);
+  if (tid <= 0) {
+    free(wrap);
+    if (tid < 0) {
+      int err = (int)(-tid);
+      if (err == ENOMEM || err == EAGAIN || err == EINVAL || err == EFAULT) {
+        return err;
+      }
+    }
+    return EAGAIN;
+  }
+  *thread = (pthread_t)tid;
+  return 0;
+#elif defined(__DAVECC_HAS_NATIVE_THREADS__)
+  if (attr == NULL) {
+    stack_size = 1024u * 1024u;
+    guard_size = 0;
+  }
+  PthreadStart* wrap = (PthreadStart*)malloc(sizeof(PthreadStart));
+  if (wrap == NULL) return EAGAIN;
+  wrap->fn = start;
+  wrap->arg = arg;
+  wrap->detached = detached;
   thrd_t tid = 0;
-  int rc = thrd_create(&tid, PthreadStartThunk, wrap);
+  int rc = LinuxThreadSpawn(&tid, PthreadStartThunk, wrap,
+                            stack_set ? stack_addr : NULL, stack_size,
+                            stack_set ? 0 : guard_size);
   if (rc != thrd_success) {
     free(wrap);
     return rc == thrd_nomem ? EAGAIN : EAGAIN;
   }
   *thread = (pthread_t)tid;
+  if (detached && thrd_detach(tid) != thrd_success) {
+    return EAGAIN;
+  }
+  return 0;
+#elif defined(__DAVECC_HAS_GUEST_THREADS__)
+  (void)stack_size;
+  (void)guard_size;
+  (void)stack_addr;
+  (void)stack_set;
+  PthreadStart* wrap = (PthreadStart*)malloc(sizeof(PthreadStart));
+  if (wrap == NULL) return EAGAIN;
+  wrap->fn = start;
+  wrap->arg = arg;
+  wrap->detached = detached;
+  thrd_t tid = 0;
+  int rc = thrd_create(&tid, PthreadStartThunk, wrap);
+  if (rc != thrd_success) {
+    free(wrap);
+    return EAGAIN;
+  }
+  *thread = (pthread_t)tid;
+  if (detached && thrd_detach(tid) != thrd_success) {
+    return EAGAIN;
+  }
   return 0;
 #else
   (void)arg;
+  (void)detached;
+  (void)stack_size;
+  (void)guard_size;
+  (void)stack_addr;
+  (void)stack_set;
   return ENOTSUP;
 #endif
 }
 
 int pthread_join(pthread_t thread, void** value_ptr) {
-#if defined(__DAVECC_HAS_GUEST_THREADS__)
+#if defined(__DAVECC_DAVEOS__)
+  if (thread == 0) return EINVAL;
+  if (thread == pthread_self()) return EDEADLK;
+  int code = 0;
+  long rc = syscall(SYS_THREAD_JOIN, (long)thread,
+                    value_ptr != NULL ? &code : 0);
+  if (rc != 0) {
+    return rc == -(long)EINVAL ? EINVAL : ESRCH;
+  }
+  if (value_ptr != NULL) {
+    void* stored = PthreadResultTake((thrd_t)thread);
+    *value_ptr = stored != NULL ? stored : (void*)(intptr_t)code;
+  } else {
+    (void)PthreadResultTake((thrd_t)thread);
+  }
+  return 0;
+#elif defined(__DAVECC_HAS_GUEST_THREADS__)
   if (thread == 0) {
     return EINVAL;
   }
+  if (thread == pthread_self()) return EDEADLK;
   int code = 0;
   if (thrd_join((thrd_t)thread, &code) != thrd_success) {
     return ESRCH;
@@ -1257,10 +1555,21 @@ int pthread_join(pthread_t thread, void** value_ptr) {
 
 int pthread_detach(pthread_t thread) {
 #if defined(__DAVECC_HAS_GUEST_THREADS__)
-  if (thread == 0) {
-    return EINVAL;
+  if (thread == 0) return EINVAL;
+#if defined(__DAVECC_DAVEOS__)
+  long rc = syscall(SYS_THREAD_DETACH, (long)thread);
+  if (rc != 0) {
+    return rc == -(long)EINVAL ? EINVAL : ESRCH;
   }
-  return thrd_detach((thrd_t)thread) == thrd_success ? 0 : ESRCH;
+#else
+  if (thrd_detach((thrd_t)thread) != thrd_success) return ESRCH;
+#endif
+  PthreadDetached* mark = PthreadDetachedNew((thrd_t)thread);
+  PthreadResultsLock();
+  PthreadDetachedPush(mark);
+  PthreadResultFreeLocked((thrd_t)thread);
+  PthreadResultsUnlock();
+  return 0;
 #else
   (void)thread;
   return ENOTSUP;
@@ -1269,7 +1578,7 @@ int pthread_detach(pthread_t thread) {
 
 void pthread_exit(void* value) {
 #if defined(__DAVECC_HAS_GUEST_THREADS__)
-  PthreadResultStore(thrd_current(), value);
+  PthreadFinish(thrd_current(), value);
   thrd_exit((int)(intptr_t)value);
 #else
   exit((int)(intptr_t)value);

@@ -35,7 +35,20 @@
 #define DAVEOS_SYS_FS_SET_MODIFICATION_TIME (DAVEOS_SYS_BASE + 22)
 #define DAVEOS_SYS_SHM_OPEN (DAVEOS_SYS_BASE + 23)
 #define DAVEOS_SYS_SHM_UNLINK (DAVEOS_SYS_BASE + 24)
+/* THREAD_CREATE x4 is this struct, or 0 for a 256 KiB joinable stack with no
+ * guard. Pass 0 explicitly. Keep the layout identical to DaveOsThreadCreate
+ * in daveos/kernel/daveos_syscalls.h. */
 #define DAVEOS_SYS_THREAD_CREATE (DAVEOS_SYS_BASE + 25)
+#define DAVEOS_THREAD_DETACHED 1u
+#define DAVEOS_THREAD_STACK_MIN (16u * 1024u)
+
+struct daveos_thread_create {
+  unsigned long long stack_base;
+  unsigned long long stack_size;
+  unsigned long long guard_size;
+  unsigned flags;
+  unsigned reserved;
+};
 #define DAVEOS_SYS_THREAD_JOIN (DAVEOS_SYS_BASE + 26)
 #define DAVEOS_SYS_THREAD_DETACH (DAVEOS_SYS_BASE + 27)
 #define DAVEOS_SYS_THREAD_EXIT (DAVEOS_SYS_BASE + 28)
