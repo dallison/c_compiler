@@ -630,6 +630,14 @@ int msync(const void* address, size_t length, int flags) {
   return Fail(syscall(SYS_msync, address, length, flags));
 }
 
+int madvise(const void* address, size_t length, int advice) {
+  return Fail(syscall(SYS_madvise, address, length, advice));
+}
+
+int posix_madvise(void* address, size_t length, int advice) {
+  return madvise(address, length, advice);
+}
+
 int mlock(const void* addr, size_t len) {
   return Fail(syscall(SYS_mlock, addr, len));
 }

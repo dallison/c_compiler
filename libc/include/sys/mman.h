@@ -75,6 +75,39 @@ typedef long off_t;
 #define MCL_ONFAULT 4
 #endif
 
+#if !defined(__DAVECC_NATIVE_DARWIN__)
+#ifndef POSIX_MADV_NORMAL
+#define POSIX_MADV_NORMAL 0
+#endif
+#ifndef POSIX_MADV_RANDOM
+#define POSIX_MADV_RANDOM 1
+#endif
+#ifndef POSIX_MADV_SEQUENTIAL
+#define POSIX_MADV_SEQUENTIAL 2
+#endif
+#ifndef POSIX_MADV_WILLNEED
+#define POSIX_MADV_WILLNEED 3
+#endif
+#ifndef POSIX_MADV_DONTNEED
+#define POSIX_MADV_DONTNEED 4
+#endif
+#ifndef MADV_NORMAL
+#define MADV_NORMAL POSIX_MADV_NORMAL
+#endif
+#ifndef MADV_RANDOM
+#define MADV_RANDOM POSIX_MADV_RANDOM
+#endif
+#ifndef MADV_SEQUENTIAL
+#define MADV_SEQUENTIAL POSIX_MADV_SEQUENTIAL
+#endif
+#ifndef MADV_WILLNEED
+#define MADV_WILLNEED POSIX_MADV_WILLNEED
+#endif
+#ifndef MADV_DONTNEED
+#define MADV_DONTNEED POSIX_MADV_DONTNEED
+#endif
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -90,6 +123,7 @@ extern int    munlockall(void);
 extern int    mlock(const void *, size_t);
 extern int    munlock(const void *, size_t);
 extern int    madvise(const void *, size_t, int);
+extern int    posix_madvise(void *, size_t, int);
 
 extern int    mlock(const void *addr, size_t len);
 extern int    munlock(const void *addr, size_t len);
