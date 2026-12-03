@@ -170,6 +170,37 @@ static int FixedValueKey(TargetInstruction* inst) {
   return -1;
 }
 
+// The register a setarg copies the value `inst` into: computing the value
+// there makes the setarg a no-op.
+static int PreferredKey(TargetInstruction* inst) {
+  if (!IsCell(inst)) {
+    return -1;
+  }
+  int c = RegClass(inst);
+  TargetInstruction* setarg = NULL;
+  for (size_t i = 0; i < inst->users.length && setarg == NULL; i++) {
+    TargetInstruction* user = inst->users.value.p[i];
+    if (TargetOpcodeEq(user->opcode, W65C02_OP(setarg)) &&
+        user->operand[0] == inst) {
+      setarg = user;
+    }
+  }
+  if (setarg == NULL) {
+    return -1;
+  }
+  static const int kStart[] = {W65C02_B_REG_START, W65C02_I_REG_START,
+                               W65C02_L_REG_START, W65C02_X_REG_START,
+                               W65C02_F_REG_START};
+  int offset = (int)TargetIntValue(setarg->operand[1]) - kStart[c];
+  int info = (int)TargetIntValue(setarg->operand[2]);
+  if (W65C02_SETARG_DEST_SIZE(info) != kRegBytes[c] ||
+      W65C02_SETARG_SRC_SIZE(info) != 0 || offset < 0 ||
+      offset % kRegBytes[c] != 0 || offset / kRegBytes[c] >= kNumRegs[c]) {
+    return -1;
+  }
+  return kKeyBase[c] + offset / kRegBytes[c];
+}
+
 static bool DefinesRegister(TargetInstruction* inst) {
   (void)inst;
   return true;
@@ -658,6 +689,7 @@ void W65C02AllocateRegistersByColoring(W65C02RegisterAllocator* allocator) {
       .reg_class = RegClass,
       .fixed_value_key = FixedValueKey,
       .defines_register = DefinesRegister,
+      .preferred_key = PreferredKey,
       .implicit_uses = ImplicitUses,
       .forbidden_keys = ForbiddenKeys,
       .create_copy = CreateCopy,

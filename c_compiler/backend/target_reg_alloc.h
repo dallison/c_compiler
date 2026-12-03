@@ -50,6 +50,10 @@ typedef struct TargetRegAllocDesc {
                        int max_keys);
   // Physical keys |inst|'s register must avoid.  Returns how many it stored.
   int (*forbidden_keys)(TargetInstruction* inst, int* keys, int max_keys);
+  // A physical key |inst|'s register would best be, because the value must
+  // end up there anyway, or -1.  Only a hint: the allocator takes it when it
+  // is free and no coalescing preference applies.  May be NULL.
+  int (*preferred_key)(TargetInstruction* inst);
   // Whether |inst| writes its register before it has finished reading its
   // operands, as a pseudo that expands to a loop can, so that the register
   // must differ from all of theirs.  May be NULL.

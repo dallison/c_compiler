@@ -409,3 +409,33 @@ for opt in -O0 -O1 -O2 -Os; do
     -o "$WORK/pinned_params.exe"
   "$INTERPRETER" -rom "$ROM" "$WORK/pinned_params.exe"
 done
+
+cat >"$WORK/setarg_hint.cpp" <<'SRC'
+__attribute__((noinline)) int sub(int a, int b) { return a - b; }
+__attribute__((noinline)) long mix(long a, int b, unsigned char c, int d) {
+  return a * 100 + b * 10 + c - d;
+}
+// The arguments are computed in an order different from their registers, with
+// values that stay live across the call.
+__attribute__((noinline)) int swapped(int x, int y) {
+  int r = sub(x + 1, y ^ 0x55);
+  return r + x + y;
+}
+__attribute__((noinline)) long wide_args(int x, int y, unsigned char z) {
+  long r = mix(x + 7L, y * 2, z + 1, x - y);
+  return r + x + y + z;
+}
+
+int main() {
+  if (swapped(10, 3) != (11 - (3 ^ 0x55)) + 13) return 1;
+  if (wide_args(4, 2, 5) != 1100L + 40 + 6 - 2 + 11) return 2;
+  return 0;
+}
+SRC
+
+# A value computed straight into the register a call takes it in must still
+# survive the other arguments being set.
+for opt in -O0 -O1 -O2 -Os; do
+  "$DAVECC" -target 65c02 $opt "$WORK/setarg_hint.cpp" -o "$WORK/setarg_hint.exe"
+  "$INTERPRETER" -rom "$ROM" "$WORK/setarg_hint.exe"
+done

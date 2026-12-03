@@ -1495,6 +1495,14 @@ static int PickColor(RA* ra, int n, const bool* ok) {
   if (best >= 0) {
     return best;
   }
+  if (ra->desc->preferred_key != NULL && node->inst != NULL) {
+    int key = ra->desc->preferred_key(node->inst);
+    int index = key >= 0 && key < TARGET_RA_FIXED_KEYS ? ra->key_index[key] : -1;
+    if (index >= 0 && index < rc->num_regs && rc->regs[index] == key &&
+        ok[index]) {
+      return key;
+    }
+  }
   for (int r = 0; r < rc->num_regs; r++) {
     if (ok[r]) {
       return rc->regs[r];
