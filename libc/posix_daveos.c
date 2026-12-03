@@ -1391,6 +1391,28 @@ int tcsetattr(int fd, int actions, const struct termios* termios_p) {
   return DaveosIoctl(fd, request, (void*)termios_p);
 }
 
+int fsync(int fd) { return Fail(syscall(SYS_fsync, fd)); }
+
+int fdatasync(int fd) { return Fail(syscall(SYS_fdatasync, fd)); }
+
+void sync(void) { (void)syscall(SYS_sync); }
+
+int truncate(const char* path, off_t length) {
+  return Fail(syscall(SYS_truncate, path, (long)length));
+}
+
+int posix_fadvise(int fd, off_t offset, off_t len, int advice) {
+  long r = syscall(SYS_fadvise64, fd, (long)offset, (long)len, advice);
+  if (r < 0) return (int)(-r);
+  return 0;
+}
+
+int posix_fallocate(int fd, off_t offset, off_t len) {
+  long r = syscall(SYS_fallocate, fd, 0, (long)offset, (long)len);
+  if (r < 0) return (int)(-r);
+  return 0;
+}
+
 void cfmakeraw(struct termios* t) {
   t->c_iflag &= ~(IGNBRK | BRKINT | PARMRK | ISTRIP | INLCR | IGNCR | ICRNL |
                   IXON);

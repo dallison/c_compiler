@@ -204,10 +204,21 @@ struct flock {
 #ifdef __cplusplus
 extern "C" {
 #endif
+#ifndef POSIX_FADV_NORMAL
+#define POSIX_FADV_NORMAL 0
+#define POSIX_FADV_RANDOM 1
+#define POSIX_FADV_SEQUENTIAL 2
+#define POSIX_FADV_WILLNEED 3
+#define POSIX_FADV_DONTNEED 4
+#define POSIX_FADV_NOREUSE 5
+#endif
+
 int open(const char* filename, int mode, ...);
 int openat(int dirfd, const char* filename, int mode, ...);
 int close(int fd);
 int fcntl(int fd, int cmd, ...);
+int posix_fadvise(int fd, off_t offset, off_t len, int advice);
+int posix_fallocate(int fd, off_t offset, off_t len);
 
 #ifdef __cplusplus
 }
