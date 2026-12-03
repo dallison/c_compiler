@@ -115,6 +115,14 @@ ssize_t recvmsg(int sockfd, struct msghdr* msg, int flags) {
   return (ssize_t)FailLong(syscall(SYS_RECVMSG, sockfd, msg, flags));
 }
 
+ssize_t readv(int fd, const struct iovec* iov, int iovcnt) {
+  return (ssize_t)FailLong(syscall(SYS_readv, fd, iov, iovcnt));
+}
+
+ssize_t writev(int fd, const struct iovec* iov, int iovcnt) {
+  return (ssize_t)FailLong(syscall(SYS_writev, fd, iov, iovcnt));
+}
+
 int shutdown(int sockfd, int how) {
   return Fail(syscall(SYS_SHUTDOWN, sockfd, how));
 }
