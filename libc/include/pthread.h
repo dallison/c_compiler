@@ -81,6 +81,8 @@ typedef struct {
   pthread_t writer;
 } pthread_rwlock_t;
 
+#define PTHREAD_RWLOCK_INITIALIZER {0, 0, 0}
+
 typedef struct {
   int dummy;
 } pthread_rwlockattr_t;
@@ -148,6 +150,10 @@ int pthread_attr_setguardsize(pthread_attr_t*, size_t);
 int pthread_create(pthread_t*, const pthread_attr_t*, void* (*)(void*), void*);
 int pthread_join(pthread_t, void**);
 int pthread_detach(pthread_t);
+#if !defined(__DAVECC_NATIVE_DARWIN__)
+int pthread_kill(pthread_t, int);
+int pthread_mutex_timedlock(pthread_mutex_t*, const struct timespec*);
+#endif
 #ifdef __cplusplus
 [[noreturn]] void pthread_exit(void*);
 #else

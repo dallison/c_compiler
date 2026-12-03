@@ -1682,10 +1682,223 @@ int pthread_cond_wait(pthread_cond_t* cond, pthread_mutex_t* mutex) {
   return pthread_mutex_lock(mutex);
 }
 
+int pthread_mutex_timedlock(pthread_mutex_t* mutex,
+                            const struct timespec* deadline) {
+  if (mutex == NULL || deadline == NULL || deadline->tv_nsec < 0 ||
+      deadline->tv_nsec >= 1000000000) {
+    return EINVAL;
+  }
+  long long abs_us = TimespecToMicroseconds(deadline);
+  for (;;) {
+    unsigned int expected = 0;
+    if (__atomic_compare_exchange_n(&mutex->state, &expected, 1, 0, 2, 0)) {
+      mutex->owner = (pthread_t)thrd_current();
+      return 0;
+    }
+    long long now = __davecc_realtime_time_us();
+    if (now >= abs_us) return ETIMEDOUT;
+#if defined(__DAVECC_HAS_GUEST_THREADS__)
+    unsigned int locked = 1;
+    int waited = __davecc_addr_wait(&mutex->state, &locked, sizeof(locked),
+                                    abs_us - now);
+    if (waited == thrd_error) return EINVAL;
+    if (waited == thrd_timedout) return ETIMEDOUT;
+#else
+    thrd_yield();
+#endif
+  }
+}
+
 int pthread_cond_timedwait(pthread_cond_t* cond, pthread_mutex_t* mutex,
                            const struct timespec* deadline) {
-  (void)deadline;
-  return pthread_cond_wait(cond, mutex);
+  if (cond == NULL || mutex == NULL || deadline == NULL ||
+      deadline->tv_nsec < 0 || deadline->tv_nsec >= 1000000000) {
+    return EINVAL;
+  }
+  unsigned int seen = __atomic_load_n(&cond->generation, 2);
+  pthread_mutex_unlock(mutex);
+  long long abs_us = TimespecToMicroseconds(deadline);
+  long long now = __davecc_realtime_time_us();
+  long long wait_us = abs_us > now ? abs_us - now : 0;
+#if defined(__DAVECC_HAS_GUEST_THREADS__)
+  int waited =
+      __davecc_addr_wait(&cond->generation, &seen, sizeof(seen), wait_us);
+#else
+  int waited = thrd_success;
+  while (__atomic_load_n(&cond->generation, 0) == seen) {
+    if (__davecc_realtime_time_us() >= abs_us) {
+      waited = thrd_timedout;
+      break;
+    }
+    thrd_yield();
+  }
+#endif
+  int locked = pthread_mutex_lock(mutex);
+  if (locked != 0) return locked;
+  if (waited == thrd_timedout &&
+      __atomic_load_n(&cond->generation, 2) == seen) {
+    return ETIMEDOUT;
+  }
+  if (waited == thrd_error) return EINVAL;
+  return 0;
+}
+
+int pthread_kill(pthread_t thread, int sig) {
+#if defined(__DAVECC_DAVEOS__)
+  if (thread == 0) return ESRCH;
+  long rc = syscall(SYS_tgkill, syscall(SYS_getpid), (long)thread, sig);
+  return rc < 0 ? (int)-rc : 0;
+#elif defined(__DAVECC_HAS_NATIVE_THREADS__)
+  if (thread == 0) return ESRCH;
+  LinuxThread* thr = (LinuxThread*)(uintptr_t)thread;
+  long rc = syscall(SYS_tgkill, syscall(SYS_getpid),
+                    (long)__atomic_load_n(&thr->tid, 2), sig);
+  return rc < 0 ? (int)-rc : 0;
+#else
+  (void)thread;
+  (void)sig;
+  return ENOTSUP;
+#endif
+}
+
+int pthread_once(pthread_once_t* once, void (*init)(void)) {
+  if (once == NULL || init == NULL) return EINVAL;
+  for (;;) {
+    unsigned int state = __atomic_load_n((unsigned int*)once, 2);
+    if (state == 2) return 0;
+    if (state == 0) {
+      unsigned int expected = 0;
+      if (__atomic_compare_exchange_n((unsigned int*)once, &expected, 1, 0, 2,
+                                      0)) {
+        init();
+        __atomic_store_n((unsigned int*)once, 2, 3);
+#if defined(__DAVECC_HAS_GUEST_THREADS__)
+        (void)__davecc_addr_wake(once, 1);
+#endif
+        return 0;
+      }
+      continue;
+    }
+#if defined(__DAVECC_HAS_GUEST_THREADS__)
+    unsigned int initializing = 1;
+    if (__davecc_addr_wait(once, &initializing, sizeof(initializing), -1) ==
+        thrd_error) {
+      return EAGAIN;
+    }
+#else
+    thrd_yield();
+#endif
+  }
+}
+
+/* state: bits 0..29 reader count, bit 30 writer-waiting, bit 31 writer. */
+enum {
+  kRwWriter = 0x80000000u,
+  kRwWaiters = 0x40000000u,
+  kRwReaders = 0x3fffffffu
+};
+
+static int RwAcquire(pthread_rwlock_t* lock, int write, int block) {
+  if (lock == NULL) return EINVAL;
+  pthread_t self = (pthread_t)thrd_current();
+  if (lock->writer == self) return EDEADLK;
+  for (;;) {
+    unsigned int state = __atomic_load_n(&lock->state, 2);
+    if (write) {
+      if ((state & (kRwWriter | kRwReaders)) == 0) {
+        unsigned int next = kRwWriter | (state & kRwWaiters);
+        if (__atomic_compare_exchange_n(&lock->state, &state, next, 0, 2, 0)) {
+          lock->writer = self;
+          return 0;
+        }
+        continue;
+      }
+    } else if ((state & (kRwWriter | kRwWaiters)) == 0 &&
+               (state & kRwReaders) < kRwReaders) {
+      if (__atomic_compare_exchange_n(&lock->state, &state, state + 1, 0, 2,
+                                      0)) {
+        (void)__atomic_fetch_add(&lock->readers, 1, 0);
+        return 0;
+      }
+      continue;
+    }
+    if (!block) return EBUSY;
+    if (write && (state & kRwWaiters) == 0) {
+      (void)__atomic_compare_exchange_n(&lock->state, &state,
+                                        state | kRwWaiters, 0, 2, 0);
+    }
+#if defined(__DAVECC_HAS_GUEST_THREADS__)
+    unsigned int seen = __atomic_load_n(&lock->state, 2);
+    if (__davecc_addr_wait(&lock->state, &seen, sizeof(seen), -1) ==
+        thrd_error) {
+      return EINVAL;
+    }
+#else
+    thrd_yield();
+#endif
+  }
+}
+
+int pthread_rwlock_init(pthread_rwlock_t* lock,
+                        const pthread_rwlockattr_t* attr) {
+  (void)attr;
+  if (lock == NULL) return EINVAL;
+  lock->state = 0;
+  lock->readers = 0;
+  lock->writer = 0;
+  return 0;
+}
+
+int pthread_rwlock_destroy(pthread_rwlock_t* lock) {
+  if (lock == NULL) return EINVAL;
+  unsigned int state = __atomic_load_n(&lock->state, 2);
+  if ((state & (kRwWriter | kRwReaders)) != 0) return EBUSY;
+  return 0;
+}
+
+int pthread_rwlock_rdlock(pthread_rwlock_t* lock) {
+  return RwAcquire(lock, 0, 1);
+}
+
+int pthread_rwlock_wrlock(pthread_rwlock_t* lock) {
+  return RwAcquire(lock, 1, 1);
+}
+
+int pthread_rwlock_tryrdlock(pthread_rwlock_t* lock) {
+  return RwAcquire(lock, 0, 0);
+}
+
+int pthread_rwlock_trywrlock(pthread_rwlock_t* lock) {
+  return RwAcquire(lock, 1, 0);
+}
+
+int pthread_rwlock_unlock(pthread_rwlock_t* lock) {
+  if (lock == NULL) return EINVAL;
+  pthread_t self = (pthread_t)thrd_current();
+  unsigned int state = __atomic_load_n(&lock->state, 2);
+  if ((state & kRwWriter) != 0) {
+    if (lock->writer != self) return EPERM;
+    lock->writer = 0;
+    __atomic_store_n(&lock->state, 0, 3);
+#if defined(__DAVECC_HAS_GUEST_THREADS__)
+    (void)__davecc_addr_wake(&lock->state, 1);
+#endif
+    return 0;
+  }
+  for (;;) {
+    state = __atomic_load_n(&lock->state, 2);
+    if ((state & kRwReaders) == 0 || (state & kRwWriter) != 0) return EPERM;
+    if (__atomic_compare_exchange_n(&lock->state, &state, state - 1, 0, 2,
+                                    0)) {
+      (void)__atomic_fetch_sub(&lock->readers, 1, 0);
+#if defined(__DAVECC_HAS_GUEST_THREADS__)
+      if (((state - 1) & kRwReaders) == 0) {
+        (void)__davecc_addr_wake(&lock->state, 1);
+      }
+#endif
+      return 0;
+    }
+  }
 }
 
 int sem_init(sem_t* sem, int shared, unsigned int value) {
