@@ -871,18 +871,13 @@ int isatty(int fd) {
 }
 
 ssize_t pread(int fd, void* buffer, size_t size, off_t offset) {
-  off_t cur = lseek(fd, 0, SEEK_CUR);
-  if (cur < 0) {
-    return -1;
-  }
-  if (lseek(fd, offset, SEEK_SET) < 0) {
-    return -1;
-  }
-  ssize_t n = read(fd, buffer, size);
-  int saved = errno;
-  (void)lseek(fd, cur, SEEK_SET);
-  errno = saved;
-  return n;
+  return (ssize_t)FailErrno(syscall(SYS_pread64, (long)fd, buffer, (long)size,
+                                    (long)offset));
+}
+
+ssize_t pwrite(int fd, const void* buffer, size_t size, off_t offset) {
+  return (ssize_t)FailErrno(syscall(SYS_pwrite64, (long)fd, buffer, (long)size,
+                                    (long)offset));
 }
 
 unsigned sleep(unsigned seconds) {

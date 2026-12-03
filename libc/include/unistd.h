@@ -716,6 +716,7 @@ extern long    lseek(int fd, long offset, int whence);
 extern int    pipe(int *fildes);
 extern int    pipe2(int *fildes, int flags);
 extern ssize_t pread(int fd, void *buf, size_t size, off_t offset);
+extern ssize_t pwrite(int fd, const void *buf, size_t size, off_t offset);
 extern ssize_t read(int fd, void *buf, size_t size);
 extern ssize_t readlink(const char* path, char* buffer, size_t size);
 extern int    link(const char* target, const char* linkpath);

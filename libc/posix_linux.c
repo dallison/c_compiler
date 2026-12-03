@@ -40,6 +40,15 @@ ssize_t pread(int fd, void* buffer, size_t size, off_t offset) {
 #endif
 }
 
+ssize_t pwrite(int fd, const void* buffer, size_t size, off_t offset) {
+#if defined(__arm__)
+  return (ssize_t)syscall(SYS_pwrite64, fd, buffer, size, 0,
+                          (long)offset, offset < 0 ? -1L : 0L);
+#else
+  return (ssize_t)syscall(SYS_pwrite64, fd, buffer, size, offset, 0, 0);
+#endif
+}
+
 pid_t fork(void) {
   return (pid_t)syscall(SYS_clone, 17, 0, 0, 0, 0, 0);
 }
@@ -155,6 +164,15 @@ int mprotect(const void* address, size_t length, int protection) {
 }
 
 ssize_t pread(int fd, void* buffer, size_t size, off_t offset) {
+  (void)fd;
+  (void)buffer;
+  (void)size;
+  (void)offset;
+  errno = ENOSYS;
+  return -1;
+}
+
+ssize_t pwrite(int fd, const void* buffer, size_t size, off_t offset) {
   (void)fd;
   (void)buffer;
   (void)size;
