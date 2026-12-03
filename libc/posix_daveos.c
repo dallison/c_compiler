@@ -42,23 +42,23 @@
 #include <davecc_daveos_syscalls.h>
 #include <vdso_daveos.h>
 
-/* Negative errno (-DAVEOS_E*, e.g. -EINTR) in x0; bare -1 means EIO. */
+/* Negative errno in x0. DAVEOS_ENOENT is 1, so -1 is ENOENT. */
 static int Fail(long result) {
   if (result >= 0) return (int)result;
-  errno = result == -1 ? EIO : (int)-result;
+  errno = (int)-result;
   return -1;
 }
 
 static long FailLong(long result) {
   if (result >= 0) return result;
-  errno = result == -1 ? EIO : (int)-result;
+  errno = (int)-result;
   return -1;
 }
 
-/* Calls that return -errno (DAVEOS_E*) in x0; -1 alone means EIO. */
+/* Calls that return -errno (DAVEOS_E*) in x0. -1 is ENOENT. */
 static long FailErrno(long result) {
   if (result >= 0) return result;
-  errno = result == -1 ? EIO : (int)-result;
+  errno = (int)-result;
   return -1;
 }
 
@@ -207,8 +207,7 @@ int sigaction(int signal_number, const struct sigaction* action,
                         action != NULL ? &neu : (void*)0,
                         old_action != NULL ? &old : (void*)0);
   if (result < 0) {
-    errno = EIO;
-    return -1;
+    return Fail(result);
   }
   if (old_action != NULL) {
     memset(old_action, 0, sizeof(*old_action));
@@ -226,8 +225,7 @@ int pthread_sigmask(int how, const sigset_t* set, sigset_t* oldset) {
                         set != NULL ? &neu : (void*)0,
                         oldset != NULL ? &old : (void*)0);
   if (result < 0) {
-    errno = EIO;
-    return -1;
+    return Fail(result);
   }
   if (oldset != NULL) {
     *oldset = DaveToSigset(old);
@@ -331,7 +329,7 @@ int select(int nfds, fd_set* readfds, fd_set* writefds, fd_set* exceptfds,
               writefds != NULL ? &w : (void*)0,
               exceptfds != NULL ? &e : (void*)0, timeout);
   if (result < 0) {
-    errno = result == -1 ? EIO : (int)-result;
+    errno = (int)-result;
     return -1;
   }
   if (readfds != NULL) {
@@ -592,7 +590,7 @@ int reboot(int magic1, int magic2, int cmd) {
 void* sbrk(long increment) {
   long cur = syscall(SYS_brk, 0);
   if (cur < 0) {
-    errno = ENOMEM;
+    errno = (int)-cur;
     return (void*)-1;
   }
   if (increment == 0) {
@@ -601,7 +599,7 @@ void* sbrk(long increment) {
   long neu =
       syscall(SYS_brk, (long)((uintptr_t)cur + (uintptr_t)increment));
   if (neu < 0) {
-    errno = ENOMEM;
+    errno = (int)-neu;
     return (void*)-1;
   }
   return (void*)(uintptr_t)cur;
@@ -613,8 +611,8 @@ void* mmap(void* address, size_t length, int protection, int flags, int fd,
   long result = syscall(SYS_MMAP, address, length, protection, flags, fd,
                         (long)offset);
   if (result < 0) {
-    /* Kernel: -DAVEOS_E* (e.g. EEXIST for MAP_FIXED_NOREPLACE); bare -1 is EIO. */
-    errno = result == -1 ? EIO : (int)-result;
+    /* Kernel: -DAVEOS_E*. -1 is ENOENT because DAVEOS_ENOENT is 1. */
+    errno = (int)-result;
     return MAP_FAILED;
   }
   return (void*)(uintptr_t)result;
@@ -657,8 +655,7 @@ int prlimit(pid_t pid, int resource, const struct rlimit* new_limit,
               new_limit != NULL ? &neu : (void*)0,
               old_limit != NULL ? &old : (void*)0);
   if (result < 0) {
-    errno = EINVAL;
-    return -1;
+    return Fail(result);
   }
   if (old_limit != NULL) {
     old_limit->rlim_cur = (rlim_t)old.soft;
@@ -840,8 +837,9 @@ static long sysconf_rlimit_soft(int resource, long fallback) {
 
 static long sysconf_meminfo(int which) {
   struct daveos_meminfo info;
-  if (syscall(DAVEOS_SYS_GETMEMINFO, &info) < 0) {
-    errno = EIO;
+  long mem = syscall(DAVEOS_SYS_GETMEMINFO, &info);
+  if (mem < 0) {
+    errno = (int)-mem;
     return -1;
   }
   if (which == 0) {
@@ -964,11 +962,11 @@ int isatty(int fd) {
     uint16_t xpixel;
     uint16_t ypixel;
   } window;
-  if (syscall(SYS_ioctl, (long)fd, (long)DAVEOS_TIOCGWINSZ, &window) ==
-      0) {
+  long rc = syscall(SYS_ioctl, (long)fd, (long)DAVEOS_TIOCGWINSZ, &window);
+  if (rc == 0) {
     return 1;
   }
-  errno = ENOTTY;
+  errno = rc < 0 ? (int)-rc : ENOTTY;
   return 0;
 }
 
@@ -1034,8 +1032,9 @@ static int Unsupported(void) {
 /* Pseudo terminals. The kernel gives each master a slave index (TIOCGPTN);
  * the slave is /dev/pts/<index>. */
 static int DaveosIoctl(int fd, unsigned long request, void* arg) {
-  if (syscall(SYS_ioctl, (long)fd, (long)request, arg) < 0) {
-    errno = ENOTTY;
+  long rc = syscall(SYS_ioctl, (long)fd, (long)request, arg);
+  if (rc < 0) {
+    errno = (int)-rc;
     return -1;
   }
   return 0;

@@ -16,9 +16,9 @@ ssize_t read(int fd, char* buffer, size_t len) {
 #elif defined(__DAVECC_DAVEOS__)
 ssize_t read(int fd, char* buffer, size_t len) {
   long result = syscall(SYS_READ, fd, buffer, len);
-  /* Kernel: -DAVEOS_E* (e.g. EAGAIN on O_NONBLOCK); bare -1 is EIO. */
+  /* Kernel: -DAVEOS_E*. -1 is ENOENT because DAVEOS_ENOENT is 1. */
   if (result < 0) {
-    errno = result == -1 ? EIO : (int)-result;
+    errno = (int)-result;
     return -1;
   }
   return result;

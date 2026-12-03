@@ -304,6 +304,21 @@ char* if_indextoname(unsigned int index, char* name) {
   return NULL;
 }
 
+#if defined(__DAVECC_DAVEOS__)
+/* Pass the kernel errno through. |inval_errno| replaces anything except
+ * EFAULT, so TIOCSCTTY can stay EPERM while a bad pointer stays EFAULT. */
+static int IoctlResult(long rc, int inval_errno) {
+  if (rc >= 0) return 0;
+  int err = (int)-rc;
+  if (inval_errno != 0 && err != EFAULT) {
+    errno = inval_errno;
+  } else {
+    errno = err;
+  }
+  return -1;
+}
+#endif
+
 int ioctl(int fd, unsigned long request, ...) {
   if (request == FIONBIO || request == FIONREAD) {
     /* Kernel: FIONBIO sets O_NONBLOCK on the open file; FIONREAD writes the
@@ -316,9 +331,14 @@ int ioctl(int fd, unsigned long request, ...) {
       errno = EFAULT;
       return -1;
     }
-    if (syscall(SYS_ioctl, fd, (long)request, value) < 0) {
+    long rc = syscall(SYS_ioctl, fd, (long)request, value);
+    if (rc < 0) {
+#if defined(__DAVECC_DAVEOS__)
+      return IoctlResult(rc, 0);
+#else
       errno = ENOTTY;
       return -1;
+#endif
     }
     return 0;
   }
@@ -332,9 +352,9 @@ int ioctl(int fd, unsigned long request, ...) {
       return -1;
     }
 #if defined(__DAVECC_DAVEOS__)
-    if (syscall(SYS_ioctl, fd, (long)TIOCGWINSZ, window) < 0) {
-      errno = ENOTTY;
-      return -1;
+    long rc = syscall(SYS_ioctl, fd, (long)TIOCGWINSZ, window);
+    if (rc < 0) {
+      return IoctlResult(rc, 0);
     }
 #else
     (void)fd;
@@ -355,17 +375,16 @@ int ioctl(int fd, unsigned long request, ...) {
       errno = EFAULT;
       return -1;
     }
-    if (syscall(SYS_ioctl, fd, (long)TIOCSWINSZ, window) < 0) {
-      errno = ENOTTY;
-      return -1;
+    long rc = syscall(SYS_ioctl, fd, (long)TIOCSWINSZ, window);
+    if (rc < 0) {
+      return IoctlResult(rc, 0);
     }
     return 0;
   }
   if (request == TIOCSCTTY) {
     long rc = syscall(SYS_ioctl, fd, (long)TIOCSCTTY, 0);
     if (rc < 0) {
-      errno = EPERM;
-      return -1;
+      return IoctlResult(rc, EPERM);
     }
     return 0;
   }
@@ -378,9 +397,9 @@ int ioctl(int fd, unsigned long request, ...) {
       errno = EFAULT;
       return -1;
     }
-    if (syscall(SYS_ioctl, fd, (long)TIOCGPGRP, pg) < 0) {
-      errno = ENOTTY;
-      return -1;
+    long rc = syscall(SYS_ioctl, fd, (long)TIOCGPGRP, pg);
+    if (rc < 0) {
+      return IoctlResult(rc, 0);
     }
     return 0;
   }
@@ -393,9 +412,9 @@ int ioctl(int fd, unsigned long request, ...) {
       errno = EFAULT;
       return -1;
     }
-    if (syscall(SYS_ioctl, fd, (long)TIOCSPGRP, pg) < 0) {
-      errno = EPERM;
-      return -1;
+    long rc = syscall(SYS_ioctl, fd, (long)TIOCSPGRP, pg);
+    if (rc < 0) {
+      return IoctlResult(rc, EPERM);
     }
     return 0;
   }
