@@ -5,12 +5,14 @@ struct sched_param {
   int sched_priority;
 };
 
+#ifndef SCHED_OTHER
 #define SCHED_OTHER 0
 #define SCHED_FIFO 1
 #define SCHED_RR 2
 #define SCHED_BATCH 3
 #define SCHED_IDLE 5
 #define SCHED_RESET_ON_FORK 0x40000000
+#endif
 
 #define CPU_SETSIZE 1024
 typedef struct {
@@ -67,6 +69,7 @@ extern "C" {
 int sched_getcpu(void);
 int sched_yield(void);
 int sched_setscheduler(int pid, int policy, const struct sched_param* param);
+int sched_getscheduler(int pid);
 int sched_setaffinity(int pid, unsigned long cpusetsize, const cpu_set_t* mask);
 int sched_getaffinity(int pid, unsigned long cpusetsize, cpu_set_t* mask);
 

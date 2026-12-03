@@ -1022,10 +1022,16 @@ int prctl(int option, unsigned long arg2, unsigned long arg3,
 }
 
 int sched_setscheduler(int pid, int policy, const struct sched_param* param) {
-  (void)pid;
-  (void)policy;
-  (void)param;
-  return Unsupported();
+  if (param == NULL) {
+    errno = EINVAL;
+    return -1;
+  }
+  return (int)FailErrno(syscall(SYS_sched_setscheduler, (long)pid, (long)policy,
+                                param));
+}
+
+int sched_getscheduler(int pid) {
+  return (int)FailErrno(syscall(SYS_sched_getscheduler, (long)pid));
 }
 
 int sched_setaffinity(int pid, unsigned long cpusetsize, const cpu_set_t* mask) {
