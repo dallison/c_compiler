@@ -61,6 +61,11 @@ typedef struct ucontext_t {
   sigset_t uc_sigmask;
   mcontext_t uc_mcontext;
 } ucontext_t;
+
+int getcontext(ucontext_t* ucp);
+int setcontext(const ucontext_t* ucp);
+void makecontext(ucontext_t* ucp, void (*func)(void), int argc, ...);
+int swapcontext(ucontext_t* oucp, const ucontext_t* ucp);
 #else
 typedef struct {
   unsigned long __opaque[64];
@@ -73,6 +78,11 @@ typedef struct ucontext_t {
   mcontext_t uc_mcontext;
   sigset_t uc_sigmask;
 } ucontext_t;
+
+int getcontext(ucontext_t* ucp);
+int setcontext(const ucontext_t* ucp);
+void makecontext(ucontext_t* ucp, void (*func)(void), int argc, ...);
+int swapcontext(ucontext_t* oucp, const ucontext_t* ucp);
 #endif
 #endif  // __DAVECC_NATIVE_DARWIN__
 

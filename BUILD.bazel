@@ -2794,6 +2794,7 @@ genrule(
         "aarch64 support/*.s",
     ]) + [
         "libc/guest_heap.c",
+        "libc/ucontext.c",
     ],
     outs = ["libc/libcdaveos.a"],
     # Host tools in exec cfg so a DaveOS --platforms build does not try to
@@ -2826,6 +2827,7 @@ runtime_srcs=(
   "aarch64 support/longjmp.s"
   "aarch64 support/setjmp.s"
   "aarch64 support/daveos_syscall.s"
+  "aarch64 support/ucontext.s"
 )
 
 for src in "$${runtime_srcs[@]}"; do
@@ -2918,6 +2920,7 @@ libc_srcs=(
   "libc/posix_daveos.c"
   "libc/posix_spawn.c"
   "libc/vdso_daveos.c"
+  "libc/ucontext.c"
   "libc/regex.c"
   "libc/glob.c"
   "libc/printf.c"
@@ -4109,6 +4112,7 @@ guest_libc_shared(
         "aarch64 support/longjmp.s",
         "aarch64 support/setjmp.s",
         "aarch64 support/daveos_syscall.s",
+        "aarch64 support/ucontext.s",
     ],
     libc_srcs = LIBC_SRCS,
     libc_cxx_srcs = LIBC_CXX_SRCS,
@@ -4122,6 +4126,7 @@ guest_libc_shared(
     extra_c = [
         "libc/guest_heap.c",
         "libc/glibc_start.c",
+        "libc/ucontext.c",
     ],
     shared_keep_crt = True,
     shared_tls_model = "global-dynamic",
