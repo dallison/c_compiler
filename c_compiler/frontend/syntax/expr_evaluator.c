@@ -1041,9 +1041,11 @@ case AST_OP(ast_op): \
       if (c->kind == kCastBit) {
         return ConstexprEvaluateBitCastAsInteger(ctx, node, result);
       }
-      // A string literal converted to bool or another integer is non-null.
+      // A string literal converted to bool is non-null. Any other integer
+      // conversion yields the literal's address, which is not a compile-time
+      // integer (`(long)"abc"` must not fold to 1); leave it to codegen.
       if (c->expr != NULL && IsStringLiteral(c->expr) &&
-          (c->cast_type == NULL || TypeIsIntegral(c->cast_type))) {
+          c->cast_type != NULL && TypeIsBool(c->cast_type)) {
         *result = 1;
         return true;
       }

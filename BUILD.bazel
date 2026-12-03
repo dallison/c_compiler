@@ -5135,6 +5135,13 @@ sh_test(
 )
 
 sh_test(
+    name = "string_literal_int_cast_test",
+    srcs = ["tests/string_literal_int_cast_test.sh"],
+    args = ["$(rootpath :davecc)"],
+    data = [":davecc"],
+)
+
+sh_test(
     name = "aarch64_equ_immediate_test",
     srcs = ["tests/aarch64_equ_immediate_test.sh"],
     args = [
