@@ -59,6 +59,9 @@ bool MemberPointerConvertValue(TypeRecord* from_type, TypeRecord* to_type,
 
 bool MemberPointerTryEvaluateConstant(ASTNode* node, TypeRecord* type,
                                       MemberPointerValue* out);
+// Defined in constexpr.c: the value of a data member pointer stored in a
+// constexpr object, read through an object access expression.
+bool ConstexprMemberDataPointerObjectRead(ASTNode* node, MemberPointerValue* out);
 StructMember* MemberPointerReferencedMember(ASTNode* node);
 
 void MemberPointerEmitStaticInitializers(TypeRecord* type,

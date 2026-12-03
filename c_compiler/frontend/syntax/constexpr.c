@@ -4894,6 +4894,31 @@ bool EvaluateInt128Constant(ASTNode* node, int64_t* lo, int64_t* hi) {
   return true;
 }
 
+// A data member pointer stored in a constexpr object, read through an object
+// access such as `bindings[i].reg`, folds to the value in that slot.  The slot
+// holds the same encoding as `MemberPointerValue`: the offset in `ivalue` and
+// the adjustment in `ihi`.  Data member pointers have no function symbol.
+bool ConstexprMemberDataPointerObjectRead(ASTNode* node, MemberPointerValue* out) {
+  if (node == NULL || out == NULL) {
+    return false;
+  }
+  ConstEvalContext ctx;
+  ConstEvalContextInit(&ctx);
+  ConstexprValue slot = {0};
+  bool ok = EvaluateConstexprObjectAccess(&ctx, node, &slot) &&
+            slot.state == kValueStateValid && !slot.is_object &&
+            !slot.is_address;
+  ConstEvalContextDestruct(&ctx);
+  if (!ok) {
+    return false;
+  }
+  *out = (MemberPointerValue){
+      .ptr = slot.ivalue,
+      .adj = slot.ihi,
+  };
+  return true;
+}
+
 static bool EvaluateConstexprMemberPointer(ASTNode* node, TypeRecord* type,
                                            ConstexprValue* result) {
   MemberPointerValue value;
@@ -4903,8 +4928,11 @@ static bool EvaluateConstexprMemberPointer(ASTNode* node, TypeRecord* type,
     expr = expr->op == AST_OP(cast) ? ((CastASTNode*)expr)->expr
                                     : ((ExpressionInitializerASTNode*)expr)->expr;
   }
+  // A member-pointer-typed number is an encoded member pointer, not a null
+  // pointer constant: `&S::a` at offset 0 is the number 0 of that type.
   bool is_null = expr != NULL && expr->op == AST_OP(number) &&
-                 ((ConstantASTNode*)expr)->value.ivalue == 0;
+                 ((ConstantASTNode*)expr)->value.ivalue == 0 &&
+                 !(expr->type != NULL && TypeIsMemberPointer(expr->type));
   bool got = is_null ? MemberPointerEncodeNull(type, &value)
                      : MemberPointerTryEvaluateConstant(node, type, &value);
   if (!got) {
@@ -6688,8 +6716,8 @@ static bool EvaluateConstexprInitializer(ConstEvalContext* ctx,
     return EvaluateConstexprValue(ctx, initializer, type, result);
   }
   if (TypeIsIntegral(type) || TypeIsFloatingPoint(type) ||
-      TypeIsPointer(type) || TypeIsReference(type) ||
-      TypeIsReflection(type)) {
+      TypeIsPointer(type) || TypeIsMemberPointer(type) ||
+      TypeIsReference(type) || TypeIsReflection(type)) {
     // A brace element of a constexpr aggregate is not analyzed with the
     // variable (`SemanticAnalyzeVariableDefinition` leaves object
     // initializers for this interpreter).  `offsetof` is

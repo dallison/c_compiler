@@ -471,6 +471,12 @@ bool MemberPointerTryEvaluateConstant(struct ASTNode* node, TypeRecord* type,
     }
     return MemberPointerConvertValue(from_type, type, &inner, out);
   }
+  // A data member pointer read from a constexpr object (`bindings[i].reg`).
+  if ((node->op == AST_OP(dot) || node->op == AST_OP(arrow) ||
+       node->op == AST_OP(subscript)) &&
+      TypeIsMemberDataPointer(type)) {
+    return ConstexprMemberDataPointerObjectRead(node, out);
+  }
   return false;
 }
 
