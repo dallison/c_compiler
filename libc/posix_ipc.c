@@ -250,10 +250,16 @@ int dup2(int oldfd, int newfd) {
 }
 
 mode_t umask(mode_t mask) {
+#if defined(__DAVECC_DAVEOS__)
+  /* The kernel applies this mask to open and mkdir. The call returns the
+   * previous mask and does not fail. */
+  return (mode_t)syscall(SYS_umask, (unsigned)(mask & 0777));
+#else
   static mode_t current = 022;
   mode_t previous = current;
   current = mask & 0777;
   return previous;
+#endif
 }
 
 #if !defined(__DAVECC_DAVEOS__)
