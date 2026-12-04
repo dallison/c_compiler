@@ -319,7 +319,75 @@ def parse_debug_line(blob):
         pass
     if not files:
         raise ValueError(".debug_line file table is empty")
-    return files
+    cur.offset = header_start + header_length
+    return files, run_line_program(cur, 4 + unit_length, min_ins, line_base,
+                                   line_range, opcode_base)
+
+
+def run_line_program(cur, end, min_ins, line_base, line_range, opcode_base):
+    """Returns the sequences of the line program as lists of (address, line),
+    each list ending with (end address, None) from DW_LNE_end_sequence."""
+    sequences = []
+    rows = []
+    address = 0
+    line = 1
+    while cur.offset < end:
+        op = cur.u8()
+        if op >= opcode_base:
+            adjusted = op - opcode_base
+            address += (adjusted // line_range) * min_ins
+            line += line_base + adjusted % line_range
+            rows.append((address, line))
+        elif op == 0:
+            length = cur.uleb()
+            sub = cur.u8()
+            if sub == DW_LNE_end_sequence:
+                rows.append((address, None))
+                sequences.append(rows)
+                rows = []
+                address = 0
+                line = 1
+            elif sub == DW_LNE_set_address:
+                address = int.from_bytes(cur.bytes(length - 1), "little")
+            else:
+                cur.bytes(length - 1)
+        elif op == 1:    # DW_LNS_copy
+            rows.append((address, line))
+        elif op == 2:    # DW_LNS_advance_pc
+            address += cur.uleb() * min_ins
+        elif op == 3:    # DW_LNS_advance_line
+            line += cur.sleb()
+        elif op in (4, 5, 12):  # set_file, set_column, set_isa
+            cur.uleb()
+        elif op == 8:    # DW_LNS_const_add_pc
+            address += ((255 - opcode_base) // line_range) * min_ins
+        elif op == 9:    # DW_LNS_fixed_advance_pc
+            address += cur.u16()
+    if rows:
+        raise ValueError(".debug_line ends inside a sequence")
+    return sequences
+
+
+def check_line_sequences(path, sequences, sections):
+    """A sequence ends at the first byte after its last instruction, so its
+    last row covers code.  The cases are assembled into .text alone."""
+    if not sequences:
+        raise ValueError("%s: .debug_line has no line sequence" % path)
+    text_size = len(sections.get(".text", b""))
+    for rows in sequences:
+        if len(rows) < 2:
+            raise ValueError("%s: a line sequence has no rows" % path)
+        end = rows[-1][0]
+        last_address, last_line = rows[-2]
+        if end <= last_address:
+            raise ValueError(
+                "%s: the line sequence ends at %#x, where its last row "
+                "(line %d) begins, so that row covers no code" %
+                (path, end, last_line))
+    if not any(rows[-1][0] == text_size for rows in sequences):
+        raise ValueError(
+            "%s: no line sequence ends at the end of .text (%#x): %s" %
+            (path, text_size, [hex(rows[-1][0]) for rows in sequences]))
 
 
 def check_object(path, expect_language):
@@ -332,7 +400,8 @@ def check_object(path, expect_language):
     debug_str = sections.get(".debug_str", b"")
     abbrevs = parse_abbrevs(sections[".debug_abbrev"])
     dies, address_size = parse_dies(sections[".debug_info"], abbrevs, debug_str)
-    files = parse_debug_line(sections[".debug_line"])
+    files, sequences = parse_debug_line(sections[".debug_line"])
+    check_line_sequences(path, sequences, sections)
     names = {}
     tags_by_name = {}
     for tag, values, parent in dies:

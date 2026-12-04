@@ -62,7 +62,12 @@ typedef struct {
 void DwarfInit(Dwarf* dwarf);
 void DwarfDestruct(Dwarf* dwarf);
 
-void DwarfBuildDebugLineContents(Dwarf* dwarf, Buffer* debug_line);
+// |section_sizes| holds the length of each of the object's |num_sections|
+// sections, indexed as LocationEntry.section is. A line sequence ends where
+// its section's contents do.
+void DwarfBuildDebugLineContents(Dwarf* dwarf, Buffer* debug_line,
+                                 const uint64_t* section_sizes,
+                                 size_t num_sections);
 void DwarfAddFile(Dwarf* dwarf, String* filename);
 void DwarfAddLocation(Dwarf* dwarf, int file, int line, int col, int section,
                       uint64_t address);

@@ -917,8 +917,20 @@ static void AddSections(AsmObject* object, ELFWriterFile* elf) {
       section->alignment = 1;
       align = false;
       ELFWriterSectionContentsInit(&section->contents, kSectionContentsBuffered);
+      // A line sequence ends where its section's contents end.
+      uint64_t* section_sizes =
+          malloc(sizeof(uint64_t) * (object->sections.length + 1));
+      for (size_t s = 0; s < object->sections.length; s++) {
+        AssemblerSection* other = object->sections.value.p[s];
+        section_sizes[s] =
+            other == section
+                ? 0
+                : ELFWriterSectionContentsGetLength(&other->contents);
+      }
       DwarfBuildDebugLineContents(&object->dwarf,
-                                  &section->contents.data.buffered);
+                                  &section->contents.data.buffered,
+                                  section_sizes, object->sections.length);
+      free(section_sizes);
     }
 
     if (align) {

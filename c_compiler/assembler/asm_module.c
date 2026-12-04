@@ -711,8 +711,12 @@ static void CacheSymbol(Assembler* assembler, const char* interned_name,
 static AssemblerSymbol* EnsureSymbol(Assembler* assembler, const char* name) {
   AssemblerSymbol* symbol = AsmModuleFindSymbol(assembler, name);
   if (symbol == NULL && assembler->object.pass == 1) {
+    // Local until a symbol directive says otherwise, as in the text
+    // assembler: a label that is referenced before its definition must not
+    // become a global definition.  A name that stays undefined is still
+    // written as a global reference.
     symbol = NewAssemblerSymbolWithStableName(name, 0, SYM_TYPE(none),
-                                              SYM_BIND(global), 0);
+                                              SYM_BIND(local), 0);
     AssemblerInsertSymbol(assembler, symbol);
     CacheSymbol(assembler, name, symbol);
   }

@@ -172,13 +172,62 @@ static void EmitDirectoriesInIndexOrder(Dwarf* dwarf, Buffer* debug_line) {
   }
 }
 
+// For each location, the address at which a sequence ending with it stops.
+// DW_LNE_end_sequence carries the address of the first byte after the
+// sequence's last instruction: that is where the section's contents end,
+// or where the same section's next location begins when the code of
+// another section was assembled in between. Ending the sequence at the
+// last row's own address would leave that row covering no code at all.
+static uint64_t* SequenceEndAddresses(Dwarf* dwarf,
+                                      const uint64_t* section_sizes,
+                                      size_t num_sections) {
+  size_t count = dwarf->locations.length;
+  uint64_t* ends = malloc(sizeof(uint64_t) * (count + 1));
+  // The location that follows in the same section, per section.
+  LocationEntry** next_in_section =
+      calloc(num_sections + 1, sizeof(LocationEntry*));
+  for (size_t i = count; i > 0; i--) {
+    LocationEntry* loc = dwarf->locations.value.p[i - 1];
+    uint64_t end = loc->address;
+    if (loc->section >= 0 && (size_t)loc->section < num_sections) {
+      if (section_sizes[loc->section] > end) {
+        end = section_sizes[loc->section];
+      }
+      LocationEntry* next = next_in_section[loc->section];
+      if (next != NULL && next->address >= loc->address &&
+          next->address < end) {
+        end = next->address;
+      }
+      next_in_section[loc->section] = loc;
+    }
+    ends[i - 1] = end;
+  }
+  free(next_in_section);
+  return ends;
+}
+
+static void EmitEndSequence(Dwarf* dwarf, Buffer* debug_line,
+                            const LocationEntry* last, uint64_t end_address) {
+  uint64_t address_diff =
+      (end_address - last->address) / dwarf->min_instruction_length;
+  if (address_diff != 0) {
+    BufferAppendByte(debug_line, DW_LNS(advance_pc));
+    WriteULEB128((uint32_t)address_diff, debug_line);
+  }
+  BufferAppendByte(debug_line, 0);
+  WriteULEB128(1, debug_line);
+  BufferAppendByte(debug_line, DW_LNE(end_sequence));
+}
+
 // Build the contents of the .debug_line section from the directory table
 // file table and locations held in the assembler.
 // This emits a DWARF4 32-bit debug_line section contents.
 // The reason for using 32 bit DWARF4 is that it is the recommended
 // mode unless 64 bit is needed.  I don't think we need 64 bit.
 // See http://www.dwarfstd.org/doc/DWARF4.pdf for details.
-void DwarfBuildDebugLineContents(Dwarf* dwarf, Buffer* debug_line) {
+void DwarfBuildDebugLineContents(Dwarf* dwarf, Buffer* debug_line,
+                                 const uint64_t* section_sizes,
+                                 size_t num_sections) {
   const int opcode_base = 13;
 
   // Space for the unit length.  This will be filled in when we know it.
@@ -248,6 +297,8 @@ void DwarfBuildDebugLineContents(Dwarf* dwarf, Buffer* debug_line) {
   // 3. Special opcode - opcode that changes both line number and address in a
   // single
   //                     byte.  Limited range of values allowed.
+  uint64_t* sequence_ends =
+      SequenceEndAddresses(dwarf, section_sizes, num_sections);
   LocationEntry* prev_loc = NULL;
   int current_file = 1;
   int current_column = 0;
@@ -258,9 +309,7 @@ void DwarfBuildDebugLineContents(Dwarf* dwarf, Buffer* debug_line) {
         loc->address < prev_loc->address;
     if (new_sequence) {
       if (prev_loc != NULL) {
-        BufferAppendByte(debug_line, 0);
-        WriteULEB128(1, debug_line);
-        BufferAppendByte(debug_line, DW_LNE(end_sequence));
+        EmitEndSequence(dwarf, debug_line, prev_loc, sequence_ends[i - 1]);
       }
       current_file = 1;
       current_column = 0;
@@ -311,14 +360,15 @@ void DwarfBuildDebugLineContents(Dwarf* dwarf, Buffer* debug_line) {
   }
 
   if (prev_loc != NULL) {
-    BufferAppendByte(debug_line, 0);
-    WriteULEB128(1, debug_line);
-    BufferAppendByte(debug_line, DW_LNE(end_sequence));
+    EmitEndSequence(dwarf, debug_line, prev_loc,
+                    sequence_ends[dwarf->locations.length - 1]);
   }
+  free(sequence_ends);
 
   // Now that we know the total length, we can write it into the buffer.
   uint32_t* unit_length = (uint32_t*)(debug_line->value);
   *unit_length = (uint32_t)debug_line->length -
                  4;  // Doesn't include unit_length field itself.
-  BufferAlignLength(debug_line, 8);
+  // No padding after the unit: a linker concatenates these sections, and a
+  // reader takes the bytes after one unit as the next unit's length.
 }
