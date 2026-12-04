@@ -73,6 +73,8 @@ struct daveos_thread_create {
 #define DAVEOS_SYS_SET_TP (DAVEOS_SYS_BASE + 54)
 #define DAVEOS_SYS_PING6 (DAVEOS_SYS_BASE + 55)
 #define DAVEOS_SYS_NETIF6 (DAVEOS_SYS_BASE + 56)
+/* x0 = user pointer to daveos_aio_req. Queues a positioned read or write. */
+#define DAVEOS_SYS_AIO (DAVEOS_SYS_BASE + 57)
 #define DAVEOS_SYS_MONOTONIC_TIME (DAVEOS_SYS_BASE + 37)
 #define DAVEOS_SYS_REALTIME_TIME (DAVEOS_SYS_BASE + 38)
 #define DAVEOS_SYS_STATFS (DAVEOS_SYS_BASE + 39)
@@ -107,6 +109,8 @@ struct daveos_thread_create {
 
 #define DAVEOS_NETIF_GET 0
 #define DAVEOS_NETIF_SET 1
+/* x1 = array of daveos_iflist, x2 = capacity. Returns the interface count. */
+#define DAVEOS_NETIF_LIST 2
 
 /* Linux-compatible clone / pidfd bits (DaveOS subset). */
 #define CLONE_PIDFD 0x1000
@@ -121,6 +125,30 @@ struct daveos_netif {
   unsigned netmask;
   unsigned gateway;
   unsigned flags; /* bit0 = configured/up */
+};
+
+/* One interface for DAVEOS_NETIF_LIST. Matches DaveOsIfList. */
+struct daveos_iflist {
+  char name[16];
+  int index;
+  unsigned flags;
+  unsigned addr;
+  unsigned netmask;
+  unsigned char addr6[16];
+  unsigned prefix6;
+  unsigned v6_on;
+};
+
+/* DAVEOS_SYS_AIO. state/error/result are user addresses of the aiocb words. */
+struct daveos_aio_req {
+  int fd;
+  int writing;
+  unsigned long long buf;
+  unsigned long long len;
+  unsigned long long off;
+  unsigned long long state;
+  unsigned long long error;
+  unsigned long long result;
 };
 
 /* Network-order IPv6. prefix_len is in bits. flags bit0 = configured. */

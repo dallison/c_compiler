@@ -161,6 +161,10 @@ struct sigevent {
   union sigval sigev_value;
   int sigev_signo;
   int sigev_notify;
+  /* Used when sigev_notify is SIGEV_THREAD. The kernel reads the prefix
+   * above; the function runs in this process. */
+  void (*sigev_notify_function)(union sigval);
+  void* sigev_notify_attributes;
 };
 
 #ifdef __cplusplus

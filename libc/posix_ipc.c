@@ -18,6 +18,7 @@
 #include <netdb.h>
 #include <sys/socket.h>
 #include <stdlib.h>
+#include <sys/poll.h>
 #include <sys/select.h>
 #include <unistd.h>
 
@@ -285,23 +286,166 @@ int dlclose(void* handle) {
 char* dlerror(void) { return (char*)"dynamic loading is not available"; }
 #endif
 
-int getifaddrs(struct ifaddrs** list) {
-  if (list != NULL) *list = NULL;
-  errno = ENOSYS;
-  return -1;
+#if defined(__DAVECC_DAVEOS__)
+struct IfNode {
+  struct ifaddrs ifa;
+  struct IfNode* next;
+  char name[IF_NAMESIZE];
+  struct sockaddr_storage addr;
+  struct sockaddr_storage mask;
+};
+
+static int IfList(struct daveos_iflist* info, int max) {
+  long n = syscall(DAVEOS_SYS_NETIF, DAVEOS_NETIF_LIST, info, max);
+  if (n < 0) {
+    errno = (int)-n;
+    return -1;
+  }
+  return (int)n;
 }
 
-void freeifaddrs(struct ifaddrs* list) { (void)list; }
+static void MaskFromPrefix(unsigned char* out, unsigned prefix) {
+  unsigned i;
+  memset(out, 0, 16);
+  if (prefix > 128) prefix = 128;
+  for (i = 0; i < prefix / 8; i++) out[i] = 0xff;
+  if ((prefix % 8) != 0 && prefix < 128) {
+    out[prefix / 8] = (unsigned char)(0xffu << (8 - (prefix % 8)));
+  }
+}
+#endif
+
+int getifaddrs(struct ifaddrs** list) {
+  if (list != NULL) *list = NULL;
+#if !defined(__DAVECC_DAVEOS__)
+  errno = ENOSYS;
+  return -1;
+#else
+  struct daveos_iflist info[32];
+  struct IfNode* head = NULL;
+  struct IfNode* tail = NULL;
+  int n;
+  int i;
+  if (list == NULL) {
+    errno = EINVAL;
+    return -1;
+  }
+  n = IfList(info, 32);
+  if (n < 0) return -1;
+  for (i = 0; i < n && i < 32; i++) {
+    int fam;
+    for (fam = 0; fam < 2; fam++) {
+      struct IfNode* node;
+      struct sockaddr_in* v4;
+      struct sockaddr_in6* v6;
+      int v6ok = info[i].v6_on != 0;
+      int v4ok = info[i].addr != 0 || info[i].netmask != 0;
+      if (fam == 0 && !v4ok) continue;
+      if (fam == 1 && !v6ok) continue;
+      node = (struct IfNode*)malloc(sizeof(*node));
+      if (node == NULL) {
+        freeifaddrs(head != NULL ? &head->ifa : NULL);
+        errno = ENOMEM;
+        return -1;
+      }
+      memset(node, 0, sizeof(*node));
+      memcpy(node->name, info[i].name, sizeof(node->name));
+      node->name[sizeof(node->name) - 1] = '\0';
+      node->ifa.ifa_name = node->name;
+      node->ifa.ifa_flags = info[i].flags;
+      if (fam == 0) {
+        v4 = (struct sockaddr_in*)&node->addr;
+        v4->sin_family = AF_INET;
+        v4->sin_addr.s_addr = htonl(info[i].addr);
+        node->ifa.ifa_addr = (struct sockaddr*)v4;
+        v4 = (struct sockaddr_in*)&node->mask;
+        v4->sin_family = AF_INET;
+        v4->sin_addr.s_addr = htonl(info[i].netmask);
+        node->ifa.ifa_netmask = (struct sockaddr*)v4;
+      } else {
+        unsigned char mask[16];
+        v6 = (struct sockaddr_in6*)&node->addr;
+        v6->sin6_family = AF_INET6;
+        memcpy(v6->sin6_addr.s6_addr, info[i].addr6, 16);
+        node->ifa.ifa_addr = (struct sockaddr*)v6;
+        MaskFromPrefix(mask, info[i].prefix6);
+        v6 = (struct sockaddr_in6*)&node->mask;
+        v6->sin6_family = AF_INET6;
+        memcpy(v6->sin6_addr.s6_addr, mask, 16);
+        node->ifa.ifa_netmask = (struct sockaddr*)v6;
+      }
+      if (tail != NULL) tail->ifa.ifa_next = &node->ifa;
+      else head = node;
+      tail = node;
+      node->next = NULL;
+    }
+  }
+  *list = head != NULL ? &head->ifa : NULL;
+  return 0;
+#endif
+}
+
+void freeifaddrs(struct ifaddrs* list) {
+  while (list != NULL) {
+#if defined(__DAVECC_DAVEOS__)
+    struct IfNode* node = (struct IfNode*)list;
+    struct ifaddrs* next = list->ifa_next;
+    free(node);
+    list = next;
+#else
+    (void)list;
+    return;
+#endif
+  }
+}
 
 unsigned int if_nametoindex(const char* name) {
+#if !defined(__DAVECC_DAVEOS__)
   (void)name;
   return 0;
+#else
+  struct daveos_iflist info[32];
+  int n;
+  int i;
+  if (name == NULL || name[0] == '\0') {
+    errno = EINVAL;
+    return 0;
+  }
+  n = IfList(info, 32);
+  if (n < 0) return 0;
+  for (i = 0; i < n && i < 32; i++) {
+    if (strcmp(info[i].name, name) == 0) return (unsigned)info[i].index;
+  }
+  errno = ENODEV;
+  return 0;
+#endif
 }
 
 char* if_indextoname(unsigned int index, char* name) {
+#if !defined(__DAVECC_DAVEOS__)
   (void)index;
   (void)name;
   return NULL;
+#else
+  struct daveos_iflist info[32];
+  int n;
+  int i;
+  if (name == NULL || index == 0) {
+    errno = EINVAL;
+    return NULL;
+  }
+  n = IfList(info, 32);
+  if (n < 0) return NULL;
+  for (i = 0; i < n && i < 32; i++) {
+    if ((unsigned)info[i].index == index) {
+      memcpy(name, info[i].name, IF_NAMESIZE);
+      name[IF_NAMESIZE - 1] = '\0';
+      return name;
+    }
+  }
+  errno = ENXIO;
+  return NULL;
+#endif
 }
 
 #if defined(__DAVECC_DAVEOS__)
@@ -1285,8 +1429,77 @@ int mq_setattr(mqd_t mqdes, const struct mq_attr* newattr,
   return Fail(syscall(SYS_mq_getsetattr, mqdes, newattr, oldattr));
 }
 
+/* One process-wide SIGEV_THREAD target. Signal 31 stays blocked so the
+ * default action cannot kill the process; a helper sigwaits and starts
+ * the notify function. timer_create still rejects SIGEV_THREAD. */
+#define MQ_NOTE_SIG 31
+
+struct MqNoteJob {
+  void (*fn)(union sigval);
+  union sigval value;
+};
+
+static struct MqNoteJob mq_note;
+static int mq_note_started;
+
+static void* MqNoteRun(void* arg) {
+  struct MqNoteJob* job = (struct MqNoteJob*)arg;
+  job->fn(job->value);
+  free(job);
+  return NULL;
+}
+
+static void* MqNoteWaiter(void* unused) {
+  sigset_t set;
+  (void)unused;
+  sigemptyset(&set);
+  sigaddset(&set, MQ_NOTE_SIG);
+  for (;;) {
+    int sig = 0;
+    struct MqNoteJob* job;
+    pthread_t thread;
+    if (sigwait(&set, &sig) != 0) continue;
+    job = (struct MqNoteJob*)malloc(sizeof(*job));
+    if (job == NULL) continue;
+    *job = mq_note;
+    if (job->fn == NULL || pthread_create(&thread, NULL, MqNoteRun, job) != 0) {
+      free(job);
+      continue;
+    }
+    pthread_detach(thread);
+  }
+  return NULL;
+}
+
 int mq_notify(mqd_t mqdes, const struct sigevent* notification) {
-  return Fail(syscall(SYS_mq_notify, mqdes, notification));
+  struct sigevent sev;
+  sigset_t block;
+  pthread_t thread;
+  if (notification == NULL || notification->sigev_notify != SIGEV_THREAD) {
+    return Fail(syscall(SYS_mq_notify, mqdes, notification));
+  }
+  if (notification->sigev_notify_function == NULL) {
+    errno = EINVAL;
+    return -1;
+  }
+  sigemptyset(&block);
+  sigaddset(&block, MQ_NOTE_SIG);
+  if (pthread_sigmask(SIG_BLOCK, &block, NULL) != 0) return -1;
+  mq_note.fn = notification->sigev_notify_function;
+  mq_note.value = notification->sigev_value;
+  if (!mq_note_started) {
+    if (pthread_create(&thread, NULL, MqNoteWaiter, NULL) != 0) {
+      errno = EAGAIN;
+      return -1;
+    }
+    pthread_detach(thread);
+    mq_note_started = 1;
+  }
+  memset(&sev, 0, sizeof(sev));
+  sev.sigev_notify = SIGEV_SIGNAL;
+  sev.sigev_signo = MQ_NOTE_SIG;
+  sev.sigev_value = notification->sigev_value;
+  return Fail(syscall(SYS_mq_notify, mqdes, &sev));
 }
 
 #define AIO_LIVE 16
@@ -1327,6 +1540,7 @@ static void AioUntrack(struct aiocb* cb) {
   AioUnlock();
 }
 
+#if !defined(__DAVECC_DAVEOS__)
 static void* AioWorker(void* arg) {
   struct aiocb* cb = (struct aiocb*)arg;
   int state = 1;
@@ -1360,6 +1574,7 @@ static void* AioWorker(void* arg) {
   (void)__davecc_addr_wake(&cb->__state, 1);
   return NULL;
 }
+#endif
 
 static int AioSubmit(struct aiocb* cb, int opcode) {
   pthread_t thread;
@@ -1376,6 +1591,27 @@ static int AioSubmit(struct aiocb* cb, int opcode) {
   cb->__error = EINPROGRESS;
   cb->__result = 0;
   __atomic_store_n(&cb->__state, 1, __ATOMIC_RELEASE);
+#if defined(__DAVECC_DAVEOS__)
+  {
+    struct daveos_aio_req req;
+    memset(&req, 0, sizeof(req));
+    req.fd = cb->aio_fildes;
+    req.writing = opcode == LIO_WRITE;
+    req.buf = (unsigned long long)(uintptr_t)cb->aio_buf;
+    req.len = (unsigned long long)cb->aio_nbytes;
+    req.off = (unsigned long long)cb->aio_offset;
+    req.state = (unsigned long long)(uintptr_t)&cb->__state;
+    req.error = (unsigned long long)(uintptr_t)&cb->__error;
+    req.result = (unsigned long long)(uintptr_t)&cb->__result;
+    if (Fail(syscall(DAVEOS_SYS_AIO, &req)) < 0) {
+      __atomic_store_n(&cb->__state, 0, __ATOMIC_RELEASE);
+      AioUntrack(cb);
+      return -1;
+    }
+  }
+  (void)thread;
+  return 0;
+#else
   if (pthread_create(&thread, NULL, AioWorker, cb) != 0) {
     __atomic_store_n(&cb->__state, 0, __ATOMIC_RELEASE);
     AioUntrack(cb);
@@ -1384,6 +1620,7 @@ static int AioSubmit(struct aiocb* cb, int opcode) {
   }
   pthread_detach(thread);
   return 0;
+#endif
 }
 
 int aio_read(struct aiocb* cb) { return AioSubmit(cb, LIO_READ); }
@@ -1633,6 +1870,223 @@ static struct AiStorage* AiPush(struct AiStorage** head, struct AiStorage** tail
   return node;
 }
 
+#if defined(__DAVECC_DAVEOS__)
+static int ReadWhole(const char* path, char* buf, int cap) {
+  int fd = open(path, O_RDONLY);
+  int n = 0;
+  if (fd < 0 || cap < 2) return -1;
+  while (n < cap - 1) {
+    int r = (int)read(fd, buf + n, (size_t)(cap - 1 - n));
+    if (r < 0) {
+      close(fd);
+      return -1;
+    }
+    if (r == 0) break;
+    n += r;
+  }
+  close(fd);
+  buf[n] = '\0';
+  return n;
+}
+
+static int NameEq(const char* a, const char* b) {
+  return strcmp(a, b) == 0;
+}
+
+/* 1 = found, 0 = not in the file. */
+static int HostsLookup(const char* node, int want4, int want6,
+                       unsigned char* v4, unsigned char* v6, int* have4,
+                       int* have6) {
+  char buf[4096];
+  char* p;
+  if (ReadWhole("/etc/hosts", buf, (int)sizeof(buf)) < 0) return 0;
+  p = buf;
+  while (*p != '\0') {
+    char* line = p;
+    char* sp;
+    unsigned char addr[16];
+    int is6 = 0;
+    int parsed = 0;
+    while (*p != '\0' && *p != '\n') p++;
+    if (*p == '\n') *p++ = '\0';
+    while (*line == ' ' || *line == '\t') line++;
+    if (*line == '\0' || *line == '#') continue;
+    sp = line;
+    while (*sp != '\0' && *sp != ' ' && *sp != '\t' && *sp != '#') sp++;
+    if (*sp != '\0') *sp++ = '\0';
+    if (inet_pton(AF_INET, line, addr) == 1) {
+      parsed = 1;
+    } else if (inet_pton(AF_INET6, line, addr) == 1) {
+      parsed = 1;
+      is6 = 1;
+    }
+    if (!parsed) continue;
+    while (*sp == ' ' || *sp == '\t') sp++;
+    while (*sp != '\0' && *sp != '#') {
+      char* name = sp;
+      int match;
+      while (*sp != '\0' && *sp != ' ' && *sp != '\t' && *sp != '#') sp++;
+      if (*sp != '\0') *sp++ = '\0';
+      match = NameEq(name, node);
+      while (*sp == ' ' || *sp == '\t') sp++;
+      if (!match) continue;
+      if (!is6 && want4 && !*have4) {
+        memcpy(v4, addr, 4);
+        *have4 = 1;
+      }
+      if (is6 && want6 && !*have6) {
+        memcpy(v6, addr, 16);
+        *have6 = 1;
+      }
+    }
+  }
+  return *have4 || *have6;
+}
+
+static int SkipDnsName(const unsigned char* msg, int len, int off) {
+  int guard = 0;
+  while (off < len && guard < 64) {
+    unsigned n = msg[off];
+    if (n == 0) return off + 1;
+    if ((n & 0xc0) == 0xc0) {
+      if (off + 1 >= len) return -1;
+      return off + 2;
+    }
+    if ((n & 0xc0) != 0) return -1;
+    off += 1 + (int)n;
+    guard++;
+  }
+  return -1;
+}
+
+static int DnsOne(unsigned ns, const char* node, int qtype, unsigned char* out,
+                  int outlen) {
+  unsigned char req[512];
+  unsigned char resp[512];
+  const char* p = node;
+  int off = 12;
+  int id = 0x186;
+  int fd;
+  struct sockaddr_in to;
+  struct pollfd pfd;
+  int n;
+  int an;
+  int i;
+  memset(req, 0, sizeof(req));
+  req[0] = (unsigned char)(id >> 8);
+  req[1] = (unsigned char)id;
+  req[2] = 0x01; /* RD */
+  req[5] = 1;    /* QDCOUNT */
+  while (*p != '\0') {
+    const char* dot = p;
+    int lab;
+    while (*dot != '\0' && *dot != '.') dot++;
+    lab = (int)(dot - p);
+    if (lab <= 0 || lab > 63 || off + 1 + lab >= (int)sizeof(req) - 5) return -1;
+    req[off++] = (unsigned char)lab;
+    memcpy(req + off, p, (size_t)lab);
+    off += lab;
+    if (*dot == '.') p = dot + 1;
+    else p = dot;
+  }
+  req[off++] = 0;
+  req[off++] = 0;
+  req[off++] = (unsigned char)qtype;
+  req[off++] = 0;
+  req[off++] = 1; /* IN */
+  fd = socket(AF_INET, SOCK_DGRAM, 0);
+  if (fd < 0) return -1;
+  if (fcntl(fd, F_SETFL, O_NONBLOCK) != 0) {
+    close(fd);
+    return -1;
+  }
+  memset(&to, 0, sizeof(to));
+  to.sin_family = AF_INET;
+  to.sin_port = htons(53);
+  to.sin_addr.s_addr = htonl(ns);
+  if (sendto(fd, req, (size_t)off, 0, (struct sockaddr*)&to, sizeof(to)) != off) {
+    close(fd);
+    return -1;
+  }
+  pfd.fd = fd;
+  pfd.events = POLLIN;
+  pfd.revents = 0;
+  if (poll(&pfd, 1, 1000) <= 0) {
+    close(fd);
+    return -1;
+  }
+  n = (int)recvfrom(fd, resp, sizeof(resp), 0, NULL, NULL);
+  close(fd);
+  if (n < 12) return -1;
+  if ((resp[3] & 0x0f) == 3) return 0; /* NXDOMAIN */
+  if ((resp[3] & 0x0f) != 0) return -1;
+  an = (resp[6] << 8) | resp[7];
+  off = SkipDnsName(resp, n, 12);
+  if (off < 0 || off + 4 > n) return 0;
+  off += 4; /* qtype qclass */
+  for (i = 0; i < an; i++) {
+    int type;
+    int rdlen;
+    off = SkipDnsName(resp, n, off);
+    if (off < 0 || off + 10 > n) return 0;
+    type = (resp[off] << 8) | resp[off + 1];
+    rdlen = (resp[off + 8] << 8) | resp[off + 9];
+    off += 10;
+    if (off + rdlen > n) return 0;
+    if (type == qtype && rdlen == outlen) {
+      memcpy(out, resp + off, (size_t)outlen);
+      return 1;
+    }
+    off += rdlen;
+  }
+  return 0;
+}
+
+/* 1 = an address, 0 = no such name, -1 = the server did not answer. */
+static int DnsLookup(const char* node, int want4, int want6, unsigned char* v4,
+                     unsigned char* v6, int* have4, int* have6) {
+  char buf[1024];
+  char* p;
+  unsigned ns = 0;
+  int saw = 0;
+  int rc;
+  if (ReadWhole("/etc/resolv.conf", buf, (int)sizeof(buf)) < 0) return 0;
+  p = buf;
+  while (*p != '\0' && ns == 0) {
+    char* line = p;
+    while (*p != '\0' && *p != '\n') p++;
+    if (*p == '\n') *p++ = '\0';
+    while (*line == ' ' || *line == '\t') line++;
+    if (strncmp(line, "nameserver", 10) != 0) continue;
+    line += 10;
+    while (*line == ' ' || *line == '\t') line++;
+    if (inet_pton(AF_INET, line, &ns) != 1) {
+      ns = 0;
+      continue;
+    }
+    ns = ntohl(ns);
+  }
+  if (ns == 0) return 0;
+  if (want4 && !*have4) {
+    rc = DnsOne(ns, node, 1, v4, 4);
+    if (rc < 0) return -1;
+    if (rc > 0) {
+      *have4 = 1;
+      saw = 1;
+    }
+  }
+  if (want6 && !*have6) {
+    rc = DnsOne(ns, node, 28, v6, 16);
+    if (rc < 0) return saw ? 1 : -1;
+    if (rc > 0) {
+      *have6 = 1;
+      saw = 1;
+    }
+  }
+  return saw;
+}
+#endif
+
 int getaddrinfo(const char* node, const char* service,
                 const struct addrinfo* hints, struct addrinfo** result) {
   int flags = 0;
@@ -1712,8 +2166,19 @@ int getaddrinfo(const char* node, const char* service,
     } else if (want4 && inet_pton(AF_INET, node, v4) == 1) {
       have4 = 1;
       addr4 = v4;
-    } else {
+    } else if (numeric_host) {
       return EAI_NONAME;
+#if defined(__DAVECC_DAVEOS__)
+    } else {
+      int found = HostsLookup(node, want4, want6, v4, v6, &have4, &have6);
+      if (!found) {
+        int dns = DnsLookup(node, want4, want6, v4, v6, &have4, &have6);
+        if (dns < 0) return EAI_AGAIN;
+        if (dns == 0 && !have4 && !have6) return EAI_NONAME;
+      }
+      if (have6) addr6 = v6;
+      if (have4) addr4 = v4;
+#endif
     }
   }
   if (!have6 && !have4) return EAI_NONAME;
