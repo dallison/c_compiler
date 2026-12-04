@@ -3140,9 +3140,29 @@ static bool AnalyzeConditionalExpressionPhaseMatchingGlvalueCategory(
     BinaryASTNode* node, BinaryASTNode* colon) {
   if (!(CompilerIsCXX() &&
         colon->left->value_category == colon->right->value_category &&
-        colon->left->value_category != kValueCategoryPrvalue &&
-        TypeEqual(colon->left->type, colon->right->type))) {
+        colon->left->value_category != kValueCategoryPrvalue)) {
     return false;
+  }
+  TypeRecord* result_type = colon->left->type;
+  if (!TypeEqual(colon->left->type, colon->right->type)) {
+    // [expr.cond]/4: arms of one class type that differ only in
+    // cv-qualification (`c ? str : const_str`).  The less qualified arm binds
+    // directly to a reference to the other, so the result is a glvalue of the
+    // more qualified type.  Treating it as a prvalue makes codegen copy the
+    // selected object bytewise into a temporary and then destroy that copy.
+    if (!TypeIsStructOrUnion(colon->left->type) ||
+        !TypeIsStructOrUnion(colon->right->type) ||
+        !TypeEqualIgnoringQualifiers(colon->left->type, colon->right->type)) {
+      return false;
+    }
+    Qualifiers cv_mask = kQualConst | kQualVolatile;
+    Qualifiers left_cv = GetQualifiers(colon->left->type) & cv_mask;
+    Qualifiers right_cv = GetQualifiers(colon->right->type) & cv_mask;
+    if ((left_cv & ~right_cv) == 0) {
+      result_type = colon->right->type;
+    } else if ((right_cv & ~left_cv) != 0) {
+      return false;
+    }
   }
   // Incomplete (or otherwise unsized) array glvalues must not stay as the
   // conditional's type: there is no object to name, and later lowering would
@@ -3156,7 +3176,7 @@ static bool AnalyzeConditionalExpressionPhaseMatchingGlvalueCategory(
       return false;
     }
   }
-  ASTNodeSetType((ASTNode*)colon, colon->left->type);
+  ASTNodeSetType((ASTNode*)colon, result_type);
   ASTNodeSetType((ASTNode*)node, colon->base.type);
   colon->base.value_category = colon->left->value_category;
   node->base.value_category = colon->left->value_category;
