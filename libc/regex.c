@@ -4,10 +4,12 @@
 
 /* Backtracking matcher for a POSIX subset.
  * Basic and extended patterns: concatenation, alternation, groups,
- * ., *, +, ?, {n,m}, ^, $, and character classes. REG_ICASE folds ASCII
- * letters. REG_NEWLINE makes . miss a newline and lets ^ and $ match at
- * line edges. A quantifier takes at most 128 repetitions, and a match
- * that nests more than 800 calls fails as a non-match. */
+ * ., *, +, ?, {n,m}, ^, $, character classes, and backreferences \1
+ * through \9. A backreference names a group that has already closed.
+ * REG_ICASE folds ASCII letters. REG_NEWLINE makes . miss a newline and
+ * lets ^ and $ match at line edges. A quantifier takes at most 128
+ * repetitions, and a match that nests more than 800 calls fails as a
+ * non-match. */
 
 enum {
   RE_CHAR = 1,
@@ -19,7 +21,8 @@ enum {
   RE_REP,
   RE_CAT,
   RE_CAP,
-  RE_CAPEND
+  RE_CAPEND,
+  RE_BACK
 };
 
 enum { RE_FOLLOW_REP = -2, RE_REP_MAX = 128, RE_DEPTH_MAX = 800, RE_CAPS = 10 };
@@ -72,6 +75,7 @@ typedef struct {
   int cap;
   int nsub;
   int err;
+  unsigned closed;
   int extended;
   int icase;
   const char* p;
@@ -301,6 +305,7 @@ static int parse_atom(Comp* c, int at_begin) {
     if (open < 0 || end < 0) return -1;
     c->nodes[open].cap = (unsigned char)capn;
     c->nodes[end].cap = (unsigned char)capn;
+    c->closed |= 1u << capn;
     return append_node(c, append_node(c, open, body), end);
   }
   if (!c->extended && ch == '\\' && c->p[1] == '(') {
@@ -326,6 +331,7 @@ static int parse_atom(Comp* c, int at_begin) {
     if (open < 0 || end < 0) return -1;
     c->nodes[open].cap = (unsigned char)capn;
     c->nodes[end].cap = (unsigned char)capn;
+    c->closed |= 1u << capn;
     return append_node(c, append_node(c, open, body), end);
   }
   if (ch == '\\') {
@@ -334,6 +340,18 @@ static int parse_atom(Comp* c, int at_begin) {
     if (*c->p == '\0') {
       c->err = REG_EESCAPE;
       return -1;
+    }
+    if (*c->p >= '1' && *c->p <= '9') {
+      int n = *c->p - '0';
+      if (n > c->nsub || (c->closed & (1u << n)) == 0) {
+        c->err = REG_ESUBREG;
+        return -1;
+      }
+      c->p++;
+      node = new_node(c, RE_BACK);
+      if (node < 0) return -1;
+      c->nodes[node].cap = (unsigned char)n;
+      return node;
     }
     node = new_node(c, RE_CHAR);
     if (node < 0) return -1;
@@ -691,6 +709,36 @@ static int match_node(Exec* e, int idx, const char* s, const char** out) {
   } else if (n->op == RE_CAPEND) {
     if (n->cap < RE_CAPS) e->caps[n->cap * 2 + 1] = (regoff_t)(s - e->base);
     result = follow(e, n->next, s, out);
+  } else if (n->op == RE_BACK) {
+    int cap = n->cap;
+    regoff_t so;
+    regoff_t eo;
+    regoff_t k;
+    if (cap <= 0 || cap >= RE_CAPS) {
+      result = 0;
+    } else {
+      so = e->caps[cap * 2];
+      eo = e->caps[cap * 2 + 1];
+      if (so < 0 || eo < so || s + (eo - so) > e->end) {
+        result = 0;
+      } else {
+        const char* src = e->base + so;
+        result = 1;
+        for (k = 0; k < eo - so; k++) {
+          unsigned char x = (unsigned char)s[k];
+          unsigned char y = (unsigned char)src[k];
+          if ((e->cflags & REG_ICASE) != 0) {
+            x = fold_byte(x);
+            y = fold_byte(y);
+          }
+          if (x != y) {
+            result = 0;
+            break;
+          }
+        }
+        if (result) result = follow(e, n->next, s + (eo - so), out);
+      }
+    }
   }
   e->depth--;
   return result;
