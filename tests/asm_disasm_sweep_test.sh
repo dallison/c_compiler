@@ -487,6 +487,20 @@ a64_done:
   br x30
   blr x30
   svc #42
+  and w10, w0, #0xffffff80
+  ands x1, x2, #0xff00ff00ff00ff00
+  eor w3, w4, #0x1
+  orr x5, x6, #0x5555555555555555
+  tbnz x3, #40, a64_done
+  tbz w7, #31, a64_done
+  .4byte 0x9e680186
+  .4byte 0x1e6901cd
+  .4byte 0x9e7001a7
+  .4byte 0x9e7101c8
+  .4byte 0x9e6401e9
+  .4byte 0x9e65020a
+  .4byte 0x9e780144
+  .4byte 0x1e390165
   ret
 .data
 a64_data:
@@ -515,7 +529,13 @@ run_shared_case aarch64 full "$aarch64asm" "$aarch64dasm" "$work/aarch64.s" \
   'tlbi vae1, x0$' 'ic iallu$' 'ic ialluis$' 'ic ivau, x1$' \
   'dc civac, x0$' 'dc cvac, x1$' 'dc cvau, x2$' 'dc zva, x3$' \
   'sys #1, c0, c0, #0$' \
-  'brk #0x3e8$' 'hlt #0x1$' 'udf #7$'
+  'brk #0x3e8$' 'hlt #0x1$' 'udf #7$' \
+  'and w10, w0, #0xffffff80$' 'ands x1, x2, #0xff00ff00ff00ff00$' \
+  'eor w3, w4, #0x1$' 'orr x5, x6, #0x5555555555555555$' \
+  'tbnz x3, #40, ' 'tbz w7, #31, ' \
+  'fcvtps x6, d12$' 'fcvtpu w13, d14$' 'fcvtms x7, d13$' \
+  'fcvtmu x8, d14$' 'fcvtas x9, d15$' 'fcvtau x10, d16$' \
+  'fcvtzs x4, d10$' 'fcvtzu w5, s11$'
 
 cat >"$work/x86_64.s" <<'EOF'
 .text

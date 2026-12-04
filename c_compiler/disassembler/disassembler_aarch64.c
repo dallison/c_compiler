@@ -214,6 +214,45 @@ static bool DisassembleHint(uint32_t inst, DAsmInstruction* out) {
   return true;
 }
 
+// The value of a logical immediate from its N, immr and imms fields (the
+// ARM ARM's DecodeBitMasks). Returns false for a reserved encoding.
+static bool DecodeLogicalImmediate(unsigned n, unsigned immr, unsigned imms,
+                                   bool is64, uint64_t* value) {
+  if (!is64 && n != 0) {
+    return false;
+  }
+  // The element size is set by the highest bit of N:NOT(imms).
+  unsigned combined = (n << 6) | (~imms & 0x3fu);
+  int len = -1;
+  for (int b = 6; b >= 1; b--) {
+    if ((combined >> b) & 1) {
+      len = b;
+      break;
+    }
+  }
+  if (len < 0) {
+    return false;
+  }
+  unsigned esize = 1u << len;
+  unsigned levels = esize - 1;
+  unsigned s = imms & levels;
+  unsigned r = immr & levels;
+  if (s == levels) {
+    return false;  // all ones in an element is not an immediate
+  }
+  uint64_t emask = esize == 64 ? ~0ull : (1ull << esize) - 1;
+  uint64_t welem = (1ull << (s + 1)) - 1;
+  uint64_t elem = r == 0 ? welem
+                         : (((welem >> r) | (welem << (esize - r))) & emask);
+  unsigned width = is64 ? 64 : 32;
+  uint64_t v = elem;
+  for (unsigned e = esize; e < width; e *= 2) {
+    v |= v << e;
+  }
+  *value = is64 ? v : (v & 0xffffffffull);
+  return true;
+}
+
 bool DAsmDisassembleAArch64(const void* bytes, size_t length, uint64_t address,
                             DAsmInstruction* out) {
   if (length < 4) {
@@ -260,7 +299,8 @@ bool DAsmDisassembleAArch64(const void* bytes, size_t length, uint64_t address,
   }
   if ((inst & 0x7e000000u) == 0x36000000u) {
     bool nonzero = ((inst >> 24) & 1) != 0;
-    int bit = ((inst >> 19) & 0x20) | ((inst >> 19) & 0x1f);
+    // The tested bit is b5:b40, where b5 is bit 31 and b40 is bits 23:19.
+    int bit = (int)(((inst >> 31) & 1) << 5) | (int)((inst >> 19) & 0x1f);
     int rt = inst & 0x1f;
     int64_t off = DAsmSignExtend((inst >> 5) & 0x3fff, 14) << 2;
     uint64_t target = address + off;
@@ -625,8 +665,13 @@ bool DAsmDisassembleAArch64(const void* bytes, size_t length, uint64_t address,
     int rn = (inst >> 5) & 0x1f;
     int rd = inst & 0x1f;
     static const char* names[] = {"and", "orr", "eor", "ands"};
-    DAsmFormat(out, "%s %s, %s, #<%d:%d:%d>", names[opc],
-               XReg(rd, sf, false), XReg(rn, sf, false), n, immr, imms);
+    uint64_t value = 0;
+    if (!DecodeLogicalImmediate(n, immr, imms, sf, &value)) {
+      DAsmUnknownInstruction(out, ".word 0x%08" PRIx64, inst);
+      return true;
+    }
+    DAsmFormat(out, "%s %s, %s, #0x%" PRIx64, names[opc],
+               XReg(rd, sf, false), XReg(rn, sf, false), value);
     return true;
   }
   if ((inst & 0x1fe00000u) == 0x1a800000u) {
@@ -845,11 +890,34 @@ bool DAsmDisassembleAArch64(const void* bytes, size_t length, uint64_t address,
   if ((inst & 0x7f22fc00u) == 0x1e200000u) {
     bool int64 = (inst >> 31) != 0;
     bool fp64 = ((inst >> 22) & 1) != 0;
-    bool unsigned_convert = ((inst >> 16) & 1) != 0;
+    // Bits 20:19 are the rounding mode and bits 18:16 the operation: 0 and 1
+    // round by the mode (signed and unsigned), 4 and 5 round to nearest with
+    // ties away (only in mode 0).
+    int rmode = (inst >> 19) & 3;
+    int opcode = (inst >> 16) & 7;
+    bool unsigned_convert = (opcode & 1) != 0;
+    static const char* const by_mode[4][2] = {
+        {"fcvtns", "fcvtnu"},
+        {"fcvtps", "fcvtpu"},
+        {"fcvtms", "fcvtmu"},
+        {"fcvtzs", "fcvtzu"},
+    };
+    const char* name = NULL;
+    if (opcode == 0 || opcode == 1) {
+      name = by_mode[rmode][unsigned_convert ? 1 : 0];
+    } else if (rmode == 0 && opcode == 4) {
+      name = "fcvtas";
+    } else if (rmode == 0 && opcode == 5) {
+      name = "fcvtau";
+    }
+    if (name == NULL) {
+      DAsmUnknownInstruction(out, ".word 0x%08" PRIx64, inst);
+      return true;
+    }
     int rd = inst & 0x1f;
     int rn = (inst >> 5) & 0x1f;
-    DAsmFormat(out, "%s %s, %s", unsigned_convert ? "fcvtnu" : "fcvtns",
-               XReg(rd, int64, false), VReg(rn, fp64 ? 8 : 4));
+    DAsmFormat(out, "%s %s, %s", name, XReg(rd, int64, false),
+               VReg(rn, fp64 ? 8 : 4));
     return true;
   }
   if ((inst & 0x7f22fc00u) == 0x1e220000u) {
