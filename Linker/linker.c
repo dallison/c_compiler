@@ -2581,15 +2581,21 @@ static void AddSymbolListToOutput(void* entry, void* data) {
     if (sym->section != NULL && sym->section->discarded) {
       continue;
     }
-    if (!sym->defined) {
+    if (!sym->defined || sym->from_dynamic_library) {
+      // A symbol a shared library defines is undefined in this file, as it
+      // is in .dynsym.
       section_index = 0;
-    } else if (sym->section == NULL) {
+    } else if (sym->section != NULL) {
+      section_index = sym->section->output_section_index;
+    } else if (sym->header->shndx == SHN_ABS ||
+               (sym->invented && sym->header->shndx != SHN_COM)) {
+      // Linker-made symbols keep the index they were made with.
+      section_index = sym->header->shndx;
+    } else {
       // Common symbol. It lives in .bss, which is no longer the last
       // section once debug info is appended.
       ELFWriterSection* bss = ELFWriterFindSection(elf, ".bss");
       section_index = bss != NULL ? bss->index : 0;
-    } else {
-      section_index = sym->section->output_section_index;
     }
     ELFWriterAddSymbol(elf, &sym->name, section_index,
                        type, binding, sym->header->size,
@@ -3035,21 +3041,31 @@ static void BuildSections(Linker* linker, ELFWriterFile* elf) {
   AddDebugSections(linker, elf);
 }
 
+// The indexes are those of the section headers, so the segments are walked
+// in the order BuildSections adds them. .interp in particular sits after the
+// code sections (PIE) or after the dynamic sections; counting it first gave
+// every symbol in those sections the index of the section after its own.
 static void AssignSectionIndexes(Linker* linker, ELFWriterFile* elf) {
   int32_t section_index = 1;
-  if (!linker->fully_static && !linker->building_dso) {
+  for (size_t i = 0; i < linker->code_segment.sections.length; i++) {
+    AssignGroupSectionIndexes(linker->code_segment.sections.value.p[i], &section_index);
+  }
+
+  if (!linker->fully_static && linker->building_pie) {
     for (size_t i = 0; i < linker->interpreter_segment.sections.length; i++) {
       AssignGroupSectionIndexes(linker->interpreter_segment.sections.value.p[i], &section_index);
     }
   }
   
-  for (size_t i = 0; i < linker->code_segment.sections.length; i++) {
-    AssignGroupSectionIndexes(linker->code_segment.sections.value.p[i], &section_index);
-  }
-  
   if (!linker->fully_static) {
     for (size_t i = 0; i < linker->dynamic_segment.sections.length; i++) {
       AssignGroupSectionIndexes(linker->dynamic_segment.sections.value.p[i], &section_index);
+    }
+
+    if (!linker->building_dso && !linker->building_pie) {
+      for (size_t i = 0; i < linker->interpreter_segment.sections.length; i++) {
+        AssignGroupSectionIndexes(linker->interpreter_segment.sections.value.p[i], &section_index);
+      }
     }
     
     ELFWriterAddSectionFixupByName(elf, kFixupFieldLink, ".dynsym", ".dynstr");

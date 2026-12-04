@@ -6485,6 +6485,17 @@ sh_test(
 )
 
 sh_test(
+    name = "symbol_section_index_test",
+    srcs = ["tests/symbol_section_index_test.sh"],
+    args = [
+        "$(rootpath :davecc)",
+    ],
+    data = [
+        ":davecc",
+    ],
+)
+
+sh_test(
     name = "65c02_cxx_test",
     srcs = ["tests/65c02_cxx_test.sh"],
     args = [
