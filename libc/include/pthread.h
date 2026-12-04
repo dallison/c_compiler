@@ -86,6 +86,41 @@ typedef struct {
 typedef struct {
   int dummy;
 } pthread_rwlockattr_t;
+
+#define PTHREAD_BARRIER_SERIAL_THREAD (-1)
+
+typedef struct {
+  pthread_mutex_t __mutex;
+  pthread_cond_t __cond;
+  unsigned __count;
+  unsigned __waiting;
+  unsigned __cycle;
+} pthread_barrier_t;
+
+typedef struct {
+  int __dummy;
+} pthread_barrierattr_t;
+
+#ifndef PTHREAD_PROCESS_PRIVATE
+#define PTHREAD_PROCESS_PRIVATE 0
+#endif
+#ifndef PTHREAD_PROCESS_SHARED
+#define PTHREAD_PROCESS_SHARED 1
+#endif
+
+typedef struct {
+  int __lock;
+} pthread_spinlock_t;
+
+int pthread_barrier_init(pthread_barrier_t*, const pthread_barrierattr_t*,
+                         unsigned);
+int pthread_barrier_destroy(pthread_barrier_t*);
+int pthread_barrier_wait(pthread_barrier_t*);
+int pthread_spin_init(pthread_spinlock_t*, int);
+int pthread_spin_destroy(pthread_spinlock_t*);
+int pthread_spin_lock(pthread_spinlock_t*);
+int pthread_spin_trylock(pthread_spinlock_t*);
+int pthread_spin_unlock(pthread_spinlock_t*);
 #endif
 
 int pthread_mutex_init(pthread_mutex_t*, const pthread_mutexattr_t*);

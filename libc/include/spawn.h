@@ -11,6 +11,8 @@
 #include <signal.h>
 #include <sys/types.h>
 
+struct sched_param;
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -70,6 +72,12 @@ int posix_spawnattr_getsigmask(const posix_spawnattr_t* attr,
                                sigset_t* sigmask);
 int posix_spawnattr_setsigmask(posix_spawnattr_t* attr,
                                const sigset_t* sigmask);
+int posix_spawnattr_getschedpolicy(const posix_spawnattr_t* attr, int* policy);
+int posix_spawnattr_setschedpolicy(posix_spawnattr_t* attr, int policy);
+int posix_spawnattr_getschedparam(const posix_spawnattr_t* attr,
+                                  struct sched_param* param);
+int posix_spawnattr_setschedparam(posix_spawnattr_t* attr,
+                                  const struct sched_param* param);
 
 int posix_spawn_file_actions_init(posix_spawn_file_actions_t* actions);
 int posix_spawn_file_actions_destroy(posix_spawn_file_actions_t* actions);

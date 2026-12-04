@@ -1247,6 +1247,14 @@ int sched_getscheduler(int pid) {
   return (int)FailErrno(syscall(SYS_sched_getscheduler, (long)pid));
 }
 
+int sched_getparam(int pid, struct sched_param* param) {
+  if (param == NULL) {
+    errno = EINVAL;
+    return -1;
+  }
+  return (int)FailErrno(syscall(SYS_sched_getparam, (long)pid, param));
+}
+
 int sched_setaffinity(int pid, unsigned long cpusetsize, const cpu_set_t* mask) {
   return (int)FailErrno(syscall(SYS_sched_setaffinity, (long)pid,
                                 (long)cpusetsize, (long)mask));

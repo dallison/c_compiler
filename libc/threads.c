@@ -17,6 +17,9 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#if !defined(__DAVECC_NATIVE_DARWIN__)
+#include <sched.h>
+#endif
 
 #if defined(__DAVECC_HAS_NATIVE_THREADS__)
 #include <pthread.h>
@@ -1145,22 +1148,166 @@ int pthread_setspecific(pthread_key_t key, const void* value) {
 
 int pthread_getschedparam(pthread_t thread, int* policy,
                           struct sched_param* parameter) {
-  (void)thread;
   if (policy == NULL || parameter == NULL) {
     return EINVAL;
   }
+#if defined(__DAVECC_NATIVE_DARWIN__)
+  (void)thread;
   *policy = 0;
   parameter->sched_priority = 0;
   return 0;
+#else
+  int pol = sched_getscheduler((int)thread);
+  if (pol < 0) {
+    return errno != 0 ? errno : ESRCH;
+  }
+  if (sched_getparam((int)thread, parameter) != 0) {
+    return errno != 0 ? errno : ESRCH;
+  }
+  *policy = pol;
+  return 0;
+#endif
 }
 
 int pthread_setschedparam(pthread_t thread, int policy,
                           const struct sched_param* parameter) {
+#if defined(__DAVECC_NATIVE_DARWIN__)
   (void)thread;
   (void)policy;
   (void)parameter;
   return ENOTSUP;
+#else
+  if (parameter == NULL) {
+    return EINVAL;
+  }
+  if (sched_setscheduler((int)thread, policy, parameter) != 0) {
+    return errno != 0 ? errno : EINVAL;
+  }
+  return 0;
+#endif
 }
+
+#if !defined(__DAVECC_NATIVE_DARWIN__)
+int pthread_barrier_init(pthread_barrier_t* barrier,
+                         const pthread_barrierattr_t* attr, unsigned count) {
+  int err;
+  (void)attr;
+  if (barrier == NULL || count == 0) {
+    return EINVAL;
+  }
+  err = pthread_mutex_init(&barrier->__mutex, NULL);
+  if (err != 0) {
+    return err;
+  }
+  err = pthread_cond_init(&barrier->__cond, NULL);
+  if (err != 0) {
+    pthread_mutex_destroy(&barrier->__mutex);
+    return err;
+  }
+  barrier->__count = count;
+  barrier->__waiting = 0;
+  barrier->__cycle = 0;
+  return 0;
+}
+
+int pthread_barrier_destroy(pthread_barrier_t* barrier) {
+  int err;
+  if (barrier == NULL) {
+    return EINVAL;
+  }
+  err = pthread_mutex_lock(&barrier->__mutex);
+  if (err != 0) {
+    return err;
+  }
+  if (barrier->__waiting != 0) {
+    pthread_mutex_unlock(&barrier->__mutex);
+    return EBUSY;
+  }
+  pthread_mutex_unlock(&barrier->__mutex);
+  pthread_cond_destroy(&barrier->__cond);
+  pthread_mutex_destroy(&barrier->__mutex);
+  barrier->__count = 0;
+  return 0;
+}
+
+int pthread_barrier_wait(pthread_barrier_t* barrier) {
+  unsigned cycle;
+  int err;
+  if (barrier == NULL || barrier->__count == 0) {
+    return EINVAL;
+  }
+  err = pthread_mutex_lock(&barrier->__mutex);
+  if (err != 0) {
+    return err;
+  }
+  cycle = barrier->__cycle;
+  barrier->__waiting++;
+  if (barrier->__waiting >= barrier->__count) {
+    barrier->__waiting = 0;
+    barrier->__cycle++;
+    pthread_cond_broadcast(&barrier->__cond);
+    pthread_mutex_unlock(&barrier->__mutex);
+    return PTHREAD_BARRIER_SERIAL_THREAD;
+  }
+  while (cycle == barrier->__cycle) {
+    err = pthread_cond_wait(&barrier->__cond, &barrier->__mutex);
+    if (err != 0) {
+      barrier->__waiting--;
+      pthread_mutex_unlock(&barrier->__mutex);
+      return err;
+    }
+  }
+  pthread_mutex_unlock(&barrier->__mutex);
+  return 0;
+}
+
+int pthread_spin_init(pthread_spinlock_t* lock, int pshared) {
+  if (lock == NULL ||
+      (pshared != PTHREAD_PROCESS_PRIVATE && pshared != PTHREAD_PROCESS_SHARED)) {
+    return EINVAL;
+  }
+  lock->__lock = 0;
+  return 0;
+}
+
+int pthread_spin_destroy(pthread_spinlock_t* lock) {
+  if (lock == NULL) {
+    return EINVAL;
+  }
+  if (__atomic_load_n(&lock->__lock, 2) != 0) {
+    return EBUSY;
+  }
+  return 0;
+}
+
+int pthread_spin_lock(pthread_spinlock_t* lock) {
+  if (lock == NULL) {
+    return EINVAL;
+  }
+  while (__atomic_exchange_n(&lock->__lock, 1, 2) != 0) {
+    sched_yield();
+  }
+  return 0;
+}
+
+int pthread_spin_trylock(pthread_spinlock_t* lock) {
+  if (lock == NULL) {
+    return EINVAL;
+  }
+  if (__atomic_exchange_n(&lock->__lock, 1, 2) != 0) {
+    return EBUSY;
+  }
+  return 0;
+}
+
+int pthread_spin_unlock(pthread_spinlock_t* lock) {
+  if (lock == NULL) {
+    return EINVAL;
+  }
+  __atomic_store_n(&lock->__lock, 0, 3);
+  return 0;
+}
+#endif
 
 int sched_yield(void) {
 #if defined(__DAVECC_HAS_NATIVE_THREADS__)

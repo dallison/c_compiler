@@ -6,6 +6,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <sched.h>
 #include <signal.h>
 #include <spawn.h>
 #include <stdlib.h>
@@ -103,6 +104,40 @@ int posix_spawnattr_setpgroup(posix_spawnattr_t* attr, pid_t pgroup) {
     return EINVAL;
   }
   attr->__pgroup = pgroup;
+  return 0;
+}
+
+int posix_spawnattr_getschedpolicy(const posix_spawnattr_t* attr, int* policy) {
+  if (attr == NULL || policy == NULL) {
+    return EINVAL;
+  }
+  *policy = attr->__policy;
+  return 0;
+}
+
+int posix_spawnattr_setschedpolicy(posix_spawnattr_t* attr, int policy) {
+  if (attr == NULL) {
+    return EINVAL;
+  }
+  attr->__policy = policy;
+  return 0;
+}
+
+int posix_spawnattr_getschedparam(const posix_spawnattr_t* attr,
+                                  struct sched_param* param) {
+  if (attr == NULL || param == NULL) {
+    return EINVAL;
+  }
+  param->sched_priority = attr->__prio;
+  return 0;
+}
+
+int posix_spawnattr_setschedparam(posix_spawnattr_t* attr,
+                                  const struct sched_param* param) {
+  if (attr == NULL || param == NULL) {
+    return EINVAL;
+  }
+  attr->__prio = param->sched_priority;
   return 0;
 }
 
@@ -232,9 +267,24 @@ static void apply_attrs(const posix_spawnattr_t* attr, int errfd) {
     return;
   }
   flags = attr->__flags;
-  if ((flags & (POSIX_SPAWN_SETSCHEDPARAM | POSIX_SPAWN_SETSCHEDULER |
-                POSIX_SPAWN_SETPGROUP)) != 0) {
-    child_fail(errfd, ENOTSUP);
+  if ((flags & POSIX_SPAWN_SETPGROUP) != 0) {
+    if (setpgid(0, attr->__pgroup) != 0) {
+      child_fail(errfd, errno != 0 ? errno : EPERM);
+    }
+  }
+  if ((flags & (POSIX_SPAWN_SETSCHEDPARAM | POSIX_SPAWN_SETSCHEDULER)) != 0) {
+    int policy = attr->__policy;
+    struct sched_param sp;
+    sp.sched_priority = attr->__prio;
+    if ((flags & POSIX_SPAWN_SETSCHEDULER) == 0) {
+      policy = sched_getscheduler(0);
+      if (policy < 0) {
+        child_fail(errfd, errno != 0 ? errno : EINVAL);
+      }
+    }
+    if (sched_setscheduler(0, policy, &sp) != 0) {
+      child_fail(errfd, errno != 0 ? errno : EINVAL);
+    }
   }
   if ((flags & POSIX_SPAWN_SETSID) != 0) {
     if (setsid() < 0) {
@@ -318,14 +368,6 @@ static int do_spawn(pid_t* pid, const char* path, int use_path,
   if (pid == NULL || path == NULL || argv == NULL) {
     return EINVAL;
   }
-  if (attrp != NULL) {
-    short flags = attrp->__flags;
-    if ((flags & (POSIX_SPAWN_SETSCHEDPARAM | POSIX_SPAWN_SETSCHEDULER |
-                  POSIX_SPAWN_SETPGROUP)) != 0) {
-      return ENOTSUP;
-    }
-  }
-
   if (pipe2(pfd, O_CLOEXEC) != 0) {
     return errno != 0 ? errno : EIO;
   }

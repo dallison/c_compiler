@@ -70,6 +70,7 @@ int sched_getcpu(void);
 int sched_yield(void);
 int sched_setscheduler(int pid, int policy, const struct sched_param* param);
 int sched_getscheduler(int pid);
+int sched_getparam(int pid, struct sched_param* param);
 int sched_setaffinity(int pid, unsigned long cpusetsize, const cpu_set_t* mask);
 int sched_getaffinity(int pid, unsigned long cpusetsize, cpu_set_t* mask);
 
