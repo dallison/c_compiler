@@ -375,6 +375,9 @@ STATIC bool ConvertDecimal(Getter get, Ungetter unget, int base, bool is_unsigne
     } else if (sign_ok && ch == '+') {
       sign_ok = false;
     } else {
+      // A sign leads the number. One met after a digit ends it, as in the
+      // range "80000000-8001f000".
+      sign_ok = false;
       switch (base) {
         case 8:
           if (ch >= '0' && ch <= '7') {

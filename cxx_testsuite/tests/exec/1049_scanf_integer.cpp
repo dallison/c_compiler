@@ -64,5 +64,29 @@ int main() {
       consumed != 2) {
     return 23;
   }
+
+  // A sign belongs at the front of a number. After a digit it ends the
+  // number and is left for the format to match.
+  unsigned long long lo = 0;
+  unsigned long long hi = 0;
+  if (std::sscanf("0000000080000000-000000008001f000 r-xp", "%llx-%llx", &lo,
+                  &hi) != 2 ||
+      lo != 0x80000000ull || hi != 0x8001f000ull) {
+    return 24;
+  }
+  int first = 0;
+  int second = 0;
+  if (std::sscanf("12-34", "%d-%d", &first, &second) != 2 || first != 12 ||
+      second != 34) {
+    return 25;
+  }
+  if (std::sscanf("12+34", "%d+%d", &first, &second) != 2 || first != 12 ||
+      second != 34) {
+    return 26;
+  }
+  if (std::sscanf("5-3", "%d%d", &first, &second) != 2 || first != 5 ||
+      second != -3) {
+    return 27;
+  }
   return 0;
 }

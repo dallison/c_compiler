@@ -204,13 +204,24 @@ int kill(pid_t pid, int signal_number) {
 }
 
 long ptrace(int request, pid_t pid, void* addr, void* data) {
+  /* The kernel stores a PEEK* word through the data argument and returns a
+   * status. The word is the return value here, and any bit pattern is a
+   * valid word: a caller that must tell -1 from a failure clears errno
+   * first and checks it afterwards. */
+  if (request == PTRACE_PEEKTEXT || request == PTRACE_PEEKDATA) {
+    long word = 0;
+    long status =
+        syscall(SYS_ptrace, (long)request, (long)pid, (long)(uintptr_t)addr,
+                (long)(uintptr_t)&word);
+    if (status < 0) {
+      errno = (int)-status;
+      return -1;
+    }
+    return word;
+  }
   long result =
       syscall(SYS_ptrace, (long)request, (long)pid, (long)(uintptr_t)addr,
               (long)(uintptr_t)data);
-  /* PEEK* returns a memory word; any bit pattern is valid. */
-  if (request == PTRACE_PEEKTEXT || request == PTRACE_PEEKDATA) {
-    return result;
-  }
   return FailLong(result);
 }
 
