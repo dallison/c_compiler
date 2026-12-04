@@ -63,6 +63,7 @@ are in [tools.md](tools.md).
 | Executable | default | `ET_EXEC` | Program headers, entry point, `chmod +x` |
 | Shared object | `-shared` | `ET_DYN` | PIC image; no `PT_PHDR` |
 | Dynamic executable | `-dynamic` | `ET_EXEC` | `PT_INTERP`, `PT_DYNAMIC`, GOT/PLT |
+| Position-independent executable | `-pie` | `ET_DYN` | Same dynamic sections as `-dynamic`; addresses are relative to the load bias |
 | Relocatable | `-r` / `--relocatable` | `ET_REL` | Concatenated objects; relocs kept |
 
 Without `-r` the linker groups input sections by name, assigns virtual
@@ -111,6 +112,7 @@ These are the flags `daveld` and the driver both pass to the linker.
 | `-o FILE` | Output path |
 | `-r`, `--relocatable` | Write one `ET_REL` object |
 | `-shared` | Shared object |
+| `-pie` | Position-independent executable (`ET_DYN` with an entry and interpreter) |
 | `-static` / `-dynamic` | Fully static vs dynamic |
 | `-e SYMBOL` | Entry (`_start` by default; overrides `ENTRY()`) |
 | `-lNAME`, `-LDIR` | Library search |

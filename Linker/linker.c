@@ -140,6 +140,7 @@ void LinkerInit(Linker* linker) {
   linker->tls_align = 0;
   linker->tls_tcb_base = 0;
   linker->building_dso = false;
+  linker->building_pie = false;
   linker->custom_linker_script = false;
   linker->relocatable = false;
   linker->so_name = -1;
@@ -1459,7 +1460,7 @@ static LinkerSymbol* InventSymbol(Linker* linker, const char* name, int size, ui
   // A DSO symbol must have a regular section index so ld.so treats its value
   // as relative to the object's load bias. The precise section is immaterial
   // for these linker-computed absolute-within-image boundary values.
-  sym->header->shndx = linker->building_dso ? 1 : SHN_ABS;
+  sym->header->shndx = LinkerPositionIndependent(linker) ? 1 : SHN_ABS;
   sym->size = size;
   sym->address = address;
   return sym;
@@ -2152,11 +2153,12 @@ void LinkerLinkAllFiles(Linker* linker) {
   if (!data_init_done) {
     SegmentInit(&linker->data_segment, FakeConfigSegment());
   }
-  if (linker->building_dso && !linker->custom_linker_script) {
-    // Shared objects use position-independent virtual addresses. The default
-    // program layouts contain fixed executable addresses, so discard those
-    // bases and lay the DSO segments out consecutively from its ELF headers.
-    // User -T/--script layouts keep their ORIGIN values (e.g. a fixed vDSO).
+  if (LinkerPositionIndependent(linker) && !linker->custom_linker_script) {
+    // Shared objects and PIE executables use position-independent virtual
+    // addresses. The default program layouts contain fixed executable
+    // addresses, so discard those bases and lay the segments out
+    // consecutively from the ELF headers. User -T/--script layouts keep
+    // their ORIGIN values (e.g. a fixed vDSO).
     ClearSegmentFixedAddresses(&linker->code_segment);
     ClearSegmentFixedAddresses(&linker->dynamic_segment);
     ClearSegmentFixedAddresses(&linker->data_segment);
@@ -2248,10 +2250,18 @@ void LinkerLinkAllFiles(Linker* linker) {
   AssignSegmentSectionAddresses(linker, &linker->code_segment, 0, text_file_offset);
 
   uint64_t end_of_segments = SegmentEndAddress(&linker->code_segment);
+  // A PIE keeps the interpreter in the executable load, then starts the
+  // writable load on the next page. That is the same split a shared object
+  // uses, so the two PT_LOAD ranges do not share a page.
+  if (!linker->fully_static && linker->building_pie) {
+    AssignSegmentSectionAddresses(linker, &linker->interpreter_segment,
+                                  end_of_segments, 0);
+    end_of_segments = SegmentEndAddress(&linker->interpreter_segment);
+  }
   if (!linker->fully_static) {
     // Assign addresses to the dynamic section.
     uint64_t dynamic_start = end_of_segments;
-    if (linker->building_dso) {
+    if (LinkerPositionIndependent(linker)) {
       uint64_t alignment = linker->data_segment.config != NULL
                                ? linker->data_segment.config->alignment
                                : 0;
@@ -2268,12 +2278,13 @@ void LinkerLinkAllFiles(Linker* linker) {
     uint64_t dyn_end = SegmentEndAddress(&linker->dynamic_segment);
     if (dyn_end > end_of_segments) {
       end_of_segments = dyn_end;
-    } else if (linker->building_dso && dynamic_start > end_of_segments) {
+    } else if (LinkerPositionIndependent(linker) &&
+               dynamic_start > end_of_segments) {
       end_of_segments = dynamic_start;
     }
   }
   
-  if (!linker->fully_static && !linker->building_dso) {
+  if (!linker->fully_static && !linker->building_dso && !linker->building_pie) {
     // Assign addresses to the interpreter section.
     AssignSegmentSectionAddresses(linker, &linker->interpreter_segment, end_of_segments, 0);
     end_of_segments = SegmentEndAddress(&linker->interpreter_segment);
@@ -2560,13 +2571,20 @@ static void BuildSections(Linker* linker, ELFWriterFile* elf) {
     BuildOutputSection(linker, elf, &linker->code_segment, linker->code_segment.sections.value.p[i]);
   }
   
+  if (!linker->fully_static && linker->building_pie) {
+    for (size_t i = 0; i < linker->interpreter_segment.sections.length; i++) {
+      BuildOutputSection(linker, elf, &linker->interpreter_segment,
+                         linker->interpreter_segment.sections.value.p[i]);
+    }
+  }
+
   if (!linker->fully_static) {
     for (size_t i = 0; i < linker->dynamic_segment.sections.length; i++) {
       BuildOutputSection(linker, elf, &linker->dynamic_segment, linker->dynamic_segment.sections.value.p[i]);
     }
   }
-  
-  if (!linker->fully_static && !linker->building_dso) {
+
+  if (!linker->fully_static && !linker->building_dso && !linker->building_pie) {
     for (size_t i = 0; i < linker->interpreter_segment.sections.length; i++) {
       BuildOutputSection(linker, elf, &linker->interpreter_segment, linker->interpreter_segment.sections.value.p[i]);
     }
@@ -2700,8 +2718,8 @@ static void InsertSegments(Linker* linker, ELFWriterFile* elf) {
     ELFWriterSection* section = elf->sections.value.p[i];
     if (section->header.type == SHT(dynamic)) {
       ELFWriterSegmentAddSection(dynamic_segment, section);
-      ELFWriterSegmentAddSection(linker->building_dso ? data_segment
-                                                       : code_segment,
+      ELFWriterSegmentAddSection(LinkerPositionIndependent(linker) ? data_segment
+                                                                   : code_segment,
                                  section);
     } else if (StringEqual(&section->name, ".interp")) {
       ELFWriterSegmentAddSection(interpreter_segment, section);
@@ -2988,7 +3006,7 @@ bool LinkerWriteOutput(Linker* linker, FILE* output) {
   ELFWriterFile elf;
 
   ELFWriterFileInit(&elf,
-                    linker->building_dso ? ET(dyn) : ET(exec),
+                    LinkerPositionIndependent(linker) ? ET(dyn) : ET(exec),
                     linker->elf_machine_type,
                     linker->elf_flags,
                     linker->fully_static ? NULL :

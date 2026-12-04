@@ -42,6 +42,10 @@ String* Link(int argc, char** argv) {
       if (strcmp(argv[i], "-shared") == 0) {
         linker.building_dso = true;
         option_ok = true;
+      } else if (strcmp(argv[i], "-pie") == 0 ||
+                 strcmp(argv[i], "--pie") == 0) {
+        linker.building_pie = true;
+        option_ok = true;
       } else if (strcmp(argv[i], "-r") == 0 ||
                  strcmp(argv[i], "--relocatable") == 0) {
         linker.relocatable = true;
@@ -233,6 +237,12 @@ String* Link(int argc, char** argv) {
     }
   }
   
+  if (linker.building_pie &&
+      (linker.building_dso || linker.relocatable || linker.fully_static)) {
+    fprintf(stderr, "-pie cannot be combined with -shared, -r, or -static\n");
+    return NULL;
+  }
+
   if (!output_set) {
     if (linker.relocatable) {
       StringSet(&linker.output_filename, "a.o");

@@ -486,7 +486,7 @@ static void DefineBoundSymbol(Linker* linker, const char* name,
     symbol = LinkerInventSymbol(linker, name, (int)pointer_size);
   }
   symbol->defined = true;
-  symbol->header->shndx = linker->building_dso ? 1 : SHN_ABS;
+  symbol->header->shndx = LinkerPositionIndependent(linker) ? 1 : SHN_ABS;
   symbol->size = pointer_size;
   symbol->address = address;
 }

@@ -209,6 +209,7 @@ typedef struct Linker {
   // object files.  Taken from the first object file read.
   const ELFFormatOps* ops;
   bool building_dso;          // True if building a shared object.
+  bool building_pie;          // True if building a position-independent executable.
   bool custom_linker_script;  // True if layout came from -T/--script.
   bool relocatable;           // True if producing a relocatable object (ld -r).
   bool fully_static;          // Generating fully static executable.
@@ -238,6 +239,11 @@ typedef struct Linker {
   // running thread's address. Entries are TlsAbsoluteFixup*.
   Vector tls_abs_fixups;
 } Linker;
+
+/* A shared object or a PIE: virtual addresses are relative to the load bias. */
+static inline bool LinkerPositionIndependent(const Linker* linker) {
+  return linker->building_dso || linker->building_pie;
+}
 
 // One pointer in the linked image that must hold a thread's address of a
 // thread-local object. `place` is a link-time virtual address, or a TLS-template

@@ -998,6 +998,7 @@ static void AddDefaultRuntime(Vector* linker_args, Vector* owned_paths,
    */
   if (runtime->os == kTargetOSDaveOS) {
     if (nostdlib || VectorContainsCString(linker_args, "-dynamic") ||
+        VectorContainsCString(linker_args, "-pie") ||
         LinkerArgsContainSharedObject(linker_args)) {
       EnsureDaveOsInterpreter(linker_args);
     } else if (!VectorContainsCString(linker_args, "-static")) {
@@ -1035,10 +1036,12 @@ static void AddDefaultRuntime(Vector* linker_args, Vector* owned_paths,
     return;
   }
 
-  bool dynamic = VectorContainsCString(linker_args, "-dynamic");
+  bool dynamic = VectorContainsCString(linker_args, "-dynamic") ||
+                 VectorContainsCString(linker_args, "-pie");
   if (dynamic) {
     if (VectorContainsCString(linker_args, "-static")) {
-      fprintf(stderr, "-dynamic and -static cannot be used together\n");
+      fprintf(stderr,
+              "-static cannot be combined with -dynamic or -pie\n");
       exit(1);
     }
     if (runtime->os == kTargetOSNone || runtime->os == kTargetOSDaveOS) {
@@ -1688,6 +1691,9 @@ static CompilerOptionDefinition driver_options[] = {
      kOptionGroupLinking},
     {"-shared", kCompilerOptionBool, kOptionDriver, false,
      "Create a shared library; implies -fPIC", kOptionGroupLinking},
+    {"-pie", kCompilerOptionBool, kOptionDriver, false,
+     "Create a position-independent executable; implies -fPIC",
+     kOptionGroupLinking},
     {"-r", kCompilerOptionBool, kOptionDriver, false,
      "Link a relocatable object (daveld -r); do not add CRT or libc",
      kOptionGroupLinking},
@@ -1948,6 +1954,9 @@ static int ParseArg(int i, int argc, char** argv,
       VectorAppend(compiler_args, "-fPIC");
       VectorAppend(compiler_args, "-ftls-model=local-exec");
     } else if (StringEqual(option, "-shared")) {
+      VectorAppend(linker_args, argv[i]);
+      VectorAppend(compiler_args, "-fPIC");
+    } else if (StringEqual(option, "-pie")) {
       VectorAppend(linker_args, argv[i]);
       VectorAppend(compiler_args, "-fPIC");
     } else if (StringEqual(option, "-r") ||
