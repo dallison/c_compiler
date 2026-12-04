@@ -87,6 +87,38 @@ pid_t fork(void) {
   return (pid_t)FailErrno(syscall(SYS_clone, (long)SIGCHLD, 0, 0, 0, 0));
 }
 
+pid_t vfork(void) {
+  int pipes[2];
+  pid_t pid;
+  char byte;
+  if (pipe2(pipes, O_CLOEXEC) != 0) {
+    return -1;
+  }
+  pid = fork();
+  if (pid < 0) {
+    int saved = errno;
+    close(pipes[0]);
+    close(pipes[1]);
+    errno = saved;
+    return -1;
+  }
+  if (pid == 0) {
+    close(pipes[0]);
+    /* The write end is CLOEXEC, so exec or _exit unblocks the parent. */
+    return 0;
+  }
+  close(pipes[1]);
+  for (;;) {
+    ssize_t n = read(pipes[0], &byte, 1);
+    if (n < 0 && errno == EINTR) {
+      continue;
+    }
+    break;
+  }
+  close(pipes[0]);
+  return pid;
+}
+
 long daveos_clone(unsigned long flags, void* child_stack, int* parent_tid,
                   void* tls, int* child_tid) {
   return FailErrno(syscall(SYS_clone, (long)flags, child_stack,

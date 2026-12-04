@@ -75,6 +75,8 @@ struct daveos_thread_create {
 #define DAVEOS_SYS_NETIF6 (DAVEOS_SYS_BASE + 56)
 /* x0 = user pointer to daveos_aio_req. Queues a positioned read or write. */
 #define DAVEOS_SYS_AIO (DAVEOS_SYS_BASE + 57)
+/* x0 = tid in this process. Wake that thread out of a blocking wait. */
+#define DAVEOS_SYS_THREAD_KICK (DAVEOS_SYS_BASE + 58)
 #define DAVEOS_SYS_MONOTONIC_TIME (DAVEOS_SYS_BASE + 37)
 #define DAVEOS_SYS_REALTIME_TIME (DAVEOS_SYS_BASE + 38)
 #define DAVEOS_SYS_STATFS (DAVEOS_SYS_BASE + 39)

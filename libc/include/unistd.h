@@ -695,6 +695,9 @@ extern int    execve(const char *path, char **argv, char **envp);
 extern int    execvp(const char *file, char **argv);
 extern int    execvpw(const char *file, char **argv);
 extern pid_t    fork(void);
+#if !defined(__DAVECC_NATIVE_DARWIN__)
+extern pid_t    vfork(void);
+#endif
 extern pid_t    setsid(void);
 extern int    setpgid(pid_t pid, pid_t pgid);
 extern pid_t    getpgid(pid_t pid);

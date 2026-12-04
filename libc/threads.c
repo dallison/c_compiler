@@ -18,6 +18,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #if !defined(__DAVECC_NATIVE_DARWIN__)
+#include <pthread.h>
 #include <sched.h>
 #endif
 
@@ -1523,9 +1524,146 @@ static void* PthreadResultTake(thrd_t tid) {
   return value;
 }
 
+#if !defined(__DAVECC_NATIVE_DARWIN__)
+enum {
+  kCancelSlots = 64,
+  kMutexRobust = 1,
+  kMutexInconsistent = 2,
+  kMutexDead = 2,
+  kMutexBroken = 3
+};
+
+struct CancelSlot {
+  pthread_t tid;
+  int state;
+  int pending;
+  int used;
+  pthread_mutex_t* robust;
+};
+
+static struct CancelSlot cancel_slots[kCancelSlots];
+static int cancel_slots_lock;
+
+static void CancelSlotsLock(void) {
+  int expected = 0;
+  while (!__atomic_compare_exchange_n(&cancel_slots_lock, &expected, 1, 0, 2,
+                                      0)) {
+    expected = 0;
+    sched_yield();
+  }
+}
+
+static void CancelSlotsUnlock(void) {
+  __atomic_store_n(&cancel_slots_lock, 0, 3);
+}
+
+static struct CancelSlot* CancelSlotFind(pthread_t tid) {
+  int i;
+  for (i = 0; i < kCancelSlots; i++) {
+    if (cancel_slots[i].used && cancel_slots[i].tid == tid) {
+      return &cancel_slots[i];
+    }
+  }
+  return NULL;
+}
+
+static struct CancelSlot* CancelSlotGet(pthread_t tid) {
+  struct CancelSlot* found = CancelSlotFind(tid);
+  int i;
+  if (found != NULL) {
+    return found;
+  }
+  for (i = 0; i < kCancelSlots; i++) {
+    if (!cancel_slots[i].used) {
+      cancel_slots[i].used = 1;
+      cancel_slots[i].tid = tid;
+      cancel_slots[i].state = PTHREAD_CANCEL_ENABLE;
+      cancel_slots[i].pending = 0;
+      cancel_slots[i].robust = NULL;
+      return &cancel_slots[i];
+    }
+  }
+  return NULL;
+}
+
+static int CancelArmed(pthread_t tid) {
+  struct CancelSlot* slot;
+  int armed;
+  CancelSlotsLock();
+  slot = CancelSlotFind(tid);
+  armed = slot != NULL && slot->pending && slot->state == PTHREAD_CANCEL_ENABLE;
+  CancelSlotsUnlock();
+  return armed;
+}
+
+static void CancelAct(void) {
+  if (CancelArmed((pthread_t)thrd_current())) {
+    pthread_exit(PTHREAD_CANCELED);
+  }
+}
+
+static void RobustPush(pthread_mutex_t* mutex) {
+  struct CancelSlot* slot;
+  CancelSlotsLock();
+  slot = CancelSlotGet((pthread_t)thrd_current());
+  if (slot != NULL) {
+    mutex->__robust_next = slot->robust;
+    slot->robust = mutex;
+  }
+  CancelSlotsUnlock();
+}
+
+static void RobustUnlink(pthread_mutex_t* mutex) {
+  struct CancelSlot* slot;
+  pthread_mutex_t** link;
+  CancelSlotsLock();
+  slot = CancelSlotFind((pthread_t)thrd_current());
+  if (slot != NULL) {
+    link = &slot->robust;
+    while (*link != NULL) {
+      if (*link == mutex) {
+        *link = mutex->__robust_next;
+        break;
+      }
+      link = &(*link)->__robust_next;
+    }
+  }
+  CancelSlotsUnlock();
+  mutex->__robust_next = NULL;
+}
+
+static void RobustAbandon(pthread_t tid) {
+  struct CancelSlot* slot;
+  pthread_mutex_t* list = NULL;
+  CancelSlotsLock();
+  slot = CancelSlotFind(tid);
+  if (slot != NULL) {
+    list = slot->robust;
+    slot->robust = NULL;
+    slot->used = 0;
+    slot->pending = 0;
+  }
+  CancelSlotsUnlock();
+  while (list != NULL) {
+    pthread_mutex_t* held = list;
+    list = held->__robust_next;
+    held->__robust_next = NULL;
+    held->owner = 0;
+    held->type &= ~kMutexInconsistent;
+    __atomic_store_n(&held->state, kMutexDead, 3);
+#if defined(__DAVECC_HAS_GUEST_THREADS__)
+    (void)__davecc_addr_wake(&held->state, 0);
+#endif
+  }
+}
+#endif
+
 /* Drop the return value of a detached thread. Joinable threads keep it for
  * pthread_join. The detached set and the result list share one lock. */
 static void PthreadFinish(thrd_t self, void* value) {
+#if !defined(__DAVECC_NATIVE_DARWIN__)
+  RobustAbandon((pthread_t)self);
+#endif
   PthreadResult* entry = (PthreadResult*)malloc(sizeof(PthreadResult));
   PthreadResultsLock();
   if (PthreadDetachedHas(self)) {
@@ -1674,6 +1812,9 @@ int pthread_join(pthread_t thread, void** value_ptr) {
   long rc = syscall(SYS_THREAD_JOIN, (long)thread,
                     value_ptr != NULL ? &code : 0);
   if (rc != 0) {
+#if defined(__DAVECC_HAS_GUEST_THREADS__) && !defined(__DAVECC_NATIVE_DARWIN__)
+    CancelAct();
+#endif
     return rc == -(long)EINVAL ? EINVAL : ESRCH;
   }
   if (value_ptr != NULL) {
@@ -1738,13 +1879,114 @@ void pthread_exit(void* value) {
 #endif
 }
 
+#if defined(__DAVECC_HAS_GUEST_THREADS__) && !defined(__DAVECC_NATIVE_DARWIN__)
+int pthread_setcancelstate(int state, int* oldstate) {
+  struct CancelSlot* slot;
+  if (state != PTHREAD_CANCEL_ENABLE && state != PTHREAD_CANCEL_DISABLE) {
+    return EINVAL;
+  }
+  CancelSlotsLock();
+  slot = CancelSlotGet((pthread_t)thrd_current());
+  if (slot == NULL) {
+    CancelSlotsUnlock();
+    return EAGAIN;
+  }
+  if (oldstate != NULL) *oldstate = slot->state;
+  slot->state = state;
+  CancelSlotsUnlock();
+  return 0;
+}
+
+int pthread_setcanceltype(int type, int* oldtype) {
+  if (type == PTHREAD_CANCEL_ASYNCHRONOUS) return ENOTSUP;
+  if (type != PTHREAD_CANCEL_DEFERRED) return EINVAL;
+  if (oldtype != NULL) *oldtype = PTHREAD_CANCEL_DEFERRED;
+  return 0;
+}
+
+int pthread_cancel(pthread_t thread) {
+  struct CancelSlot* slot;
+  if (thread == 0) return ESRCH;
+  CancelSlotsLock();
+  slot = CancelSlotGet(thread);
+  if (slot == NULL) {
+    CancelSlotsUnlock();
+    return EAGAIN;
+  }
+  slot->pending = 1;
+  CancelSlotsUnlock();
+#if defined(__DAVECC_DAVEOS__)
+  long kicked = syscall(DAVEOS_SYS_THREAD_KICK, (long)thread);
+  if (kicked == -(long)ESRCH && thread != (pthread_t)thrd_current()) {
+    CancelSlotsLock();
+    slot = CancelSlotFind(thread);
+    if (slot != NULL) {
+      slot->used = 0;
+      slot->pending = 0;
+    }
+    CancelSlotsUnlock();
+    return ESRCH;
+  }
+#else
+  (void)thread;
+#endif
+  return 0;
+}
+
+void pthread_testcancel(void) {
+  CancelAct();
+}
+
+int pthread_mutexattr_init(pthread_mutexattr_t* attr) {
+  if (attr == NULL) return EINVAL;
+  attr->dummy = PTHREAD_MUTEX_STALLED;
+  return 0;
+}
+
+int pthread_mutexattr_destroy(pthread_mutexattr_t* attr) {
+  if (attr == NULL) return EINVAL;
+  return 0;
+}
+
+int pthread_mutexattr_getrobust(const pthread_mutexattr_t* attr, int* robust) {
+  if (attr == NULL || robust == NULL) return EINVAL;
+  *robust = attr->dummy;
+  return 0;
+}
+
+int pthread_mutexattr_setrobust(pthread_mutexattr_t* attr, int robust) {
+  if (attr == NULL) return EINVAL;
+  if (robust != PTHREAD_MUTEX_STALLED && robust != PTHREAD_MUTEX_ROBUST) {
+    return EINVAL;
+  }
+  attr->dummy = robust;
+  return 0;
+}
+
+int pthread_mutex_consistent(pthread_mutex_t* mutex) {
+  if (mutex == NULL) return EINVAL;
+  if ((mutex->type & kMutexRobust) == 0) return EINVAL;
+  if (mutex->owner != (pthread_t)thrd_current()) return EPERM;
+  if ((mutex->type & kMutexInconsistent) == 0) return EINVAL;
+  mutex->type &= ~kMutexInconsistent;
+  return 0;
+}
+#endif
+
 int pthread_mutex_init(pthread_mutex_t* mutex, const pthread_mutexattr_t* attr) {
-  (void)attr;
   if (mutex == NULL) return EINVAL;
   mutex->state = 0;
   mutex->owner = 0;
   mutex->recursion = 0;
   mutex->type = 0;
+#if defined(__DAVECC_HAS_GUEST_THREADS__) && !defined(__DAVECC_NATIVE_DARWIN__)
+  mutex->__robust_next = NULL;
+  if (attr != NULL && attr->dummy == PTHREAD_MUTEX_ROBUST) {
+    mutex->type = kMutexRobust;
+  }
+#else
+  (void)attr;
+#endif
   return 0;
 }
 
@@ -1756,11 +1998,28 @@ int pthread_mutex_destroy(pthread_mutex_t* mutex) {
 int pthread_mutex_lock(pthread_mutex_t* mutex) {
   if (mutex == NULL) return EINVAL;
   for (;;) {
+#if defined(__DAVECC_HAS_GUEST_THREADS__) && !defined(__DAVECC_NATIVE_DARWIN__)
+    if (__atomic_load_n(&mutex->state, 2) == kMutexBroken) {
+      return ENOTRECOVERABLE;
+    }
+#endif
     unsigned int expected = 0;
     if (__atomic_compare_exchange_n(&mutex->state, &expected, 1, 0, 2, 0)) {
       mutex->owner = (pthread_t)thrd_current();
+#if defined(__DAVECC_HAS_GUEST_THREADS__) && !defined(__DAVECC_NATIVE_DARWIN__)
+      if ((mutex->type & kMutexRobust) != 0) RobustPush(mutex);
+#endif
       return 0;
     }
+#if defined(__DAVECC_HAS_GUEST_THREADS__) && !defined(__DAVECC_NATIVE_DARWIN__)
+    expected = kMutexDead;
+    if (__atomic_compare_exchange_n(&mutex->state, &expected, 1, 0, 2, 0)) {
+      mutex->owner = (pthread_t)thrd_current();
+      mutex->type |= kMutexInconsistent;
+      if ((mutex->type & kMutexRobust) != 0) RobustPush(mutex);
+      return EOWNERDEAD;
+    }
+#endif
 #if defined(__DAVECC_HAS_GUEST_THREADS__)
     unsigned int locked = 1;
     if (__davecc_addr_wait(&mutex->state, &locked, sizeof(locked), -1) ==
@@ -1775,6 +2034,21 @@ int pthread_mutex_lock(pthread_mutex_t* mutex) {
 
 int pthread_mutex_unlock(pthread_mutex_t* mutex) {
   if (mutex == NULL) return EINVAL;
+#if defined(__DAVECC_HAS_GUEST_THREADS__) && !defined(__DAVECC_NATIVE_DARWIN__)
+  if ((mutex->type & kMutexRobust) != 0) {
+    if (mutex->owner != (pthread_t)thrd_current()) return EPERM;
+    RobustUnlink(mutex);
+    if ((mutex->type & kMutexInconsistent) != 0) {
+      mutex->type &= ~kMutexInconsistent;
+      mutex->owner = 0;
+      __atomic_store_n(&mutex->state, kMutexBroken, 3);
+#if defined(__DAVECC_HAS_GUEST_THREADS__)
+      (void)__davecc_addr_wake(&mutex->state, 0);
+#endif
+      return EINVAL;
+    }
+  }
+#endif
   mutex->owner = 0;
   __atomic_store_n(&mutex->state, 0, 3);
 #if defined(__DAVECC_HAS_GUEST_THREADS__)
@@ -1785,11 +2059,26 @@ int pthread_mutex_unlock(pthread_mutex_t* mutex) {
 
 int pthread_mutex_trylock(pthread_mutex_t* mutex) {
   if (mutex == NULL) return EINVAL;
+#if defined(__DAVECC_HAS_GUEST_THREADS__) && !defined(__DAVECC_NATIVE_DARWIN__)
+  if (__atomic_load_n(&mutex->state, 2) == kMutexBroken) return ENOTRECOVERABLE;
+#endif
   unsigned int expected = 0;
   if (__atomic_compare_exchange_n(&mutex->state, &expected, 1, 0, 2, 0)) {
     mutex->owner = (pthread_t)thrd_current();
+#if defined(__DAVECC_HAS_GUEST_THREADS__) && !defined(__DAVECC_NATIVE_DARWIN__)
+    if ((mutex->type & kMutexRobust) != 0) RobustPush(mutex);
+#endif
     return 0;
   }
+#if defined(__DAVECC_HAS_GUEST_THREADS__) && !defined(__DAVECC_NATIVE_DARWIN__)
+  expected = kMutexDead;
+  if (__atomic_compare_exchange_n(&mutex->state, &expected, 1, 0, 2, 0)) {
+    mutex->owner = (pthread_t)thrd_current();
+    mutex->type |= kMutexInconsistent;
+    if ((mutex->type & kMutexRobust) != 0) RobustPush(mutex);
+    return EOWNERDEAD;
+  }
+#endif
   return EBUSY;
 }
 
@@ -1832,7 +2121,11 @@ int pthread_cond_wait(pthread_cond_t* cond, pthread_mutex_t* mutex) {
 #else
   while (__atomic_load_n(&cond->generation, 0) == seen) thrd_yield();
 #endif
-  return pthread_mutex_lock(mutex);
+  int locked = pthread_mutex_lock(mutex);
+#if defined(__DAVECC_HAS_GUEST_THREADS__) && !defined(__DAVECC_NATIVE_DARWIN__)
+  CancelAct();
+#endif
+  return locked;
 }
 
 int pthread_mutex_timedlock(pthread_mutex_t* mutex,
@@ -1888,6 +2181,9 @@ int pthread_cond_timedwait(pthread_cond_t* cond, pthread_mutex_t* mutex,
 #endif
   int locked = pthread_mutex_lock(mutex);
   if (locked != 0) return locked;
+#if defined(__DAVECC_HAS_GUEST_THREADS__) && !defined(__DAVECC_NATIVE_DARWIN__)
+  CancelAct();
+#endif
   if (waited == thrd_timedout &&
       __atomic_load_n(&cond->generation, 2) == seen) {
     return ETIMEDOUT;

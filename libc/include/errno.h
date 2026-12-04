@@ -256,6 +256,8 @@
 #define ECANCELED       63
 #define EINPROGRESS     64      /* Operation now in progress */
 #define EMSGSIZE        65      /* Message too long */
+#define EOWNERDEAD      66      /* Robust mutex owner died */
+#define ENOTRECOVERABLE 67      /* Robust mutex is unusable */
 #endif
 
 #if defined(__6502__)

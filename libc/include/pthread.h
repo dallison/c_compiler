@@ -39,11 +39,12 @@ extern "C" {
 typedef unsigned long pthread_t;
 typedef unsigned int pthread_key_t;
 
-typedef struct {
+typedef struct pthread_mutex {
   unsigned int state;
   pthread_t owner;
   unsigned int recursion;
   int type;
+  struct pthread_mutex* __robust_next;
 } pthread_mutex_t;
 
 typedef struct {
@@ -193,6 +194,25 @@ int pthread_mutex_timedlock(pthread_mutex_t*, const struct timespec*);
 [[noreturn]] void pthread_exit(void*);
 #else
 void __attribute__((noreturn)) pthread_exit(void*);
+#endif
+
+#if !defined(__DAVECC_NATIVE_DARWIN__)
+#define PTHREAD_CANCELED ((void*)-1)
+#define PTHREAD_CANCEL_ENABLE 0
+#define PTHREAD_CANCEL_DISABLE 1
+#define PTHREAD_CANCEL_DEFERRED 0
+#define PTHREAD_CANCEL_ASYNCHRONOUS 1
+#define PTHREAD_MUTEX_STALLED 0
+#define PTHREAD_MUTEX_ROBUST 1
+int pthread_setcancelstate(int, int*);
+int pthread_setcanceltype(int, int*);
+int pthread_cancel(pthread_t);
+void pthread_testcancel(void);
+int pthread_mutexattr_init(pthread_mutexattr_t*);
+int pthread_mutexattr_destroy(pthread_mutexattr_t*);
+int pthread_mutexattr_getrobust(const pthread_mutexattr_t*, int*);
+int pthread_mutexattr_setrobust(pthread_mutexattr_t*, int);
+int pthread_mutex_consistent(pthread_mutex_t*);
 #endif
 
 #ifdef __cplusplus
