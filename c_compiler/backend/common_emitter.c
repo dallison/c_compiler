@@ -20,11 +20,9 @@
 
 static COMPILER_UNUSED void FilePrinter(int index, File* file, void* data) {
   FILE* fp = data;
-  if (index == 0) {
-    // Don't emit index 0 as this is the current file.
-    return;
-  }
-  fprintf(fp, "\t.file %d \"%s\"\n", index, file->name.value);
+  // DWARF file numbers are 1-based and match .loc (fileno + 1). Index 0 is a
+  // real source file; skipping it made .loc point at a duplicate entry.
+  fprintf(fp, "\t.file %d \"%s\"\n", index + 1, file->name.value);
 }
 
 
@@ -610,9 +608,9 @@ bool EmitTranslationUnitContents(struct Compiler* compiler, FILE* asm_file) {
 }
 
 static void ModuleFilePrinter(int index, File* file, void* data) {
-  if (index != 0) {
-    AsmModuleFile(data, index, file->name.value);
-  }
+  // Same numbering as .loc (file index + 1). Skipping index 0 duplicated the
+  // primary source via the unindexed .file and shifted every line entry.
+  AsmModuleFile(data, index + 1, file->name.value);
 }
 
 void EmitAssemblyPreambleToModule(struct Compiler* compiler,

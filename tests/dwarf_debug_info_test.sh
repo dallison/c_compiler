@@ -261,9 +261,13 @@ def parse_dies(info, abbrevs, debug_str):
     if address_size not in (2, 4, 8):
         raise ValueError("unexpected address size %d" % address_size)
     dies = []
+    parents = []
     while cur.offset < 4 + unit_length:
         abbrev_code = cur.uleb()
         if abbrev_code == 0:
+            if not parents:
+                raise ValueError("end of children with no open parent")
+            parents.pop()
             continue
         if abbrev_code not in abbrevs:
             raise ValueError("unknown abbreviation %d" % abbrev_code)
@@ -271,7 +275,12 @@ def parse_dies(info, abbrevs, debug_str):
         values = {}
         for attr, form in attrs:
             values[attr] = skip_form(cur, form, address_size, debug_str)
-        dies.append((tag, values))
+        parent = parents[-1] if parents else None
+        dies.append((tag, values, parent))
+        if has_children:
+            parents.append(tag)
+    if parents:
+        raise ValueError("unclosed DWARF children: %s" % parents)
     return dies, address_size
 
 
@@ -326,12 +335,13 @@ def check_object(path, expect_language):
     files = parse_debug_line(sections[".debug_line"])
     names = {}
     tags_by_name = {}
-    for tag, values in dies:
+    for tag, values, parent in dies:
         name = values.get(DW_AT_name)
         if name:
             names.setdefault(name, []).append(tag)
             tags_by_name[name] = tag
-    cu = next((values for tag, values in dies if tag == DW_TAG_compile_unit), None)
+    cu = next((values for tag, values, parent in dies
+               if tag == DW_TAG_compile_unit), None)
     if cu is None:
         raise ValueError("missing DW_TAG_compile_unit")
     language = cu.get(DW_AT_language)
@@ -363,7 +373,7 @@ def check_object(path, expect_language):
         if tag not in names[name]:
             raise ValueError("DIE %s has tags %s, expected %s" %
                              (name, names[name], tag))
-    add = next(values for tag, values in dies
+    add = next(values for tag, values, parent in dies
                if tag == DW_TAG_subprogram and values.get(DW_AT_name) == "add")
     if DW_AT_frame_base not in add:
         raise ValueError("subprogram add is missing DW_AT_frame_base")
@@ -373,12 +383,27 @@ def check_object(path, expect_language):
     cu_high = cu.get(DW_AT_high_pc)
     if not cu_high:
         raise ValueError("compile unit has empty DW_AT_high_pc %s" % cu_high)
-    sum_var = next(values for tag, values in dies
+    sum_var = next(values for tag, values, parent in dies
                     if tag == DW_TAG_variable and values.get(DW_AT_name) == "sum")
     if DW_AT_location not in sum_var:
         raise ValueError("variable sum is missing DW_AT_location")
     if not files:
         raise ValueError("line table has no files")
+    # A type referenced by a member is a compile-unit sibling, not a child of
+    # the structure. Nested pointer and base types used to be emitted there.
+    type_tags = {DW_TAG_base_type, DW_TAG_pointer_type, DW_TAG_structure_type,
+                 DW_TAG_enumeration_type, DW_TAG_array_type}
+    for tag, values, parent in dies:
+        if parent == DW_TAG_structure_type and tag != DW_TAG_member:
+            raise ValueError(
+                "structure child %s (%s) is not a member" %
+                (values.get(DW_AT_name), tag))
+        if parent == DW_TAG_subprogram and tag in type_tags:
+            raise ValueError("subprogram contains nested type %s" %
+                             values.get(DW_AT_name))
+        if parent == DW_TAG_enumeration_type and tag != DW_TAG_enumerator:
+            raise ValueError("enum child %s is not an enumerator" %
+                             values.get(DW_AT_name))
     print("ok %s address_size=%d files=%s dies=%d high_pc=%s" %
           (os.path.basename(path), address_size, files, len(dies), high_pc))
 
@@ -503,7 +528,7 @@ def register_locations(path, target):
     low = high = 0
     locations = {}
     calls = {}
-    for tag, values in dies:
+    for tag, values, parent in dies:
         if tag == DW_TAG_subprogram:
             function = values.get(DW_AT_name)
             low = values.get(DW_AT_low_pc)

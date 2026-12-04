@@ -2052,6 +2052,38 @@ static void LinkerLinkRelocatable(Linker* linker) {
 // out the block the same way.  Padding is redone here against B: grouping
 // padded against offset 0, which only matches when B is a multiple of the
 // alignment.
+// Names copied into the output by AddDebugSections. The address layout
+// reserves a section header for each one that is actually present; a short
+// reservation pushes the file image a page ahead of the linked addresses
+// and drops the ELF header out of the first PT_LOAD.
+static const char* kDebugSectionNames[] = {
+    ".debug_abbrev", ".debug_info",   ".debug_line",  ".debug_str",
+    ".debug_loc",    ".debug_ranges", ".debug_frame", ".debug_aranges",
+};
+
+static bool ObjectHasDebugSection(ObjectFile* file, const char* name) {
+  if (file == NULL || file->elf_file == NULL) {
+    return false;
+  }
+  ELFReaderSection* section = ELFReaderFileFindSection(file->elf_file, name);
+  return section != NULL && !section->discarded && section->contents != NULL &&
+         section->header->size != 0;
+}
+
+static int CountOutputDebugSections(Linker* linker) {
+  int count = 0;
+  for (size_t n = 0; n < sizeof(kDebugSectionNames) / sizeof(kDebugSectionNames[0]);
+       n++) {
+    for (size_t i = 0; i < linker->files.length; i++) {
+      if (ObjectHasDebugSection(linker->files.value.p[i], kDebugSectionNames[n])) {
+        count++;
+        break;
+      }
+    }
+  }
+  return count;
+}
+
 static void AssignAArch64TLSLayout(Linker* linker) {
   Segment* segment = &linker->tls_segment;
   uint64_t max_align = 1;
@@ -2239,8 +2271,14 @@ void LinkerLinkAllFiles(Linker* linker) {
     }
   }
   // NULL, .bss, .symtab, .strtab, and .shstrtab are not represented by
-  // section groups.
-  int num_sections = (int)linker->section_groups.length + 5;
+  // section groups. Debug sections and the TLS absolute-fixup section are
+  // added the same way, and each one needs a header slot so the first
+  // loadable section keeps file offset == address.
+  int num_sections = (int)linker->section_groups.length + 5 +
+                     CountOutputDebugSections(linker);
+  if (linker->tls_abs_fixups.length != 0) {
+    num_sections++;
+  }
   
   uint64_t text_file_offset = linker->ops->header_size +
   linker->ops->program_header_size * num_program_headers +
@@ -2546,17 +2584,380 @@ static void AddSymbolListToOutput(void* entry, void* data) {
     if (!sym->defined) {
       section_index = 0;
     } else if (sym->section == NULL) {
-      // Common symbol. This is in the BSS section.  The index
-      // of this is determined from the number of sections
-      // in the ELF file.  The BSS section is the last one added
-      // to the file (before the symbol table, string table, etc.)
-      section_index = (int32_t)elf->sections.length - 1;
+      // Common symbol. It lives in .bss, which is no longer the last
+      // section once debug info is appended.
+      ELFWriterSection* bss = ELFWriterFindSection(elf, ".bss");
+      section_index = bss != NULL ? bss->index : 0;
     } else {
       section_index = sym->section->output_section_index;
     }
     ELFWriterAddSymbol(elf, &sym->name, section_index,
                        type, binding, sym->header->size,
                        sym->address, &sym->index);
+  }
+}
+
+static ELFReaderSection* ObjectDebugSection(ObjectFile* file, const char* name) {
+  if (!ObjectHasDebugSection(file, name)) {
+    return NULL;
+  }
+  return ELFReaderFileFindSection(file->elf_file, name);
+}
+
+static uint64_t DebugSectionSize(ObjectFile* file, const char* name) {
+  ELFReaderSection* section = ObjectDebugSection(file, name);
+  return section == NULL ? 0 : section->header->size;
+}
+
+// Patch one object's .debug_info so its section offsets point into the
+// concatenated output. Addresses were already relocated in place.
+static bool PatchDebugInfoContribution(uint8_t* info, size_t info_size,
+                                       const uint8_t* abbrev, size_t abbrev_size,
+                                       uint32_t abbrev_base, uint32_t str_base,
+                                       uint32_t line_base, uint32_t loc_base) {
+  if (abbrev_base == 0 && str_base == 0 && line_base == 0 && loc_base == 0) {
+    return true;
+  }
+  size_t cursor = 0;
+  while (cursor + 11 <= info_size) {
+    uint32_t unit_length;
+    memcpy(&unit_length, info + cursor, 4);
+    if (unit_length == 0xffffffffu ||
+        cursor + 4 + (size_t)unit_length > info_size) {
+      return false;
+    }
+    size_t unit = cursor + 4;
+    size_t unit_end = unit + unit_length;
+    uint16_t version;
+    memcpy(&version, info + unit, 2);
+    if (version < 2 || version > 4) {
+      cursor = unit_end;
+      continue;
+    }
+    uint32_t abbrev_off;
+    memcpy(&abbrev_off, info + unit + 2, 4);
+    uint32_t patched_abbrev = abbrev_off + abbrev_base;
+    memcpy(info + unit + 2, &patched_abbrev, 4);
+    uint8_t address_size = info[unit + 6];
+    if (address_size != 4 && address_size != 8) {
+      return false;
+    }
+    if (abbrev == NULL || (size_t)abbrev_off >= abbrev_size) {
+      return false;
+    }
+    // Forms are read from this object's abbreviation table, before the base
+    // is applied. A failed walk leaves already-relocated addresses intact.
+    const uint8_t* ap = abbrev + abbrev_off;
+    const uint8_t* aend = abbrev + abbrev_size;
+    // code -> (children, attr stream). Codes are small; skip the unit if not.
+    const uint8_t* attr_at[512];
+    uint8_t children_at[512];
+    memset(attr_at, 0, sizeof(attr_at));
+    size_t ac = 0;
+    while (ap < aend) {
+      uint64_t code = 0;
+      int shift = 0;
+      for (;;) {
+        if (ap >= aend) {
+          return false;
+        }
+        uint8_t b = *ap++;
+        code |= (uint64_t)(b & 0x7f) << shift;
+        if ((b & 0x80) == 0) {
+          break;
+        }
+        shift += 7;
+      }
+      if (code == 0) {
+        break;
+      }
+      // tag
+      do {
+        if (ap >= aend) {
+          return false;
+        }
+      } while ((*ap++ & 0x80) != 0);
+      if (ap >= aend) {
+        return false;
+      }
+      uint8_t children = *ap++;
+      const uint8_t* attrs = ap;
+      for (;;) {
+        if (ap + 1 >= aend) {
+          return false;
+        }
+        uint8_t n0 = *ap++;
+        while ((n0 & 0x80) != 0) {
+          if (ap >= aend) {
+            return false;
+          }
+          n0 = *ap++;
+        }
+        uint8_t f0 = *ap++;
+        while ((f0 & 0x80) != 0) {
+          if (ap >= aend) {
+            return false;
+          }
+          f0 = *ap++;
+        }
+        if (n0 == 0 && f0 == 0) {
+          break;
+        }
+      }
+      if (code < 512) {
+        attr_at[code] = attrs;
+        children_at[code] = children;
+      }
+      (void)ac;
+    }
+    size_t ip = unit + 7;
+    int depth = 0;
+    while (ip < unit_end) {
+      uint64_t die = 0;
+      int shift = 0;
+      for (;;) {
+        if (ip >= unit_end) {
+          return false;
+        }
+        uint8_t b = info[ip++];
+        die |= (uint64_t)(b & 0x7f) << shift;
+        if ((b & 0x80) == 0) {
+          break;
+        }
+        shift += 7;
+      }
+      if (die == 0) {
+        if (depth == 0) {
+          break;
+        }
+        depth--;
+        continue;
+      }
+      if (die >= 512 || attr_at[die] == NULL) {
+        return false;
+      }
+      const uint8_t* formp = attr_at[die];
+      if (children_at[die]) {
+        depth++;
+      }
+      for (;;) {
+        uint64_t attr = 0;
+        uint64_t form = 0;
+        int sh = 0;
+        for (;;) {
+          uint8_t b = *formp++;
+          attr |= (uint64_t)(b & 0x7f) << sh;
+          if ((b & 0x80) == 0) {
+            break;
+          }
+          sh += 7;
+        }
+        sh = 0;
+        for (;;) {
+          uint8_t b = *formp++;
+          form |= (uint64_t)(b & 0x7f) << sh;
+          if ((b & 0x80) == 0) {
+            break;
+          }
+          sh += 7;
+        }
+        if (attr == 0 && form == 0) {
+          break;
+        }
+        size_t n = 0;
+        bool strp = false;
+        bool sec = false;
+        switch (form) {
+          case 0x01:
+            n = address_size;
+            break;
+          case 0x03:
+            if (ip + 2 > unit_end) {
+              return false;
+            }
+            {
+              uint16_t l;
+              memcpy(&l, info + ip, 2);
+              n = l;
+            }
+            ip += 2;
+            break;
+          case 0x04:
+            if (ip + 4 > unit_end) {
+              return false;
+            }
+            {
+              uint32_t l;
+              memcpy(&l, info + ip, 4);
+              n = l;
+            }
+            ip += 4;
+            break;
+          case 0x05:
+          case 0x12:
+            n = 2;
+            break;
+          case 0x06:
+          case 0x13:
+            n = 4;
+            break;
+          case 0x07:
+          case 0x14:
+          case 0x20:
+            n = 8;
+            break;
+          case 0x08:
+            while (ip < unit_end && info[ip] != 0) {
+              ip++;
+            }
+            n = 1;
+            break;
+          case 0x09:
+          case 0x18: {
+            uint64_t l = 0;
+            int lsh = 0;
+            for (;;) {
+              if (ip >= unit_end) {
+                return false;
+              }
+              uint8_t b = info[ip++];
+              l |= (uint64_t)(b & 0x7f) << lsh;
+              if ((b & 0x80) == 0) {
+                break;
+              }
+              lsh += 7;
+            }
+            n = (size_t)l;
+            break;
+          }
+          case 0x0a:
+            if (ip >= unit_end) {
+              return false;
+            }
+            n = info[ip++];
+            break;
+          case 0x0b:
+          case 0x0c:
+          case 0x11:
+            n = 1;
+            break;
+          case 0x0d:
+          case 0x0f:
+          case 0x15: {
+            for (;;) {
+              if (ip >= unit_end) {
+                return false;
+              }
+              if ((info[ip++] & 0x80) == 0) {
+                break;
+              }
+            }
+            n = 0;
+            break;
+          }
+          case 0x0e:
+            n = 4;
+            strp = true;
+            break;
+          case 0x10:
+          case 0x17:
+            n = 4;
+            sec = true;
+            break;
+          case 0x19:
+            n = 0;
+            break;
+          default:
+            return false;
+        }
+        if (ip + n > unit_end) {
+          return false;
+        }
+        if (strp && str_base != 0) {
+          uint32_t off;
+          memcpy(&off, info + ip, 4);
+          off += str_base;
+          memcpy(info + ip, &off, 4);
+        } else if (sec && (line_base != 0 || loc_base != 0)) {
+          uint32_t add = 0;
+          if (attr == 0x10) {
+            add = line_base;
+          } else if (attr == 0x02) {
+            add = loc_base;
+          }
+          if (add != 0) {
+            uint32_t off;
+            memcpy(&off, info + ip, 4);
+            off += add;
+            memcpy(info + ip, &off, 4);
+          }
+        }
+        ip += n;
+      }
+    }
+    cursor = unit_end;
+  }
+  return true;
+}
+
+static void AddOneDebugSection(Linker* linker, ELFWriterFile* elf,
+                               const char* name) {
+  bool any = false;
+  for (size_t i = 0; i < linker->files.length; i++) {
+    if (ObjectDebugSection(linker->files.value.p[i], name) != NULL) {
+      any = true;
+      break;
+    }
+  }
+  if (!any) {
+    return;
+  }
+  ELFWriterSectionContents* contents =
+      NewELFWriterSectionContents(kSectionContentsBuffered);
+  Buffer* buf = &contents->data.buffered;
+  uint32_t abbrev_base = 0;
+  uint32_t str_base = 0;
+  uint32_t line_base = 0;
+  uint32_t loc_base = 0;
+  for (size_t i = 0; i < linker->files.length; i++) {
+    ObjectFile* file = linker->files.value.p[i];
+    ELFReaderSection* section = ObjectDebugSection(file, name);
+    if (section == NULL) {
+      abbrev_base += (uint32_t)DebugSectionSize(file, ".debug_abbrev");
+      str_base += (uint32_t)DebugSectionSize(file, ".debug_str");
+      line_base += (uint32_t)DebugSectionSize(file, ".debug_line");
+      loc_base += (uint32_t)DebugSectionSize(file, ".debug_loc");
+      continue;
+    }
+    size_t at = buf->length;
+    BufferAppend(buf, section->contents, (size_t)section->header->size);
+    if (strcmp(name, ".debug_info") == 0) {
+      ELFReaderSection* abbrev = ObjectDebugSection(file, ".debug_abbrev");
+      (void)PatchDebugInfoContribution(
+          (uint8_t*)buf->value + at, (size_t)section->header->size,
+          abbrev == NULL ? NULL : (const uint8_t*)abbrev->contents,
+          abbrev == NULL ? 0 : (size_t)abbrev->header->size, abbrev_base,
+          str_base, line_base, loc_base);
+    }
+    abbrev_base += (uint32_t)DebugSectionSize(file, ".debug_abbrev");
+    str_base += (uint32_t)DebugSectionSize(file, ".debug_str");
+    line_base += (uint32_t)DebugSectionSize(file, ".debug_line");
+    loc_base += (uint32_t)DebugSectionSize(file, ".debug_loc");
+  }
+  contents->size = buf->length;
+  String section_name;
+  StringInit(&section_name, name);
+  ELFWriterAddSection(elf, &section_name, SHT(progbits), 0, 1, contents, 0);
+  StringDestruct(&section_name);
+}
+
+// DWARF is not allocatable. Copy the relocated section bytes into the linked
+// file so a debugger can read them. Several objects are concatenated, and
+// .debug_info offsets into the other debug sections are slid to match.
+static void AddDebugSections(Linker* linker, ELFWriterFile* elf) {
+  for (size_t i = 0; i < sizeof(kDebugSectionNames) / sizeof(kDebugSectionNames[0]);
+       i++) {
+    AddOneDebugSection(linker, elf, kDebugSectionNames[i]);
   }
 }
 
@@ -2583,7 +2984,7 @@ static void BuildSections(Linker* linker, ELFWriterFile* elf) {
       BuildOutputSection(linker, elf, &linker->dynamic_segment, linker->dynamic_segment.sections.value.p[i]);
     }
   }
-
+  
   if (!linker->fully_static && !linker->building_dso && !linker->building_pie) {
     for (size_t i = 0; i < linker->interpreter_segment.sections.length; i++) {
       BuildOutputSection(linker, elf, &linker->interpreter_segment, linker->interpreter_segment.sections.value.p[i]);
@@ -2630,6 +3031,8 @@ static void BuildSections(Linker* linker, ELFWriterFile* elf) {
     ELFWriterAddSection(elf, &name, SHT(progbits), 0, 8, contents, 0);
     StringDestruct(&name);
   }
+
+  AddDebugSections(linker, elf);
 }
 
 static void AssignSectionIndexes(Linker* linker, ELFWriterFile* elf) {
@@ -2726,6 +3129,9 @@ static void InsertSegments(Linker* linker, ELFWriterFile* elf) {
       ELFWriterSegmentAddSection(code_segment, section);
     } else if ((section->header.flags & SHF(tls)) != 0) {
       ELFWriterSegmentAddSection(tls_segment, section);
+    } else if ((section->header.flags & SHF(alloc)) == 0) {
+      // File-only sections (debug info, tls absolute fixups) are not mapped.
+      continue;
     } else if ((section->header.flags & SHF(write)) == 0) {
       ELFWriterSegmentAddSection(code_segment, section);
     } else {

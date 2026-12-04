@@ -64,6 +64,9 @@ typedef struct DebugBuilder {
   int next_abbrev_number;
   Vector all_dies;
   Vector top_dies;
+  // Types first referenced from inside a struct, function, or array. They are
+  // compile-unit children, emitted after the parent closes.
+  Vector pending_types;
   
   // Main compile_unit DIE.
   struct DIE* compile_unit;

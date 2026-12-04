@@ -952,9 +952,12 @@ void AsmModuleEmit(AsmModule* module, Assembler* assembler) {
         if (assembler->object.pass == 1) {
           String name;
           StringInit(&name, op->u.file.name);
-          DwarfAddFile(&assembler->object.dwarf, &name);
+          // An unindexed .file only names the object. Numbered entries are
+          // the line-table files, in the order they are emitted.
           if (op->u.file.index < 0) {
             StringSet(&assembler->object.filename, name.value);
+          } else {
+            DwarfAddFile(&assembler->object.dwarf, &name);
           }
           StringDestruct(&name);
         }

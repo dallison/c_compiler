@@ -150,6 +150,28 @@ static void EmitDirectory(MapKeyValue* kv, void* data) {
   BufferAppend(buffer, dir->value, dir->length + 1);  // Includes \0 at end.
 }
 
+// The directory map is sorted by path. File entries store the insertion
+// index (1, 2, ...), so the table has to be emitted in that order. Walking
+// the map points every file at the wrong directory once two are present.
+static void EmitDirectoriesInIndexOrder(Dwarf* dwarf, Buffer* debug_line) {
+  size_t count = dwarf->directory_table.length;
+  for (size_t slot = 0; slot < count; slot++) {
+    int64_t index = (int64_t)slot + 1;
+    bool found = false;
+    for (size_t i = 0; i < count; i++) {
+      MapKeyValue* kv = &dwarf->directory_table.values[i];
+      if ((int64_t)kv->value.w - 1 == index) {
+        EmitDirectory(kv, debug_line);
+        found = true;
+        break;
+      }
+    }
+    if (!found) {
+      BufferAppendByte(debug_line, 0);
+    }
+  }
+}
+
 // Build the contents of the .debug_line section from the directory table
 // file table and locations held in the assembler.
 // This emits a DWARF4 32-bit debug_line section contents.
@@ -192,8 +214,8 @@ void DwarfBuildDebugLineContents(Dwarf* dwarf, Buffer* debug_line) {
   BufferAppend(debug_line, standard_opcode_lengths,
                sizeof(standard_opcode_lengths));
 
-  // Emit dir table.
-  MapTraverse(&dwarf->directory_table, EmitDirectory, debug_line);
+  // Emit dir table in the index order the file entries refer to.
+  EmitDirectoriesInIndexOrder(dwarf, debug_line);
 
   // Terminated by a single 0 byte.
   BufferAppendByte(debug_line, 0);

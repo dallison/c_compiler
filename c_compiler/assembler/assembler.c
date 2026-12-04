@@ -1897,7 +1897,10 @@ static void HandleDirective_file(Assembler* assembler) {
   } else {
     AssemblerError(assembler, "Missing filename string in .file directive");
   }
-  if (assembler->object.pass == 1) {
+  // A .file without an index only names the object for the assembler. A
+  // numbered .file is a DWARF line-table entry. Adding both inserted the
+  // primary source twice and shifted every .loc file number.
+  if (assembler->object.pass == 1 && index != -1) {
     DwarfAddFile(&assembler->object.dwarf, &filename);
   }
   StringDestruct(&filename);

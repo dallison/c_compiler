@@ -52,6 +52,7 @@ void DebugBuilderInit(DebugBuilder* builder,
   builder->next_abbrev_number = 1;
   VectorInit(&builder->all_dies);
   VectorInit(&builder->top_dies);
+  VectorInit(&builder->pending_types);
   VectorInit(&builder->location_lists);
   BufferInit(&builder->bytes);
   builder->fp = NULL;
@@ -83,6 +84,7 @@ void DebugBuilderDestruct(DebugBuilder* builder) {
   VectorDestructWithContents(&builder->all_dies,
                              (VectorElementDestructor)DIEDestruct, /*free_element=*/true);
   VectorDestruct(&builder->top_dies);
+  VectorDestruct(&builder->pending_types);
   VectorDestruct(&builder->location_lists);
   BufferDestruct(&builder->bytes);
 }
@@ -1630,6 +1632,35 @@ static void EmitEndOfChildren(DebugBuilder* builder) {
   WriteByte(&builder->bytes, 0);
 }
 
+// Depth of DIEs whose children are still open. A type referenced from inside
+// one of them is not a child of that DIE; it waits and is emitted as a
+// compile-unit sibling once the parent has closed.
+static int die_child_depth;
+
+static void FlushPendingTypes(DebugBuilder* builder);
+
+static void EmitReferencedType(DebugBuilder* builder, DIE* type) {
+  if (type == NULL || type->emitted) {
+    return;
+  }
+  if (die_child_depth > 0) {
+    VectorAppend(&builder->pending_types, type);
+    return;
+  }
+  DIEEmit(builder, type);
+}
+
+static void FlushPendingTypes(DebugBuilder* builder) {
+  size_t index = 0;
+  while (index < builder->pending_types.length) {
+    DIE* type = builder->pending_types.value.p[index++];
+    if (type != NULL && !type->emitted) {
+      DIEEmit(builder, type);
+    }
+  }
+  VectorClear(&builder->pending_types);
+}
+
 static void SubrangeDIEBuild(DebugBuilder* builder, DIE* die) {
   SubrangeDIE* s = (SubrangeDIE*)die;
   AddAttributeAndValue(builder, die, DIEReference(DW_AT(type), s->type));
@@ -1651,7 +1682,7 @@ static void SubrangeDIEPrint(DIE* die, int level) {
 static void SubrangeDIEEmit(DebugBuilder* builder, DIE* die) {
   DIEBaseEmit(builder, die);
   SubrangeDIE* s = (SubrangeDIE*)die;
-  DIEEmit(builder, s->type);
+  EmitReferencedType(builder, s->type);
 }
 
 static void ArrayDIEBuild(DebugBuilder* builder, DIE* die) {
@@ -1673,9 +1704,11 @@ static void ArrayDIEPrint(DIE* die, int level) {
 static void ArrayDIEEmit(DebugBuilder* builder, DIE* die) {
   ArrayTypeDIE* array = (ArrayTypeDIE*)die;
   DIEBaseEmit(builder, die);
+  die_child_depth++;
   DIEEmit(builder, array->subrange);
+  die_child_depth--;
   EmitEndOfChildren(builder);
-  DIEEmit(builder, array->subtype);
+  EmitReferencedType(builder, array->subtype);
 }
 
 static void PointerDIEBuild(DebugBuilder* builder, DIE* die) {
@@ -1697,7 +1730,7 @@ static void PointerDIEPrint(DIE* die, int level) {
 static void PointerDIEEmit(DebugBuilder* builder, DIE* die) {
   DIEBaseEmit(builder, die);
   PointerTypeDIE* ptr = (PointerTypeDIE*)die;
-  DIEEmit(builder, ptr->subtype);
+  EmitReferencedType(builder, ptr->subtype);
 }
 
 static void PtrToMemberDIEBuild(DebugBuilder* builder, DIE* die) {
@@ -1724,8 +1757,8 @@ static void PtrToMemberDIEPrint(DIE* die, int level) {
 static void PtrToMemberDIEEmit(DebugBuilder* builder, DIE* die) {
   DIEBaseEmit(builder, die);
   PtrToMemberTypeDIE* ptr = (PtrToMemberTypeDIE*)die;
-  DIEEmit(builder, ptr->member_type);
-  DIEEmit(builder, ptr->containing_type);
+  EmitReferencedType(builder, ptr->member_type);
+  EmitReferencedType(builder, ptr->containing_type);
 }
 
 static void LexicalScopeDIEBuild(DebugBuilder* builder, DIE* die) {
@@ -1765,16 +1798,15 @@ static void LexicalScopeDIEPrint(DIE* die, int level) {
 static void LexicalScopeDIEEmit(DebugBuilder* builder, DIE* die) {
   DIEBaseEmit(builder, die);
   LexicalScopeDIE* scope = (LexicalScopeDIE*)die;
-  
-  // Emit variable children.
+
+  die_child_depth++;
   for (size_t i = 0; i < scope->variables.length; i++) {
     DIEEmit(builder, scope->variables.value.p[i]);
   }
-
-  // Emit LexicalScopes.
   for (size_t i = 0; i < scope->lexical_scopes.length; i++) {
     DIEEmit(builder, scope->lexical_scopes.value.p[i]);
   }
+  die_child_depth--;
   EmitEndOfChildren(builder);
 }
 
@@ -1846,20 +1878,17 @@ static void FunctionDIEEmit(DebugBuilder* builder, DIE* die) {
   DIEBaseEmit(builder, die);
   FunctionTypeDIE* func = (FunctionTypeDIE*)die;
   LexicalScopeDIE* scope = func->top_scope;
-  
-  // Emit variable children.
+
+  die_child_depth++;
   for (size_t i = 0; i < scope->variables.length; i++) {
     DIEEmit(builder, scope->variables.value.p[i]);
   }
-
-  // Emit LexicalScopes.
   for (size_t i = 0; i < scope->lexical_scopes.length; i++) {
     DIEEmit(builder, scope->lexical_scopes.value.p[i]);
   }
+  die_child_depth--;
   EmitEndOfChildren(builder);
-  if (func->subtype != NULL) {
-    DIEEmit(builder, func->subtype);
-  }
+  EmitReferencedType(builder, func->subtype);
 }
 
 static void StructDIEBuild(DebugBuilder* builder, DIE* die) {
@@ -1891,11 +1920,12 @@ static void StructDIEPrint(DIE* die, int level) {
 static void StructDIEEmit(DebugBuilder* builder, DIE* die) {
   DIEBaseEmit(builder, die);
   StructDIE* s = (StructDIE*)die;
-  
-  // Members.
+
+  die_child_depth++;
   for (size_t i = 0; i < s->members.length; i++) {
     DIEEmit(builder, s->members.value.p[i]);
   }
+  die_child_depth--;
   EmitEndOfChildren(builder);
 }
 
@@ -1926,9 +1956,11 @@ static void EnumDIEPrint(DIE* die, int level) {
 static void EnumDIEEmit(DebugBuilder* builder, DIE* die) {
   DIEBaseEmit(builder, die);
   EnumDIE* e = (EnumDIE*)die;
+  die_child_depth++;
   for (size_t i = 0; i < e->enumerators.length; i++) {
     DIEEmit(builder, e->enumerators.value.p[i]);
   }
+  die_child_depth--;
   EmitEndOfChildren(builder);
 }
 
@@ -1949,7 +1981,7 @@ static void CVDIEPrint(DIE* die, int level) {
 static void CVDIEEmit(DebugBuilder* builder, DIE* die) {
   DIEBaseEmit(builder, die);
   ConstVolatileDIE* cv = (ConstVolatileDIE*)die;
-  DIEEmit(builder, cv->subtype);
+  EmitReferencedType(builder, cv->subtype);
 }
 
 static void SymbolDIEBuild(DebugBuilder* builder, DIE* die) {
@@ -2000,7 +2032,7 @@ static void SymbolDIEPrint(DIE* die, int level) {
 static void SymbolDIEEmit(DebugBuilder* builder, DIE* die) {
   DIEBaseEmit(builder, die);
   VariableDIE* var = (VariableDIE*)die;
-  DIEEmit(builder, var->type);
+  EmitReferencedType(builder, var->type);
 }
 
 VariableLocationRange* NewVariableLocationRange(const char* begin,
@@ -2293,12 +2325,15 @@ void DebugBuilderEmitDebugInfo(DebugBuilder* builder) {
     fprintf(builder->fp, "\t.byte %d\n", compiler->pointer_size);
   }
   
-  // Write out the DIEs.
+  // Write out the DIEs. Types discovered while a parent was open are
+  // flushed as compile-unit siblings, not as children of that parent.
+  die_child_depth = 0;
   for (size_t i = 0; i < builder->top_dies.length; i++) {
     FlushAccumulator(builder);
     DIE* die = builder->top_dies.value.p[i];
     assert(die->id >= 0);
     DIEEmit(builder, die);
+    FlushPendingTypes(builder);
   }
   EmitEndOfChildren(builder);
   FlushAccumulator(builder);
