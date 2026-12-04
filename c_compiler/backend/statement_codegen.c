@@ -2350,6 +2350,27 @@ static void GenerateTryStatement(Generator* gen, TryASTNode* node) {
   VectorDestruct(&catch_typeinfos);
 }
 
+// The loop body emits its own line. The increment and a condition that are
+// generated after the body have to name the loop header again. Left alone,
+// the line table keeps that code on the body's line, and a debugger's "next"
+// runs the whole loop while finishing what it thinks is one statement.
+static void EmitDebugLocation(Generator* gen, SourceLocation location) {
+  if (location == 0) {
+    return;
+  }
+  IRSetLocation(location);
+  if (gen->last_emitted_location == location) {
+    return;
+  }
+  GeneratorEmit(gen, NewIRLocation(location));
+  gen->last_emitted_location = location;
+}
+
+static SourceLocation DebugLocationOr(SourceLocation preferred,
+                                      SourceLocation fallback) {
+  return preferred != 0 ? preferred : fallback;
+}
+
 // Unless we are generating code for size:
 // Most processors predict that a conditional branch will be
 // taken.  A while loop has a conditional branch at the start
@@ -2416,6 +2437,10 @@ static void GenerateWhileStatement(Generator* gen,
       GeneratorEmit(gen, gen->continue_label);
 
       if (const_cond == NULL) {
+        EmitDebugLocation(
+            gen, node->cond != NULL
+                     ? DebugLocationOr(node->cond->location, node->base.location)
+                     : node->base.location);
         GenerateConditionBranch(gen, node->cond, true, loop_label);
       } else {
         GeneratorEmit(gen, NewIR1(IR_OP(bra), loop_label));
@@ -2448,6 +2473,10 @@ static void GenerateDoStatement(Generator* gen,
 
   // continue_label:
   GeneratorEmit(gen, gen->continue_label);
+  EmitDebugLocation(
+      gen, node->cond != NULL
+               ? DebugLocationOr(node->cond->location, node->base.location)
+               : node->base.location);
 
   if (OptLevel1() && ASTNodeIsIntConstant(node->cond)) {
     ConstantASTNode* c = (ConstantASTNode*)node->cond;
@@ -2766,8 +2795,12 @@ static void GenerateForStatement(Generator* gen, ForStatementASTNode* node) {
       GenerateStatement(gen, node->stmt);
       GenerateTrivialInfiniteLoopYield(gen, (ASTNode*)node);
 
-      // Continue label.
+      // Continue label. The body just set the line; the increment is the for.
       GeneratorEmit(gen, gen->continue_label);
+      EmitDebugLocation(
+          gen, node->c3 != NULL
+                   ? DebugLocationOr(node->c3->location, node->base.location)
+                   : node->base.location);
 
       if (node->c3 != NULL) {
         GenerateExpression(gen, node->c3);
@@ -2794,8 +2827,12 @@ static void GenerateForStatement(Generator* gen, ForStatementASTNode* node) {
       GenerateStatement(gen, node->stmt);
       GenerateTrivialInfiniteLoopYield(gen, (ASTNode*)node);
 
-      // Continue label.
+      // Continue label. The body just set the line; the increment is the for.
       GeneratorEmit(gen, gen->continue_label);
+      EmitDebugLocation(
+          gen, node->c3 != NULL
+                   ? DebugLocationOr(node->c3->location, node->base.location)
+                   : node->base.location);
 
       if (node->c3 != NULL) {
         GenerateExpression(gen, node->c3);
@@ -2803,6 +2840,8 @@ static void GenerateForStatement(Generator* gen, ForStatementASTNode* node) {
 
       if (node->c2 != NULL && !constant_condition) {
         GeneratorEmit(gen, condition_label);
+        EmitDebugLocation(
+            gen, DebugLocationOr(node->c2->location, node->base.location));
         // btrue cond, loop_label
         GenerateConditionBranch(gen, node->c2, true, loop_label);
       } else {
