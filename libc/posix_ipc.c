@@ -117,11 +117,56 @@ ssize_t recvmsg(int sockfd, struct msghdr* msg, int flags) {
 }
 
 ssize_t readv(int fd, const struct iovec* iov, int iovcnt) {
+#if defined(__DAVECC_DAVEOS__) || defined(__DAVECC_NATIVE_LINUX__)
   return (ssize_t)FailLong(syscall(SYS_readv, fd, iov, iovcnt));
+#else
+  /* Freestanding guests have no readv SVC — gather with read(2). */
+  ssize_t total = 0;
+  if (iovcnt < 0) {
+    errno = EINVAL;
+    return -1;
+  }
+  for (int i = 0; i < iovcnt; i++) {
+    if (iov[i].iov_len == 0) {
+      continue;
+    }
+    ssize_t n = read(fd, iov[i].iov_base, iov[i].iov_len);
+    if (n < 0) {
+      return total > 0 ? total : -1;
+    }
+    total += n;
+    if ((size_t)n < iov[i].iov_len) {
+      break;
+    }
+  }
+  return total;
+#endif
 }
 
 ssize_t writev(int fd, const struct iovec* iov, int iovcnt) {
+#if defined(__DAVECC_DAVEOS__) || defined(__DAVECC_NATIVE_LINUX__)
   return (ssize_t)FailLong(syscall(SYS_writev, fd, iov, iovcnt));
+#else
+  ssize_t total = 0;
+  if (iovcnt < 0) {
+    errno = EINVAL;
+    return -1;
+  }
+  for (int i = 0; i < iovcnt; i++) {
+    if (iov[i].iov_len == 0) {
+      continue;
+    }
+    ssize_t n = write(fd, iov[i].iov_base, iov[i].iov_len);
+    if (n < 0) {
+      return total > 0 ? total : -1;
+    }
+    total += n;
+    if ((size_t)n < iov[i].iov_len) {
+      break;
+    }
+  }
+  return total;
+#endif
 }
 
 int shutdown(int sockfd, int how) {
@@ -475,6 +520,7 @@ int ioctl(int fd, unsigned long request, ...) {
       errno = EFAULT;
       return -1;
     }
+#if defined(__DAVECC_DAVEOS__) || defined(__DAVECC_NATIVE_LINUX__)
     long rc = syscall(SYS_ioctl, fd, (long)request, value);
     if (rc < 0) {
 #if defined(__DAVECC_DAVEOS__)
@@ -485,6 +531,12 @@ int ioctl(int fd, unsigned long request, ...) {
 #endif
     }
     return 0;
+#else
+    (void)fd;
+    (void)value;
+    errno = ENOTTY;
+    return -1;
+#endif
   }
   if (request == TIOCGWINSZ) {
     va_list ap;

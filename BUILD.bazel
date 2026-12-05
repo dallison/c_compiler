@@ -1892,8 +1892,6 @@ _LIBC_6502_SRCS = LIBC_SRCS + FP_EXTENDED_SRCS + LIBC_CXX_SRCS + [":libc_headers
     "6502 support/*.s",
     "libc/include/**/*.h",
 ]) + [
-    ":davecc",
-    ":archivist",
     "6502 support/build_libc.sh",
 ]
 
@@ -1901,11 +1899,21 @@ genrule(
     name = "libc_6502",
     srcs = _LIBC_6502_SRCS,
     outs = ["libc/libc6502.a"],
+    tools = [
+        ":archivist",
+        ":davecc",
+    ],
     cmd = """
 set -euo pipefail
-davecc="$$(pwd)/$(execpath :davecc)"
-archivist="$$(pwd)/$(execpath :archivist)"
-bash "6502 support/build_libc.sh" 6502 "$@" "$$davecc" "$$archivist"
+exec_root="$$(pwd)"
+davecc="$$exec_root/$(execpath :davecc)"
+archivist="$$exec_root/$(execpath :archivist)"
+out="$$exec_root/$@"
+script_rel=$(location 6502 support/build_libc.sh)
+script_loc="$$exec_root/$$script_rel"
+repo_root="$$(cd "$$(dirname "$$script_loc")/.." && pwd)"
+cd "$$repo_root"
+bash "$$script_loc" 6502 "$$out" "$$davecc" "$$archivist"
 """,
 )
 
@@ -1913,18 +1921,27 @@ genrule(
     name = "libc_65c02",
     srcs = _LIBC_6502_SRCS,
     outs = ["libc/libc65c02.a"],
+    tools = [
+        ":archivist",
+        ":davecc",
+    ],
     cmd = """
 set -euo pipefail
-davecc="$$(pwd)/$(execpath :davecc)"
-archivist="$$(pwd)/$(execpath :archivist)"
-bash "6502 support/build_libc.sh" 65c02 "$@" "$$davecc" "$$archivist"
+exec_root="$$(pwd)"
+davecc="$$exec_root/$(execpath :davecc)"
+archivist="$$exec_root/$(execpath :archivist)"
+out="$$exec_root/$@"
+script_rel=$(location 6502 support/build_libc.sh)
+script_loc="$$exec_root/$$script_rel"
+repo_root="$$(cd "$$(dirname "$$script_loc")/.." && pwd)"
+cd "$$repo_root"
+bash "$$script_loc" 65c02 "$$out" "$$davecc" "$$archivist"
 """,
 )
 
 genrule(
     name = "libc_6502_paged",
     srcs = _LIBC_6502_SRCS + glob(["6502 support/paged/**"]) + [
-        ":elfdump",
         "6502 support/bbc.ld",
     ],
     outs = [
@@ -1941,27 +1958,36 @@ genrule(
         "libc/libc6502_paged_float.bin",
         "libc/libc6502_paged_strtod.bin",
     ],
+    tools = [
+        ":archivist",
+        ":davecc",
+        ":elfdump",
+    ],
     cmd = """
 set -euo pipefail
-davecc="$$(pwd)/$(execpath :davecc)"
-archivist="$$(pwd)/$(execpath :archivist)"
-elfdump="$$(pwd)/$(execpath :elfdump)"
-work="$(@D)/paged.build"
+exec_root="$$(pwd)"
+davecc="$$exec_root/$(execpath :davecc)"
+archivist="$$exec_root/$(execpath :archivist)"
+elfdump="$$exec_root/$(execpath :elfdump)"
+script_rel=$(location 6502 support/paged/build_paged_libc.sh)
+script_loc="$$exec_root/$$script_rel"
+repo_root="$$(cd "$$(dirname "$$script_loc")/../.." && pwd)"
+work="$$exec_root/$(@D)/paged.build"
 rm -rf "$$work"
-bash "6502 support/paged/build_paged_libc.sh" \\
-  "$$davecc" "$$archivist" "$$elfdump" "$$work"
-cp "$$work/libc6502_paged_shim.a" "$(location libc/libc6502_paged_shim.a)"
-cp "$$work/libc6502_bbc_runtime.a" "$(location libc/libc6502_bbc_runtime.a)"
-cp "$$work/bbc_start.o" "$(location libc/bbc_start.o)"
-cp "$$work/bbc.ld" "$(location libc/bbc.ld)"
-cp "$$work/libc6502_paged.bin" "$(location libc/libc6502_paged.bin)"
-cp "$$work/libc6502_paged_libm.bin" "$(location libc/libc6502_paged_libm.bin)"
-cp "$$work/libc6502_paged_math_a.bin" "$(location libc/libc6502_paged_math_a.bin)"
-cp "$$work/libc6502_paged_math_b.bin" "$(location libc/libc6502_paged_math_b.bin)"
-cp "$$work/libc6502_paged_cxx.bin" "$(location libc/libc6502_paged_cxx.bin)"
-cp "$$work/libc6502_paged_stdio.bin" "$(location libc/libc6502_paged_stdio.bin)"
-cp "$$work/libc6502_paged_float.bin" "$(location libc/libc6502_paged_float.bin)"
-cp "$$work/libc6502_paged_strtod.bin" "$(location libc/libc6502_paged_strtod.bin)"
+cd "$$repo_root"
+bash "$$script_loc" "$$davecc" "$$archivist" "$$elfdump" "$$work"
+cp "$$work/libc6502_paged_shim.a" "$$exec_root/$(location libc/libc6502_paged_shim.a)"
+cp "$$work/libc6502_bbc_runtime.a" "$$exec_root/$(location libc/libc6502_bbc_runtime.a)"
+cp "$$work/bbc_start.o" "$$exec_root/$(location libc/bbc_start.o)"
+cp "$$work/bbc.ld" "$$exec_root/$(location libc/bbc.ld)"
+cp "$$work/libc6502_paged.bin" "$$exec_root/$(location libc/libc6502_paged.bin)"
+cp "$$work/libc6502_paged_libm.bin" "$$exec_root/$(location libc/libc6502_paged_libm.bin)"
+cp "$$work/libc6502_paged_math_a.bin" "$$exec_root/$(location libc/libc6502_paged_math_a.bin)"
+cp "$$work/libc6502_paged_math_b.bin" "$$exec_root/$(location libc/libc6502_paged_math_b.bin)"
+cp "$$work/libc6502_paged_cxx.bin" "$$exec_root/$(location libc/libc6502_paged_cxx.bin)"
+cp "$$work/libc6502_paged_stdio.bin" "$$exec_root/$(location libc/libc6502_paged_stdio.bin)"
+cp "$$work/libc6502_paged_float.bin" "$$exec_root/$(location libc/libc6502_paged_float.bin)"
+cp "$$work/libc6502_paged_strtod.bin" "$$exec_root/$(location libc/libc6502_paged_strtod.bin)"
 """,
 )
 
@@ -1975,16 +2001,21 @@ genrule(
         "x86_64 support/*.s",
     ]),
     outs = ["libc/libcx86_64.a"],
+    tools = [
+        ":archivist",
+        ":davecc",
+    ],
     cmd = """
 set -euo pipefail
-
-out="$@"
-work="$(@D)/libcx86_64.build"
+exec_root="$$(pwd)"
+repo_root="$$(cd "$$(dirname "$(location libc/guest_heap.c)")/.." && pwd)"
+cd "$$repo_root"
+out="$$exec_root/$@"
+davecc="$$exec_root/$(execpath :davecc)"
+archivist="$$exec_root/$(execpath :archivist)"
+work="$$exec_root/$(@D)/libcx86_64.build"
 rm -rf "$$work"
 mkdir -p "$$work"
-
-davecc="$(location :davecc)"
-archivist="$(location :archivist)"
 cflags=(-target x86_64 -O1 -c -isystem libc/include -Ilibc -D__DAVECC_LIBC_BUILD__)
 
 runtime_srcs=(
@@ -2164,10 +2195,6 @@ done
 
 "$$archivist" r "$$out" "$${runtime_objs[@]}" "$${libc_objs[@]}" "$${cxx_objs[@]}"
 """,
-    tools = [
-        ":archivist",
-        ":davecc",
-    ],
 )
 
 genrule(
@@ -2180,16 +2207,21 @@ genrule(
         "x86 support/*.s",
     ]),
     outs = ["libc/libcx86.a"],
+    tools = [
+        ":archivist",
+        ":davecc",
+    ],
     cmd = """
 set -euo pipefail
-
-out="$@"
-work="$(@D)/libcx86.build"
+exec_root="$$(pwd)"
+repo_root="$$(cd "$$(dirname "$(location libc/guest_heap.c)")/.." && pwd)"
+cd "$$repo_root"
+out="$$exec_root/$@"
+davecc="$$exec_root/$(execpath :davecc)"
+archivist="$$exec_root/$(execpath :archivist)"
+work="$$exec_root/$(@D)/libcx86.build"
 rm -rf "$$work"
 mkdir -p "$$work"
-
-davecc="$(location :davecc)"
-archivist="$(location :archivist)"
 cflags=(-target x86 -O0 -c -isystem libc/include -Ilibc -D__DAVECC_LIBC_BUILD__)
 
 runtime_srcs=(
@@ -2371,10 +2403,6 @@ done
 
 "$$archivist" r "$$out" "$${runtime_objs[@]}" "$${libc_objs[@]}" "$${cxx_objs[@]}"
 """,
-    tools = [
-        ":archivist",
-        ":davecc",
-    ],
 )
 
 genrule(
@@ -2384,20 +2412,23 @@ genrule(
         "RISCV_support/*.s",
     ]) + [
         "libc/guest_heap.c",
-        ":davecc",
-        ":archivist",
     ],
     outs = ["libc/libcriscv.a"],
+    tools = [
+        ":archivist",
+        ":davecc",
+    ],
     cmd = """
 set -euo pipefail
-
-out="$@"
-work="$(@D)/libcriscv.build"
+exec_root="$$(pwd)"
+repo_root="$$(cd "$$(dirname "$(location libc/guest_heap.c)")/.." && pwd)"
+cd "$$repo_root"
+out="$$exec_root/$@"
+davecc="$$exec_root/$(execpath :davecc)"
+archivist="$$exec_root/$(execpath :archivist)"
+work="$$exec_root/$(@D)/libcriscv.build"
 rm -rf "$$work"
 mkdir -p "$$work"
-
-davecc="$$(pwd)/$(execpath :davecc)"
-archivist="$$(pwd)/$(execpath :archivist)"
 cflags=(-target riscv -O1 -c -isystem libc/include -Ilibc -D__DAVECC_LIBC_BUILD__)
 
 runtime_srcs=(
@@ -2585,10 +2616,12 @@ genrule(
         "aarch64 support/*.s",
     ]) + [
         "libc/guest_heap.c",
-        ":davecc",
-        ":archivist",
     ],
     outs = ["libc/libcaarch64.a"],
+    tools = [
+        ":archivist",
+        ":davecc",
+    ],
     cmd = """
 set -euo pipefail
 
@@ -3063,20 +3096,23 @@ genrule(
         "RISCV32_support/*.s",
     ]) + [
         "libc/guest_heap.c",
-        ":davecc",
-        ":archivist",
     ],
     outs = ["libc/libcriscv32.a"],
+    tools = [
+        ":archivist",
+        ":davecc",
+    ],
     cmd = """
 set -euo pipefail
-
-out="$@"
-work="$(@D)/libcriscv32.build"
+exec_root="$$(pwd)"
+repo_root="$$(cd "$$(dirname "$(location libc/guest_heap.c)")/.." && pwd)"
+cd "$$repo_root"
+out="$$exec_root/$@"
+davecc="$$exec_root/$(execpath :davecc)"
+archivist="$$exec_root/$(execpath :archivist)"
+work="$$exec_root/$(@D)/libcriscv32.build"
 rm -rf "$$work"
 mkdir -p "$$work"
-
-davecc="$$(pwd)/$(execpath :davecc)"
-archivist="$$(pwd)/$(execpath :archivist)"
 cflags=(-target riscv32 -O1 -c -isystem libc/include -Ilibc -D__DAVECC_LIBC_BUILD__)
 
 runtime_srcs=(
@@ -3262,9 +3298,11 @@ genrule(
     name = "esp32_start",
     srcs = [
         "xtensa_support/start.s",
-        ":davecc",
     ],
     outs = ["libc/esp32_start.o"],
+    tools = [
+        ":davecc",
+    ],
     cmd = """
 set -euo pipefail
 "$(execpath :davecc)" -target esp32 -nostdinc -c \
@@ -3280,20 +3318,25 @@ genrule(
         "xtensa_support/*.s",
     ]) + [
         "libc/guest_heap.c",
-        ":davecc",
-        ":archivist",
     ],
     outs = ["libc/libcxtensa.a"],
+    tools = [
+        ":archivist",
+        ":davecc",
+    ],
     cmd = """
 set -euo pipefail
+exec_root="$$(pwd)"
+repo_root="$$(cd "$$(dirname "$(location libc/guest_heap.c)")/.." && pwd)"
+cd "$$repo_root"
+out="$$exec_root/$@"
+davecc="$$exec_root/$(execpath :davecc)"
+archivist="$$exec_root/$(execpath :archivist)"
 
-out="$@"
-work="$(@D)/libcxtensa.build"
+work="$$exec_root/$(@D)/libcxtensa.build"
 rm -rf "$$work"
 mkdir -p "$$work"
 
-davecc="$$(pwd)/$(execpath :davecc)"
-archivist="$$(pwd)/$(execpath :archivist)"
 cflags=(-target esp32 -O1 -nostdinc -fno-exceptions -D__DAVECC_HAS_HEAP_LOCK__=1 \
   -D__DAVECC_LIBC_BUILD__ -c -isystem libc/include -Ilibc)
 
@@ -3617,20 +3660,23 @@ genrule(
         "arm support/*.s",
     ]) + [
         "libc/guest_heap.c",
-        ":davecc",
-        ":archivist",
     ],
     outs = ["libc/libcarm.a"],
+    tools = [
+        ":archivist",
+        ":davecc",
+    ],
     cmd = """
 set -euo pipefail
-
-out="$@"
-work="$(@D)/libcarm.build"
+exec_root="$$(pwd)"
+repo_root="$$(cd "$$(dirname "$(location libc/guest_heap.c)")/.." && pwd)"
+cd "$$repo_root"
+out="$$exec_root/$@"
+davecc="$$exec_root/$(execpath :davecc)"
+archivist="$$exec_root/$(execpath :archivist)"
+work="$$exec_root/$(@D)/libcarm.build"
 rm -rf "$$work"
 mkdir -p "$$work"
-
-davecc="$$(pwd)/$(execpath :davecc)"
-archivist="$$(pwd)/$(execpath :archivist)"
 cflags=(-target arm -O0 -c -isystem libc/include -Ilibc -D__DAVECC_LIBC_BUILD__)
 
 runtime_srcs=(
@@ -3821,20 +3867,26 @@ genrule(
         "libc/include/**/*.h",
         "pcode support/*.s",
     ]) + [
-        ":davecc",
-        ":archivist",
+        "libc/guest_heap.c",
     ],
     outs = ["libc/libcpcode.a"],
+    tools = [
+        ":archivist",
+        ":davecc",
+    ],
     cmd = """
 set -euo pipefail
+exec_root="$$(pwd)"
+repo_root="$$(cd "$$(dirname "$(location libc/guest_heap.c)")/.." && pwd)"
+cd "$$repo_root"
+out="$$exec_root/$@"
+davecc="$$exec_root/$(execpath :davecc)"
+archivist="$$exec_root/$(execpath :archivist)"
 
-out="$@"
-work="$(@D)/libcpcode.build"
+work="$$exec_root/$(@D)/libcpcode.build"
 rm -rf "$$work"
 mkdir -p "$$work"
 
-davecc="$$(pwd)/$(execpath :davecc)"
-archivist="$$(pwd)/$(execpath :archivist)"
 cflags=(-target pcode -O1 -c -isystem libc/include -Ilibc -D__DAVECC_LIBC_BUILD__)
 
 runtime_objs=()
@@ -3870,13 +3922,18 @@ genrule(
     name = "bpf_start",
     srcs = [
         "bpf support/start.s",
-        ":davecc",
     ],
     outs = ["libc/bpf_start.o"],
+    tools = [
+        ":davecc",
+    ],
     cmd = """
 set -euo pipefail
-"$(execpath :davecc)" -target bpf -nostdinc -c \
-  "bpf support/start.s" -o "$@"
+src=$(location bpf support/start.s)
+out=$$(pwd)/$(location libc/bpf_start.o)
+mkdir -p "$$(dirname "$$out")"
+"$(execpath :davecc)" -target bpf -nostdinc -c "$$src" -o "$$out"
+test -f "$$out"
 """,
 )
 
@@ -3888,20 +3945,26 @@ genrule(
     ]) + [
         "bpf support/runtime.c",
         "bpf support/softfloat.c",
-        ":davecc",
-        ":archivist",
+        "libc/guest_heap.c",
     ],
     outs = ["libc/libcbpf.a"],
+    tools = [
+        ":archivist",
+        ":davecc",
+    ],
     cmd = """
 set -euo pipefail
+exec_root="$$(pwd)"
+repo_root="$$(cd "$$(dirname "$(location libc/guest_heap.c)")/.." && pwd)"
+cd "$$repo_root"
+out="$$exec_root/$@"
+davecc="$$exec_root/$(execpath :davecc)"
+archivist="$$exec_root/$(execpath :archivist)"
 
-out="$@"
-work="$(@D)/libcbpf.build"
+work="$$exec_root/$(@D)/libcbpf.build"
 rm -rf "$$work"
 mkdir -p "$$work"
 
-davecc="$$(pwd)/$(execpath :davecc)"
-archivist="$$(pwd)/$(execpath :archivist)"
 cflags=(-target bpf -O1 -nostdinc -fno-exceptions -D__DAVECC_HAS_HEAP_LOCK__=1 \
   -D__DAVECC_LIBC_BUILD__ -c -isystem libc/include -Ilibc)
 
@@ -4161,20 +4224,26 @@ genrule(
     ] + glob([
         "libc/include/**/*.h",
     ]) + [
-        ":davecc",
-        ":archivist",
+        "libc/guest_heap.c",
     ],
     outs = ["libc/libcwasm32.a"],
+    tools = [
+        ":archivist",
+        ":davecc",
+    ],
     cmd = """
 set -euo pipefail
+exec_root="$$(pwd)"
+repo_root="$$(cd "$$(dirname "$(location libc/guest_heap.c)")/.." && pwd)"
+cd "$$repo_root"
+out="$$exec_root/$@"
+davecc="$$exec_root/$(execpath :davecc)"
+archivist="$$exec_root/$(execpath :archivist)"
 
-out="$@"
-work="$(@D)/libcwasm32.build"
+work="$$exec_root/$(@D)/libcwasm32.build"
 rm -rf "$$work"
 mkdir -p "$$work"
 
-davecc="$$(pwd)/$(execpath :davecc)"
-archivist="$$(pwd)/$(execpath :archivist)"
 cflags=(-target wasm32 -O1 -c -isystem libc/include -Ilibc -D__DAVECC_LIBC_BUILD__)
 
 # There is no assembler runtime: wasm has no instructions to write one in,

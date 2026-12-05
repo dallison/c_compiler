@@ -134,6 +134,14 @@ DECLARE_INST_FUNC(amoadd_d);
 DECLARE_INST_FUNC(amoadd_d_aq);
 DECLARE_INST_FUNC(amoadd_d_rl);
 DECLARE_INST_FUNC(amoadd_d_aqrl);
+DECLARE_INST_FUNC(amoswap_w);
+DECLARE_INST_FUNC(amoswap_w_aq);
+DECLARE_INST_FUNC(amoswap_w_rl);
+DECLARE_INST_FUNC(amoswap_w_aqrl);
+DECLARE_INST_FUNC(amoswap_d);
+DECLARE_INST_FUNC(amoswap_d_aq);
+DECLARE_INST_FUNC(amoswap_d_rl);
+DECLARE_INST_FUNC(amoswap_d_aqrl);
 
 // RV32F instructions.
 DECLARE_INST_FUNC(flw);
@@ -392,6 +400,14 @@ static void InitializeInstructions(Map* instructions) {
   INST2(amoadd_d_aq, amoadd.d.aq);
   INST2(amoadd_d_rl, amoadd.d.rl);
   INST2(amoadd_d_aqrl, amoadd.d.aqrl);
+  INST2(amoswap_w, amoswap.w);
+  INST2(amoswap_w_aq, amoswap.w.aq);
+  INST2(amoswap_w_rl, amoswap.w.rl);
+  INST2(amoswap_w_aqrl, amoswap.w.aqrl);
+  INST2(amoswap_d, amoswap.d);
+  INST2(amoswap_d_aq, amoswap.d.aq);
+  INST2(amoswap_d_rl, amoswap.d.rl);
+  INST2(amoswap_d_aqrl, amoswap.d.aqrl);
 
   // RV32F instructions.
   INST(flw);
@@ -829,6 +845,14 @@ ASSEMBLE_ATOMIC(amoadd_d, 0x00, 3, false, false)
 ASSEMBLE_ATOMIC(amoadd_d_aq, 0x00, 3, true, false)
 ASSEMBLE_ATOMIC(amoadd_d_rl, 0x00, 3, false, true)
 ASSEMBLE_ATOMIC(amoadd_d_aqrl, 0x00, 3, true, true)
+ASSEMBLE_ATOMIC(amoswap_w, 0x01, 2, false, false)
+ASSEMBLE_ATOMIC(amoswap_w_aq, 0x01, 2, true, false)
+ASSEMBLE_ATOMIC(amoswap_w_rl, 0x01, 2, false, true)
+ASSEMBLE_ATOMIC(amoswap_w_aqrl, 0x01, 2, true, true)
+ASSEMBLE_ATOMIC(amoswap_d, 0x01, 3, false, false)
+ASSEMBLE_ATOMIC(amoswap_d_aq, 0x01, 3, true, false)
+ASSEMBLE_ATOMIC(amoswap_d_rl, 0x01, 3, false, true)
+ASSEMBLE_ATOMIC(amoswap_d_aqrl, 0x01, 3, true, true)
 
 #undef ASSEMBLE_ATOMIC
 #undef ASSEMBLE_ATOMIC_LR
