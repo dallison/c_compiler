@@ -139,6 +139,8 @@ extern void  tzset(void);
 
 /* global includes */
 extern char*     tzname[];
+extern long      timezone;
+extern int       daylight;
 
 #define CLOCKS_PER_SEC     1000000
 

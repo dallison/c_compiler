@@ -175,6 +175,7 @@ _Static_assert(sizeof(PartialTypeSpecifier) == 16,
 void TypeParserInit(TypeParser* parser, Lex* lex, struct Syntax* syntax,
                     Storage storage, enum ParserContext context);
 void TypeParserReset(TypeParser* parser);
+void TypeParserAdoptTypedefLinkageName(TypeParser* parser, Symbol* typedef_sym);
 // Release the parser's working storage (the declarator stack).  Does not free
 // the TypeRecords the stack referenced; those are owned by the parsed type or
 // already consumed.

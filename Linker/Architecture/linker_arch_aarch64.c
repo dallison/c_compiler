@@ -164,6 +164,18 @@ static void HandlePICRelocation(
       }
       break;
 
+    /* PC-relative 32-bit references to external functions (e.g. .eh_frame
+     * CIE personality pointer to __gxx_personality_v0 in a DSO) must target
+     * a local PLT trampoline so the 32-bit delta is valid and resolved at
+     * runtime via R_AARCH64_JUMP_SLOT. */
+    case R_AARCH64_PREL32:
+      if (symbol != NULL &&
+          (!symbol->defined || symbol->from_dynamic_library)) {
+        symbol->got_plt_index = append_func_to_got(dynamic, symbol);
+        symbol->plt_index = append_to_plt(dynamic, symbol);
+      }
+      break;
+
     /*
      * Non-PIC `adrp/add` to an external data symbol (e.g. stderr in
      * libcdaveos.so) must go through the GOT. Leaving ADR_PREL with S==0
@@ -280,9 +292,18 @@ static void ApplyRelocation(Linker* linker, ObjectFile* file, Relocation* reloc,
       *((int64_t*)target_address) = (int64_t)(S + A - P);
       return;
 
-    case R_AARCH64_PREL32:
-      *((int32_t*)target_address) = (int32_t)(S + A - P);
+    case R_AARCH64_PREL32: {
+      uint64_t target = S;
+      if (linker->dynamic_linker != NULL && symbol != NULL &&
+          (!symbol->defined || symbol->from_dynamic_library) &&
+          symbol->plt_index >= 0 &&
+          linker->dynamic_linker->plt_group != NULL) {
+        target = linker->dynamic_linker->plt_group->address +
+                 (uint64_t)symbol->plt_index * 16;
+      }
+      *((int32_t*)target_address) = (int32_t)(target + (uint64_t)A - P);
       return;
+    }
 
     case R_AARCH64_PREL16:
       *((int16_t*)target_address) = (int16_t)(S + A - P);

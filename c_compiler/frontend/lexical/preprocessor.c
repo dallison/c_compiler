@@ -5909,6 +5909,23 @@ static MacroExpansion* ExpansionForCurrentToken(TokenIterator* ti, Macro* macro,
   return NewMacroExpansion(macro->name.value, definition, invocation, parent);
 }
 
+static bool TokenPaintedForMacro(TokenIterator* ti, Macro* macro) {
+  if (active_token_expansions == NULL || macro == NULL) {
+    return false;
+  }
+  size_t ordinal = TokenOrdinalAt(ti->input, ti->curr);
+  if (ordinal >= active_token_expansions->length) {
+    return false;
+  }
+  for (MacroExpansion* exp = VectorGet(active_token_expansions, ordinal);
+       exp != NULL; exp = exp->parent) {
+    if (exp->name != NULL && StringEqual(&macro->name, exp->name)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 // We have a possible macro name.  See if it's a macro or other special
 // name and if so, replace it by the replacement text.
 static void ProcessPossibleMacro(Preprocessor* p,
@@ -5946,7 +5963,8 @@ static void ProcessPossibleMacro(Preprocessor* p,
   } else {
     // Not a predefined macro, let's try a user-defined one.
     Macro* macro = HashTableSearch(&p->macros, possible_macro_name->value);
-    if (macro != NULL && macro->enabled && !macro->undefined) {
+    if (macro != NULL && macro->enabled && !macro->undefined &&
+        !TokenPaintedForMacro(ti, macro)) {
       size_t start = ti->curr;
       if (macro->is_function_like) {
         // Function-like macro, more complex processing needed.

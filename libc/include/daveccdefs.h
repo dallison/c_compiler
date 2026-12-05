@@ -103,11 +103,10 @@ typedef struct FILE {
 
 // Default buffer size.
 #if defined(__6502__)
-#define BUFSIZE 64
+#define BUFSIZ 64
 #else
-#define BUFSIZE 4096
+#define BUFSIZ 4096
 #endif
-#define BUFSIZ BUFSIZE
 
 #define FOPEN_MAX 0
 #if defined(__6502__)

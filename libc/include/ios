@@ -15,6 +15,8 @@
 #include <cstddef>
 // libc++ declares the <cctype> names from <ios>, so iostream users see them.
 #include <cctype>
+// libstdc++ exposes __gnu_cxx::__atomic_add / __exchange_and_add via <ios>.
+#include <ext/atomicity.h>
 #ifdef __cpp_exceptions
 #include <stdexcept>
 #endif

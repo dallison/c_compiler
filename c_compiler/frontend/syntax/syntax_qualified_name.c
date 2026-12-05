@@ -837,6 +837,8 @@ Namespace* FindNamespaceChildInScope(Syntax* syntax, String* name) {
                                                 name, NULL);
 }
 
+static Symbol* FindEnclosingBaseInjectedName(Syntax* syntax, String* name);
+
 // Returns true when the current token begins a nested-name-specifier (leading
 // `::`, a visible namespace, a type name before `::`, or a template-id prefix
 // ending in `::`).
@@ -873,11 +875,15 @@ bool SyntaxCurrentTokenStartsQualifiedName(Syntax* syntax) {
   {
     Symbol* tag = SyntaxFindTag(syntax, &syntax->lex->spelling);
     Symbol* sym = SyntaxFindSymbol(syntax, &syntax->lex->spelling);
+    Symbol* inherited =
+        FindEnclosingBaseInjectedName(syntax, &syntax->lex->spelling);
     bool names_type =
         (tag != NULL && tag->type != NULL && TypeIsStructOrUnion(tag->type)) ||
         (sym != NULL && StorageIs(sym->storage, STO(typedef)) &&
          sym->type != NULL &&
-         (TypeIsStructOrUnion(sym->type) || TypeIsEnum(sym->type)));
+         (TypeIsStructOrUnion(sym->type) || TypeIsEnum(sym->type))) ||
+        (inherited != NULL && inherited->type != NULL &&
+         TypeIsStructOrUnion(inherited->type));
     if (names_type) {
       LexCheckpoint type_checkpoint;
       LexCheckpointSave(syntax->lex, &type_checkpoint);
@@ -1462,7 +1468,13 @@ static Symbol* DependentMemberTypedefOfPrefix(Syntax* syntax, Symbol* symbol) {
 // member finds the bases' injected-class-names, which SyntaxFindSymbol does not
 // search.
 static Symbol* FindEnclosingBaseInjectedName(Syntax* syntax, String* name) {
-  for (Struct* current = syntax->cxx_class_head; current != NULL;
+  Struct* head = syntax->cxx_class_head;
+  if (head == NULL && syntax->context == kParsingBlockScope &&
+      compiler->current_function != NULL &&
+      TypeIsFunction(compiler->current_function)) {
+    head = compiler->current_function->info.function.cxx_member_owner;
+  }
+  for (Struct* current = head; current != NULL;
        current = current->lexical_parent) {
     Symbol* found = FindInjectedClassNameSymbol(current, name);
     if (found == NULL) {

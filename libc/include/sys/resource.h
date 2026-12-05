@@ -19,6 +19,8 @@ struct rlimit {
 #define RLIMIT_RSS 5
 #define RLIMIT_NOFILE 8
 #define RLIM_INFINITY ((rlim_t)-1)
+#define RLIM_SAVED_MAX RLIM_INFINITY
+#define RLIM_SAVED_CUR RLIM_INFINITY
 #define RLIMIT_MEMLOCK 6
 #define RLIMIT_NPROC 7
 

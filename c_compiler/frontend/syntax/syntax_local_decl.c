@@ -787,7 +787,12 @@ static Symbol* ResolveLocalDeclarator(TypeParser* parser, Symbol* sym,
                 sym->name.value);
   }
   if (old_sym == NULL || sym->flags.is_name_independent) {
-    return DeclareNewLocalSymbol(syntax, sym, storage, defer_auto_insert);
+    Symbol* declared =
+        DeclareNewLocalSymbol(syntax, sym, storage, defer_auto_insert);
+    if (declared != NULL && StorageIs(declared->storage, STO(typedef))) {
+      TypeParserAdoptTypedefLinkageName(parser, declared);
+    }
+    return declared;
   }
   if (CheckLocalRedeclaration(parser, sym, old_sym, storage)) {
     // We now refer to the previously defined symbol rather than this new

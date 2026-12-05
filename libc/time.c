@@ -663,5 +663,7 @@ char* strptime(const char* restrict input, const char* restrict format,
 }
 
 char* tzname[] = {"UTC", "UTC"};
+long timezone = 0;
+int daylight = 0;
 
 void tzset(void) {}

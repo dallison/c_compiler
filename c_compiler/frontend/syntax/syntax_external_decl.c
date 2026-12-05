@@ -642,6 +642,8 @@ static void RegisterNewExternalDeclaration(TypeParser* parser,
       if (!inserted) {
         SyntaxError(syntax, "Duplicate symbol %s",
                     sym->name.value);
+      } else if (StorageIs(sym->storage, STO(typedef))) {
+        TypeParserAdoptTypedefLinkageName(parser, sym);
       }
     }
   }

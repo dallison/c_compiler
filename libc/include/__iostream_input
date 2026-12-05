@@ -11,6 +11,7 @@ namespace std {
 class __fd_istreambuf : public basic_streambuf<char, char_traits<char>> {
  public:
   explicit __fd_istreambuf(int fd);
+  int __native_fd() const override { return __fd_; }
 
  protected:
   int_type underflow() override;

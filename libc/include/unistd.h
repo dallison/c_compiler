@@ -702,6 +702,7 @@ extern pid_t    setsid(void);
 extern int    setpgid(pid_t pid, pid_t pgid);
 extern pid_t    getpgid(pid_t pid);
 extern pid_t    getpgrp(void);
+extern pid_t    getppid(void);
 extern pid_t    tcgetpgrp(int fd);
 extern int      tcsetpgrp(int fd, pid_t pgrp);
 extern char *    getcwd(char *buf, size_t size);
@@ -745,6 +746,7 @@ extern ssize_t write(int fd, const void *buf, size_t size);
 extern long   sysconf(int name);
 extern char **environ;
 extern int    gethostname(char *name, size_t size);
+extern char * getpass(const char *prompt);
 
 #ifdef __cplusplus
 }

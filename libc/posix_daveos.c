@@ -176,6 +176,8 @@ pid_t getpgid(pid_t pid) {
 
 pid_t getpgrp(void) { return getpgid(0); }
 
+pid_t getppid(void) { return (pid_t)syscall(SYS_getppid); }
+
 pid_t tcgetpgrp(int fd) {
   pid_t pg = 0;
   if (ioctl(fd, TIOCGPGRP, &pg) < 0) {
@@ -1130,6 +1132,38 @@ int isatty(int fd) {
   return 0;
 }
 
+int ttyname_r(int fd, char* buf, size_t buflen) {
+  if (!isatty(fd)) {
+    return errno ? errno : ENOTTY;
+  }
+  struct stat st;
+  const char* path = "/dev/tty";
+  char tmp[32];
+  if (fstat(fd, &st) == 0) {
+    if (st.st_rdev == 1) {
+      path = "/dev/console";
+    } else if (st.st_rdev >= 256) {
+      snprintf(tmp, sizeof(tmp), "/dev/pts/%u", (unsigned)(st.st_rdev - 256));
+      path = tmp;
+    }
+  }
+  size_t len = strlen(path);
+  if (len + 1 > buflen) {
+    errno = ERANGE;
+    return ERANGE;
+  }
+  memcpy(buf, path, len + 1);
+  return 0;
+}
+
+char* ttyname(int fd) {
+  static char name[32];
+  if (ttyname_r(fd, name, sizeof(name)) != 0) {
+    return NULL;
+  }
+  return name;
+}
+
 ssize_t pread(int fd, void* buffer, size_t size, off_t offset) {
   return (ssize_t)FailErrno(syscall(SYS_pread64, (long)fd, buffer, (long)size,
                                     (long)offset));
@@ -1578,6 +1612,45 @@ void cfmakeraw(struct termios* t) {
   t->c_cflag |= CS8;
   t->c_cc[VMIN] = 1;
   t->c_cc[VTIME] = 0;
+}
+
+char* getpass(const char* prompt) {
+  static char buf[128];
+  int fd = open("/dev/tty", O_RDWR);
+  int close_fd = 1;
+  if (fd < 0) {
+    fd = STDIN_FILENO;
+    close_fd = 0;
+  }
+  if (prompt != NULL && prompt[0] != '\0') {
+    (void)write(close_fd ? fd : STDERR_FILENO, prompt, strlen(prompt));
+  }
+  struct termios oldt, newt;
+  int have_termios = (tcgetattr(fd, &oldt) == 0);
+  if (have_termios) {
+    newt = oldt;
+    newt.c_lflag &= ~(ECHO | ECHONL);
+    (void)tcsetattr(fd, TCSANOW, &newt);
+  }
+  size_t n = 0;
+  char ch = 0;
+  while (read(fd, &ch, 1) == 1) {
+    if (ch == '\n' || ch == '\r') {
+      break;
+    }
+    if (n + 1 < sizeof(buf)) {
+      buf[n++] = ch;
+    }
+  }
+  buf[n] = '\0';
+  if (have_termios) {
+    (void)tcsetattr(fd, TCSANOW, &oldt);
+    (void)write(close_fd ? fd : STDERR_FILENO, "\n", 1);
+  }
+  if (close_fd) {
+    close(fd);
+  }
+  return buf;
 }
 
 #endif /* __DAVECC_DAVEOS__ */

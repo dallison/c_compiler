@@ -402,9 +402,80 @@ static bool HoistPredEntersHeader(TargetGenerator* gen, TargetBasicBlock* pred,
   return next != NULL && next->block == header;
 }
 
+/*
+ * Every actual transfer from outside |loop->blocks| into any block of
+ * |loop->blocks| must enter |loop->header| from a block in |loop->entries|.
+ * Shrink-wrapping can peel a loop header onto the fast path and jump from the
+ * moved prologue directly into the loop body (or add a new branch into the
+ * header) without updating in_edges/out_edges/dominators; hoisting into the
+ * old preheaders would leave hoisted registers uninitialized on that path.
+ */
+static bool HoistHasExternalSideEntry(TargetGenerator* gen, HoistLoop* loop) {
+  size_t nblocks = gen->basic_blocks.length;
+  for (size_t id = 0; id < nblocks; id++) {
+    if (BitSetContains(&loop->blocks, id)) {
+      continue;
+    }
+    TargetBasicBlock* block = gen->basic_blocks.value.p[id];
+    if (block == NULL || block->code == NULL || block->end_code == NULL) {
+      continue;
+    }
+    bool is_recorded_entry = false;
+    for (size_t i = 0; i < loop->entries.length; i++) {
+      if ((size_t)loop->entries.value.w[i] == id) {
+        is_recorded_entry = true;
+        break;
+      }
+    }
+    for (TargetInstruction* inst = block->code; inst != NULL;
+         inst = HoistNextInBlock(block, inst)) {
+      if (HoistIsBranch(inst) &&
+          inst->opcode != (TargetOpcode)AARCH64_OP(ret) &&
+          gen->virtuals != NULL &&
+          gen->virtuals->get_branch_target != NULL) {
+        if (inst->opcode == (TargetOpcode)AARCH64_OP(br)) {
+          return true;
+        }
+        TargetInstruction* target = gen->virtuals->get_branch_target(inst);
+        if (target != NULL && target->block != NULL) {
+          size_t tid = target->block->block_id;
+          if (BitSetContains(&loop->blocks, tid) &&
+              ((int)tid != loop->header || !is_recorded_entry)) {
+            return true;
+          }
+        }
+      }
+      if (inst == block->end_code) {
+        break;
+      }
+    }
+    TargetInstruction* end = block->end_code;
+    bool falls_through = true;
+    if (HoistIsBranch(end)) {
+      falls_through = gen->virtuals != NULL &&
+                      gen->virtuals->is_conditional_branch != NULL &&
+                      gen->virtuals->is_conditional_branch(end);
+    }
+    if (falls_through) {
+      TargetInstruction* next = TargetNext(end);
+      if (next != NULL && next->block != NULL) {
+        size_t nid = next->block->block_id;
+        if (BitSetContains(&loop->blocks, nid) &&
+            ((int)nid != loop->header || !is_recorded_entry)) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
 static bool HoistEntriesReady(TargetGenerator* gen, HoistLoop* loop,
                               bool need_frame, BitSet* framed) {
   if (loop->entries.length == 0) {
+    return false;
+  }
+  if (HoistHasExternalSideEntry(gen, loop)) {
     return false;
   }
   TargetBasicBlock* header = gen->basic_blocks.value.p[loop->header];

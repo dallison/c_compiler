@@ -12,6 +12,7 @@
 #include <string.h>
 #include "compiler.h"
 #include "expr_codegen.h"
+#include "member_pointer.h"
 #include "rtti.h"
 #include "semantics.h"
 
@@ -1447,6 +1448,8 @@ static void GenerateVariableDeclaration(Generator* gen,
     if (!TypeIsArray(node->symbol->type) &&
         !TypeIsVector(node->symbol->type) &&
         !TypeIsStructOrUnion(node->symbol->type) &&
+        !TypeIsMemberPointerAggregate(node->symbol->type) &&
+        !TypeIsComplex(node->symbol->type) &&
         !TypeUsesLongDoubleRepresentation(node->symbol->type) &&
         !TypeIsInt128(node->symbol->type)) {
       IRNode* zero =

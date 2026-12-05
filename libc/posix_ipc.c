@@ -562,6 +562,14 @@ int ioctl(int fd, unsigned long request, ...) {
     }
     return 0;
   }
+  /* Any other request belongs to the device (the framebuffer, a driver's
+   * own commands). The kernel answers it or says ENOTTY. */
+  va_list ap;
+  va_start(ap, request);
+  void* arg = va_arg(ap, void*);
+  va_end(ap);
+  long rc = syscall(SYS_ioctl, fd, (long)request, arg);
+  return IoctlResult(rc, 0);
 #else
   (void)fd;
 #endif
@@ -919,6 +927,35 @@ struct hostent* gethostbyname(const char* name) {
   }
   memcpy(hostname, name, nlen + 1);
   memcpy(addr_buf, &addr, 4);
+  aliases[0] = NULL;
+  addr_list[0] = addr_buf;
+  addr_list[1] = NULL;
+  he.h_name = hostname;
+  he.h_aliases = aliases;
+  he.h_addrtype = AF_INET;
+  he.h_length = 4;
+  he.h_addr_list = addr_list;
+  return &he;
+}
+
+struct hostent* gethostbyaddr(const void* addr, socklen_t len, int type) {
+  static char hostname[256];
+  static char* aliases[1];
+  static char addr_buf[4];
+  static char* addr_list[2];
+  static struct hostent he;
+
+  if (addr == NULL || type != AF_INET || len != 4) {
+    return NULL;
+  }
+  memcpy(addr_buf, addr, 4);
+  in_addr_t ip;
+  memcpy(&ip, addr, 4);
+  if (ip == htonl(INADDR_LOOPBACK)) {
+    strcpy(hostname, "localhost");
+  } else if (inet_ntop(AF_INET, addr, hostname, sizeof(hostname)) == NULL) {
+    return NULL;
+  }
   aliases[0] = NULL;
   addr_list[0] = addr_buf;
   addr_list[1] = NULL;

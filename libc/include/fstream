@@ -41,6 +41,15 @@ class basic_filebuf : public basic_streambuf<CharT, Traits> {
 
   bool is_open() const { return __file_ != nullptr; }
 
+  // Extension: return the underlying POSIX file descriptor (or -1).
+  // Delegates to virtual __native_fd() so casts from standard stream
+  // streambufs (__fd_istreambuf / __fd_ostreambuf) also resolve cleanly.
+  int fd() const { return this->__native_fd(); }
+  int __native_fd() const override {
+    return __file_ != nullptr ? ::fileno(__file_) : -1;
+  }
+  FILE* __file() const { return __file_; }
+
   // Wrap an already-open FILE* (e.g. stdin/stdout/stderr) without taking
   // ownership: the buffer will not close it on destruction.  Used by
   // <iostream> to back the standard streams.
@@ -48,6 +57,52 @@ class basic_filebuf : public basic_streambuf<CharT, Traits> {
     __file_ = f;
     __mode_ = mode;
     __owned_ = false;
+  }
+
+  void __attach_fd(int fd, ios_base::openmode mode, size_t size,
+                   bool owned = true) {
+    if (__file_ != nullptr && __owned_) {
+      fclose(__file_);
+      __file_ = nullptr;
+    }
+    if (fd < 0) {
+      return;
+    }
+    char m[4];
+    if (!__mode_string(mode, m)) {
+      return;
+    }
+    FILE* f = ::fdopen(fd, m);
+    if (f == nullptr) {
+      return;
+    }
+    if (size <= 1) {
+      setvbuf(f, nullptr, _IONBF, 0);
+    } else if (size != static_cast<size_t>(BUFSIZ)) {
+      setvbuf(f, nullptr, _IOFBF, size);
+    }
+    __file_ = f;
+    __mode_ = mode;
+    __owned_ = owned;
+  }
+
+  void __attach_file(FILE* f, ios_base::openmode mode, size_t size,
+                     bool owned = false) {
+    if (__file_ != nullptr && __owned_) {
+      fclose(__file_);
+      __file_ = nullptr;
+    }
+    if (f == nullptr) {
+      return;
+    }
+    if (size <= 1) {
+      setvbuf(f, nullptr, _IONBF, 0);
+    } else if (size != static_cast<size_t>(BUFSIZ)) {
+      setvbuf(f, nullptr, _IOFBF, size);
+    }
+    __file_ = f;
+    __mode_ = mode;
+    __owned_ = owned;
   }
 
   basic_filebuf* open(const char* name, ios_base::openmode mode) {
@@ -82,7 +137,7 @@ class basic_filebuf : public basic_streambuf<CharT, Traits> {
     if (__file_ == nullptr) {
       return nullptr;
     }
-    bool ok = fclose(__file_) == 0;
+    bool ok = __owned_ ? (fclose(__file_) == 0) : (fflush(__file_) == 0);
     __file_ = nullptr;
     __mode_ = 0;
     return ok ? this : nullptr;

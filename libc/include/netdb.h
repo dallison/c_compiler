@@ -51,6 +51,7 @@ extern "C" {
 #endif
 
 struct hostent* gethostbyname(const char* name);
+struct hostent* gethostbyaddr(const void* addr, socklen_t len, int type);
 int getaddrinfo(const char* node, const char* service,
                 const struct addrinfo* hints, struct addrinfo** result);
 void freeaddrinfo(struct addrinfo* result);

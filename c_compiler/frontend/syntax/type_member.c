@@ -512,6 +512,7 @@ static void AddCXXNestedAliasMember(TypeParser* parser, Struct* owner,
   StructMember* member = NewStructMember(alias);
   member->access = access;
   AddStructMember(parser, owner, member);
+  TypeParserAdoptTypedefLinkageName(parser, alias);
 
   // Also make the alias visible by unqualified name within the class body so
   // later member declarations and inline member bodies can use it as a type.

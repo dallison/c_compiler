@@ -10,6 +10,7 @@
 #ifndef pthread_h
 #define pthread_h
 
+#include <sched.h>
 #include <stddef.h>
 #include <time.h>
 

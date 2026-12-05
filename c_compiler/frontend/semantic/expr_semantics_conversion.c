@@ -980,7 +980,17 @@ static int OverloadConversionRankStandardValue(ASTNode* actual,
           ? ((added_pointer_qualifiers & kQualConst) != 0) +
                 ((added_pointer_qualifiers & kQualVolatile) != 0)
           : 0;
-  return base_rank * 10 + 5 + qualification_penalty;
+  // [over.ics.rank]p4.4.3: conversion of Derived* to Base* is better than
+  // conversion of Derived* to void*.  Penalize non-void-to-void* conversions
+  // by 3 so Derived* -> [const] Base* (25..27) always beats Derived* ->
+  // [const] void* (28..30).
+  int void_ptr_penalty =
+      (base_rank == 2 && actual->type != NULL && TypeIsPointer(target) &&
+       TypeIsVoidPointer(target) && TypeIsPointerOrArray(actual->type) &&
+       !TypeIsVoidPointer(actual->type))
+          ? 3
+          : 0;
+  return base_rank * 10 + 5 + qualification_penalty + void_ptr_penalty;
 }
 
 // A conversion function of a class argument reaching a non-class parameter:
@@ -1019,6 +1029,16 @@ static int OverloadConversionRankReferenceFallback(ASTNode* actual,
         LambdaCallMatchesFunctionPointer(lambda_expr, target)) {
       return binding_rank;
     }
+  }
+  // A null pointer constant (`0`, `0L`) converts to a pointer prvalue, which
+  // binds to an rvalue reference or const lvalue reference (`push_back(NULL)`).
+  if (IsNullPointerConstant(actual) &&
+      (formal_type->declarator == kDeclRValueReference ||
+       TypeIsEffectivelyConst(target)) &&
+      (TypeIsPointer(target) || TypeIsMemberPointer(target) ||
+       TypeIsNullPointer(target)) &&
+      !(CompilerIsCXX() && actual->type != NULL && TypeIsEnum(actual->type))) {
+    return 30 + binding_rank;
   }
   // A user-defined conversion produces a temporary. It can satisfy an rvalue
   // reference or a const lvalue reference, but never a non-const lvalue
@@ -1103,7 +1123,13 @@ static int OverloadConversionRankReference(ASTNode* actual,
   }
   int base_rank = OverloadBaseConversionRank(actual->type, target);
   if (base_rank >= 0) {
-    return base_rank * 10 + binding_rank;
+    int void_ptr_penalty =
+        (base_rank == 2 && actual->type != NULL && TypeIsPointer(target) &&
+         TypeIsVoidPointer(target) && TypeIsPointerOrArray(actual->type) &&
+         !TypeIsVoidPointer(actual->type))
+            ? 3
+            : 0;
+    return base_rank * 10 + binding_rank + void_ptr_penalty;
   }
   return OverloadConversionRankReferenceFallback(actual, formal_type, target,
                                                  binding_rank);

@@ -30,4 +30,6 @@ int setitimer(int which, const struct itimerval* neu, struct itimerval* old);
 }
 #endif
 
+#include <sys/select.h>
+
 #endif

@@ -35,12 +35,12 @@ void __paged_init_stdio(void) {
              (PAGED_STDERR_PTR + 2) - PAGED_STDIN_FILE);
   in->fd = 0;
   in->buf = (char*)PAGED_STDIN_BUF;
-  in->bufsize = BUFSIZE;
+  in->bufsize = BUFSIZ;
   in->buffering_mode = _IOLBF;
   in->next = out;
   out->fd = 1;
   out->buf = (char*)PAGED_STDOUT_BUF;
-  out->bufsize = BUFSIZE;
+  out->bufsize = BUFSIZ;
   out->buffering_mode = _IOLBF;
   out->prev = in;
   out->next = err;
@@ -59,19 +59,19 @@ FILE* __last_file;
 
 #else
 
-STATIC char __davecc_stdin_buffer[BUFSIZE];
-STATIC char __davecc_stdout_buffer[BUFSIZE];
+STATIC char __davecc_stdin_buffer[BUFSIZ];
+STATIC char __davecc_stdout_buffer[BUFSIZ];
 
 STATIC FILE __davecc_stdin, __davecc_stdout, __davecc_stderr;
 STATIC FILE __davecc_stdin = {.fd = 0,
                               .buf = __davecc_stdin_buffer,
-                              .bufsize = BUFSIZE,
+                              .bufsize = BUFSIZ,
                               .buffering_mode = _IOLBF,
                               .prev = NULL,
                               .next = &__davecc_stdout};
 STATIC FILE __davecc_stdout = {.fd = 1,
                                .buf = __davecc_stdout_buffer,
-                               .bufsize = BUFSIZE,
+                               .bufsize = BUFSIZ,
                                .buffering_mode = _IOLBF,
                                .prev = &__davecc_stdin,
                                .next = &__davecc_stderr};

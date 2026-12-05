@@ -12,13 +12,13 @@
 #include <unistd.h>
 
 static FILE* AllocateFile(int fd) {
-  FILE* fp = malloc(sizeof(FILE) + BUFSIZE);
+  FILE* fp = malloc(sizeof(FILE) + BUFSIZ);
   if (fp == NULL) {
     return NULL;
   }
   fp->buf = (char*)fp + sizeof(FILE);
   fp->fd = fd;
-  fp->bufsize = BUFSIZE;
+  fp->bufsize = BUFSIZ;
   fp->windex = 0;
   fp->rindex = 0;
   fp->rlimit = 0;

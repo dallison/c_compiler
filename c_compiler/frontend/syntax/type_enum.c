@@ -618,6 +618,9 @@ static Symbol* ParseEnumBody(TypeParser* parser, String* tag_name,
   
   SyntaxNeedBracket(parser->syntax, TOK(rbrace),
                     TC(expr) | TC(closebrace) | TC(semicolon));
+  if (empty_tag_name && tag != NULL && tag->flags.invented) {
+    parser->syntax->defined_unnamed_tag = tag;
+  }
   return tag;
 }
 

@@ -106,6 +106,9 @@ class basic_streambuf {
   }
   streamsize sputn(const char_type* s, streamsize n) { return xsputn(s, n); }
 
+  // Extension: underlying POSIX file descriptor, or -1 if not fd-backed.
+  virtual int __native_fd() const { return -1; }
+
  protected:
   basic_streambuf()
       : __eback_(nullptr), __gptr_(nullptr), __egptr_(nullptr),

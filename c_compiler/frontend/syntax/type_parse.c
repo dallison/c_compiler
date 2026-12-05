@@ -3736,6 +3736,9 @@ static void ParseCXXTypePackIndex(TypeParser* parser, TypeRecord* base_type);
 
 TypeRecord* TypeParserParseType(TypeParser* parser, bool needed) {
   Syntax* syntax = parser->syntax;
+  if (syntax != NULL) {
+    syntax->defined_unnamed_tag = NULL;
+  }
   
   PartialTypeSpecifier type_specifier = {
     .type = kTypeImplicit,

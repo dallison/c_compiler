@@ -344,6 +344,7 @@ void ParseDeclarationSpecifier(Syntax* syntax, Storage* storage,
 
   TypeParser parser;
   TypeParserInit(&parser, syntax->lex, syntax, STO(implicit), context);
+  syntax->defined_unnamed_tag = NULL;
   
   while (!LexEof(syntax->lex)) {
     Storage s = SyntaxParseStorage(syntax);

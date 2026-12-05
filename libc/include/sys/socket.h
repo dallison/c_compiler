@@ -16,6 +16,12 @@
 #define AF_INET 2
 #define AF_INET6 10
 
+#define PF_UNSPEC AF_UNSPEC
+#define PF_UNIX AF_UNIX
+#define PF_LOCAL AF_UNIX
+#define PF_INET AF_INET
+#define PF_INET6 AF_INET6
+
 #define SOCK_STREAM 1
 #define SOCK_DGRAM 2
 #define SOCK_SEQPACKET 5
@@ -33,9 +39,15 @@
 #define SO_BROADCAST 6
 #define SO_SNDBUF 7
 #define SO_RCVBUF 8
+#define SO_LINGER 13
 #define SO_NOSIGPIPE 0x1022
 #define SO_PEERCRED 17
 #define SOMAXCONN 128
+
+struct linger {
+  int l_onoff;
+  int l_linger;
+};
 
 #define SCM_RIGHTS 1
 
@@ -45,6 +57,7 @@ struct ucred {
   uint32_t gid;
 };
 
+#define MSG_PEEK 2
 #define MSG_CTRUNC 8
 #define MSG_TRUNC 0x20
 #define MSG_DONTWAIT 0x40

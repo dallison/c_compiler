@@ -545,11 +545,9 @@ static void SaveRegisters(AARCH64Emitter* emitter, FILE* fp) {
     fprintf(fp, ".Leh_%s_after_leaq:\n", emitter->g->base.function_name.value);
   } else {
     fprintf(fp, "\tstp x29, x30, [sp, #-16]!\n");
-    if (!varargs) {
-      fprintf(fp, ".Leh_%s_after_push:\n", emitter->g->base.function_name.value);
-    }
+    fprintf(fp, ".Leh_%s_after_push:\n", emitter->g->base.function_name.value);
     fprintf(fp, "\tmov x29, sp\n");
-    if (!varargs) {
+    if (!varargs || space_above_frame_pointer == 0) {
       fprintf(fp, ".Leh_%s_after_leaq:\n", emitter->g->base.function_name.value);
     }
     DecrementStackPointer(emitter, stack_frame_size, fp);
@@ -569,6 +567,7 @@ static void SaveRegisters(AARCH64Emitter* emitter, FILE* fp) {
       fprintf(fp, "\t// varargs function: %d named int / %d named fp args\n",
               emitter->g->num_int_arg_regs, emitter->g->num_fp_arg_regs);
       fprintf(fp, "\tsub x29, x29, #%d\n", space_above_frame_pointer);
+      fprintf(fp, ".Leh_%s_after_leaq:\n", emitter->g->base.function_name.value);
       int offset = 0;
       for (int i = emitter->g->num_int_arg_regs; i < AARCH64_NUM_INT_ARGS; i++) {
         fprintf(fp, "\tstr x%d, [x29, #%d]\n", i, offset);
@@ -2366,14 +2365,14 @@ static void ProgramSaveRegisters(AARCH64Emitter* emitter,
       AARCH64ProgramEmitWord(
           module, AARCH64EncodeLoadStorePair(2, false, false, 3, 29, 30, 31,
                                              -16));
-      if (!varargs) {
+      {
         String label = {0};
         ProgramNamedFunctionLabel(&label, ".Leh_", label_stem, "_after_push");
         AsmModuleLabel(module, label.value);
         StringDestruct(&label);
       }
       ProgramMoveRegister(module, 29, 31, true, false);
-      if (!varargs) {
+      if (!varargs || space_above_frame_pointer == 0) {
         String label = {0};
         ProgramNamedFunctionLabel(&label, ".Leh_", label_stem, "_after_leaq");
         AsmModuleLabel(module, label.value);
@@ -2385,6 +2384,12 @@ static void ProgramSaveRegisters(AARCH64Emitter* emitter,
       AsmModuleComment(module, "variadic argument register save area");
       ProgramAddSubImmediate(module, 29, 29, true, false,
                              space_above_frame_pointer);
+      {
+        String label = {0};
+        ProgramNamedFunctionLabel(&label, ".Leh_", label_stem, "_after_leaq");
+        AsmModuleLabel(module, label.value);
+        StringDestruct(&label);
+      }
       int offset = 0;
       for (int i = emitter->g->num_int_arg_regs; i < AARCH64_NUM_INT_ARGS;
            i++) {
@@ -4136,9 +4141,6 @@ static size_t AARCH64SavedCFIRegisters(AARCH64Emitter* emitter,
 
 static void AARCH64PrintEHMetadata(AARCH64Emitter* emitter, FILE* fp,
                                    const char* func_name) {
-  if (emitter->g->base.varargs) {
-    return;
-  }
   DaveEHLSDARange lsda_ranges[64];
   DaveEHFrameSavedReg saved_regs[AARCH64_NUM_INT_REGS];
   size_t lsda_count = 0;
@@ -4147,6 +4149,7 @@ static void AARCH64PrintEHMetadata(AARCH64Emitter* emitter, FILE* fp,
                                sizeof(saved_regs) / sizeof(saved_regs[0]));
   AARCH64FillLSDAInfo(emitter, func_name, lsda_ranges, &lsda_count);
   int stack_frame_size = StackFrameSize(emitter);
+  int space_above_frame_pointer = VarargsSaveAreaSize(emitter);
   int int_regs[AARCH64_NUM_INT_REGS];
   size_t num_int_regs = SavedIntRegisters(emitter, int_regs);
   bool fuse_sp = CanFuseSpWithSavedIntRegs(emitter, stack_frame_size,
@@ -4163,7 +4166,7 @@ static void AARCH64PrintEHMetadata(AARCH64Emitter* emitter, FILE* fp,
       .entry_cfa_offset = 0,
       .frame_cfa_offset =
           fuse_sp ? stack_frame_size + AARCH64_STACK_FRAME_HEADER_SIZE : 16,
-      .fp_cfa_offset = 16,
+      .fp_cfa_offset = 16 + space_above_frame_pointer,
       .saved_fp_offset = -16,
       .saved_ra_offset = -8,
       .saved_regs = saved_regs,
@@ -4177,9 +4180,6 @@ static void AARCH64PrintEHMetadata(AARCH64Emitter* emitter, FILE* fp,
 static void AARCH64EmitEHMetadata(AARCH64Emitter* emitter, AsmModule* module,
                                   const char* function,
                                   const char* label_stem) {
-  if (emitter->g->base.varargs) {
-    return;
-  }
   DaveEHLSDARange ranges[64];
   DaveEHFrameSavedReg saved_regs[AARCH64_NUM_INT_REGS];
   size_t range_count = 0;
@@ -4188,6 +4188,7 @@ static void AARCH64EmitEHMetadata(AARCH64Emitter* emitter, AsmModule* module,
                                sizeof(saved_regs) / sizeof(saved_regs[0]));
   AARCH64FillLSDAInfo(emitter, function, ranges, &range_count);
   int stack_frame_size = StackFrameSize(emitter);
+  int space_above_frame_pointer = VarargsSaveAreaSize(emitter);
   int int_regs[AARCH64_NUM_INT_REGS];
   size_t num_int_regs = SavedIntRegisters(emitter, int_regs);
   bool fuse_sp = CanFuseSpWithSavedIntRegs(emitter, stack_frame_size,
@@ -4205,7 +4206,7 @@ static void AARCH64EmitEHMetadata(AARCH64Emitter* emitter, AsmModule* module,
       .entry_cfa_offset = 0,
       .frame_cfa_offset =
           fuse_sp ? stack_frame_size + AARCH64_STACK_FRAME_HEADER_SIZE : 16,
-      .fp_cfa_offset = 16,
+      .fp_cfa_offset = 16 + space_above_frame_pointer,
       .saved_fp_offset = -16,
       .saved_ra_offset = -8,
       .saved_regs = saved_regs,

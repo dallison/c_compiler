@@ -675,11 +675,15 @@ static void EvaluateInstruction(SCCPContext* context, IRNode* inst) {
 }
 
 static void MarkSuccessors(SCCPContext* context, BasicBlock* block) {
-  if (block->out_edges.length == 0 || block->end_code == NULL) {
+  if (block->out_edges.length == 0) {
     return;
   }
   IRNode* terminator = block->end_code;
-  if (IRIsConditionalBranch(terminator) &&
+  // An empty reachable block (e.g. left behind after an earlier SCCP + DCE
+  // simplified away its conditional branch) still falls through to its
+  // outgoing edge(s), so only skip conditional-branch filtering when
+  // terminator is NULL.
+  if (terminator != NULL && IRIsConditionalBranch(terminator) &&
       terminator->inputs.length >= 2) {
     if (block->out_edges.length == 1) {
       MarkEdgeExecutable(context, block->block_id,

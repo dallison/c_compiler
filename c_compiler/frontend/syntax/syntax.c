@@ -120,6 +120,7 @@ void SyntaxInit(Syntax* syntax, Lex* lex) {
   syntax->c_linkage = false;
   syntax->explicit_cxx_linkage = false;
   syntax->linkage_specification_declaration = false;
+  syntax->defined_unnamed_tag = NULL;
   syntax->export_depth = 0;
   syntax->eof_missing_bracket = TOK(eof);
   syntax->eof_expected_semicolon = false;

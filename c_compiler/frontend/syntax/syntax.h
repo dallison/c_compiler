@@ -124,6 +124,9 @@ typedef struct Syntax {
   // The next declaration is directly contained in a linkage specification
   // (`extern "C" T x;`), so it is treated as if it were declared `extern`.
   bool linkage_specification_declaration;
+  // Unnamed struct/union/enum tag defined by the current decl-specifier-seq,
+  // eligible to receive a typedef-name for linkage purposes ([dcl.typedef]p9).
+  Symbol* defined_unnamed_tag;
   int export_depth;          // Nesting depth of C++20 `export` regions.
   // At end of input, each unclosed construct used to report its own
   // "Missing }" / "Expected semicolon".  Nested structs then produced one

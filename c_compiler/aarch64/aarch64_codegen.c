@@ -877,6 +877,30 @@ TargetInstruction* CopyOrSetInstructionSize(IRNode* node, TargetInstruction* ins
         AARCH64IntValue(inst->operand[1]) > 31) {
       size = kSize64Bit;
     }
+    // Likewise, do not shrink a 64-bit logical immediate instruction (such as
+    // `and x, x, #0xffffffff` aliased by a narrowing cast to int) to 32-bit
+    // when the truncated immediate is not a legal 32-bit AArch64 bitmask
+    // immediate (e.g. all-ones or all-zeros at 32 bits).
+    if (size == kSize32Bit && inst->operand[1] != NULL &&
+        TargetIsConst(inst->operand[1])) {
+      int op = (int)inst->opcode;
+      bool is_logical = op == (int)AARCH64_OP(and) ||
+                        op == (int)AARCH64_OP(orr) ||
+                        op == (int)AARCH64_OP(eor) ||
+                        op == (int)AARCH64_OP(ands) ||
+                        op == (int)AARCH64_OP(tst);
+      bool is_inv_logical = op == (int)AARCH64_OP(bic) ||
+                            op == (int)AARCH64_OP(orn) ||
+                            op == (int)AARCH64_OP(eon) ||
+                            op == (int)AARCH64_OP(bics);
+      if (is_logical || is_inv_logical) {
+        int64_t imm = AARCH64IntValue(inst->operand[1]);
+        int64_t enc_imm = is_inv_logical ? ~imm : imm;
+        if (!AARCH64IsLogicalImmediate(enc_imm, false)) {
+          size = kSize64Bit;
+        }
+      }
+    }
     SetInstructionSize(inst, size);
   } else if (node->inputs.length > 0) {
     // No result type to consult; fall back to the first operand's width.

@@ -77,6 +77,9 @@ struct daveos_thread_create {
 #define DAVEOS_SYS_AIO (DAVEOS_SYS_BASE + 57)
 /* x0 = tid in this process. Wake that thread out of a blocking wait. */
 #define DAVEOS_SYS_THREAD_KICK (DAVEOS_SYS_BASE + 58)
+/* x0 = path, x1 = bias, x2 = map_start, x3 = map_end. Used by ld-daveos to
+ * publish userland-mapped DT_NEEDED DSOs onto the kernel link map for dlsym. */
+#define DAVEOS_SYS_DLREGISTER (DAVEOS_SYS_BASE + 59)
 #define DAVEOS_SYS_MONOTONIC_TIME (DAVEOS_SYS_BASE + 37)
 #define DAVEOS_SYS_REALTIME_TIME (DAVEOS_SYS_BASE + 38)
 #define DAVEOS_SYS_STATFS (DAVEOS_SYS_BASE + 39)

@@ -989,7 +989,56 @@ static Symbol* ParseStructBody(TypeParser* parser, String* tag_name,
       !tag->flags.invented) {
     VectorAppend(&compiler->cxx_defined_classes, str);
   }
+  if (empty_tag_name && tag != NULL && tag->flags.invented) {
+    parser->syntax->defined_unnamed_tag = tag;
+  }
   return tag;
+}
+
+void TypeParserAdoptTypedefLinkageName(TypeParser* parser,
+                                       Symbol* typedef_sym) {
+  if (!CompilerIsCXX() || parser == NULL || parser->syntax == NULL ||
+      parser->syntax->defined_unnamed_tag == NULL || typedef_sym == NULL ||
+      !StorageIs(typedef_sym->storage, STO(typedef)) ||
+      typedef_sym->type == NULL ||
+      typedef_sym->type->declarator != kDeclPrimitive ||
+      TypeIsConst(typedef_sym->type) || TypeIsVolatile(typedef_sym->type) ||
+      typedef_sym->name.length == 0) {
+    return;
+  }
+  TypeRecord* t = typedef_sym->type;
+  if (TypeIsStructOrUnion(t) && t->info.struct_info != NULL) {
+    Struct* str = t->info.struct_info;
+    if (str->tag_symbol == parser->syntax->defined_unnamed_tag &&
+        str->tag_symbol->flags.invented && !str->is_closure) {
+      str->tag_name = &typedef_sym->name;
+      str->tag_symbol->flags.invented = false;
+      if (str->access_enclosing_function != NULL &&
+          str->lexical_parent == NULL) {
+        AssignLocalClassDiscriminator(str);
+      }
+      for (size_t i = 0; i < str->members.length; i++) {
+        StructMember* m = str->members.value.p[i];
+        if (m == NULL || !m->is_member_function) {
+          continue;
+        }
+        for (StructMember* ov = m; ov != NULL; ov = ov->overload_next) {
+          if (ov->symbol != NULL && SymbolHasAsmName(ov->symbol)) {
+            SymbolSetCXXMangledAsmName(ov->symbol);
+          }
+        }
+      }
+      parser->syntax->defined_unnamed_tag = NULL;
+    }
+  } else if (TypeIsEnum(t) && t->info.enum_info != NULL) {
+    Enum* e = t->info.enum_info;
+    if (e->tag_symbol == parser->syntax->defined_unnamed_tag &&
+        e->tag_symbol->flags.invented) {
+      e->tag_name = &typedef_sym->name;
+      e->tag_symbol->flags.invented = false;
+      parser->syntax->defined_unnamed_tag = NULL;
+    }
+  }
 }
 
 // An elaborated class name first seen inside a class, but not as its own

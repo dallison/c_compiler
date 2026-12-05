@@ -713,6 +713,13 @@ static IROpcode IntConstOpcode(TypeRecord* type) {
     size = compiler->wchar_size ? compiler->wchar_size : 4;
   } else if (TypeIsInt(type)) {
     size = compiler->int_size;
+  } else if (TypeIsEnum(type)) {
+    if (type->size <= 0) {
+      TypeRecordCalculateSize(type);
+    }
+    size = type->size;
+  } else if (TypeIsIntegral(type)) {
+    size = compiler->int_size;
   }
   for (size_t i = 0; int_size_to_opcode[i].size != 0; i++) {
     if (size == int_size_to_opcode[i].size) {

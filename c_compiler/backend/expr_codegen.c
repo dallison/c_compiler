@@ -2662,6 +2662,10 @@ static IRNode* GenerateIncDec(Generator* gen, UnaryASTNode* node, bool is_post,
     // the pre-incremented value in a temporary.
     IROpcode load_op = GetLoadOpcode((ASTNode*)node);
     load = GeneratorEmit(gen, NewIR1(load_op, addr));
+    // The load inherited the address's pointer type; the old value has the
+    // operand's type, so a later widening (e.g. `p[(*sp)++]`) must
+    // sign-extend it.
+    IRSetType(load, node->base.type);
     CheckForVarUse(load, node->sub);
   }
   
