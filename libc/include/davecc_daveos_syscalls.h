@@ -193,7 +193,6 @@ int daveos_netstat(struct daveos_sockinfo* buf, int max);
  */
 long daveos_clone(unsigned long flags, void* child_stack, int* parent_tid,
                   void* tls, int* child_tid);
-int pidfd_send_signal(int pidfd, int sig, void* info, unsigned int flags);
 #ifdef __cplusplus
 }
 #endif

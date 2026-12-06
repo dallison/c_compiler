@@ -7,6 +7,7 @@
 #include <unistd.h>
 #if defined(__DAVECC_DAVEOS__)
 #include <davecc_daveos_syscalls.h>
+#include <pthread.h>
 #include <vdso_daveos.h>
 #endif
 
@@ -296,7 +297,13 @@ int nanosleep(const struct timespec* requested, struct timespec* remaining) {
     return -1;
   }
 #if defined(SYS_nanosleep)
+#if defined(__DAVECC_DAVEOS__)
+  pthread_testcancel();
+#endif
   long syscall_result = syscall(SYS_nanosleep, requested, remaining);
+#if defined(__DAVECC_DAVEOS__)
+  pthread_testcancel();
+#endif
   if (syscall_result < 0) {
     errno = (int)-syscall_result;
     return -1;

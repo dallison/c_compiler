@@ -1,6 +1,9 @@
 #include <errno.h>
 #include <stddef.h>
 #include <syscall.h>
+#if defined(__DAVECC_DAVEOS__)
+#include <pthread.h>
+#endif
 
 #if defined(__p_code__)
 ssize_t read(int fd, char* buffer, size_t len) {
@@ -15,7 +18,10 @@ ssize_t read(int fd, char* buffer, size_t len) {
 }
 #elif defined(__DAVECC_DAVEOS__)
 ssize_t read(int fd, char* buffer, size_t len) {
+  pthread_testcancel();
   long result = syscall(SYS_READ, fd, buffer, len);
+  /* Cancellation point after blocked read returns (e.g. THREAD_KICK). */
+  pthread_testcancel();
   /* Kernel: -DAVEOS_E*. -1 is ENOENT because DAVEOS_ENOENT is 1. */
   if (result < 0) {
     errno = (int)-result;

@@ -11,6 +11,9 @@
 #include <syscall.h>
 #include <stddef.h>
 #include <stdarg.h>
+#if defined(__DAVECC_DAVEOS__)
+#include <pthread.h>
+#endif
 
 // open/close/read/lseek live in posix_open.c, posix_close.c, posix_read.c
 // and posix_lseek.c so they only link when used.  write/abort/_Exit stay
@@ -47,7 +50,13 @@ void _Exit(int status) {
 }
 #else
 ssize_t write(int fd, const void* buffer, size_t len) {
+#if defined(__DAVECC_DAVEOS__)
+  pthread_testcancel();
+#endif
   ssize_t result = syscall(SYS_WRITE, fd, buffer, len);
+#if defined(__DAVECC_DAVEOS__)
+  pthread_testcancel();
+#endif
   if (result > 0) {
     __builtin_observable_checkpoint();
   }

@@ -1557,6 +1557,25 @@ static void CancelSlotsUnlock(void) {
   __atomic_store_n(&cancel_slots_lock, 0, 3);
 }
 
+/*
+ * After fork only the calling thread survives. Drop a lock a sibling may have
+ * held in the parent, and discard cancel slots for dead threads.
+ */
+static void CancelSlotsAtforkChild(void) {
+  pthread_t self = (pthread_t)thrd_current();
+  int i;
+  __atomic_store_n(&cancel_slots_lock, 0, 3);
+  for (i = 0; i < kCancelSlots; i++) {
+    if (cancel_slots[i].used && cancel_slots[i].tid != self) {
+      cancel_slots[i].used = 0;
+      cancel_slots[i].pending = 0;
+      cancel_slots[i].robust = NULL;
+    }
+  }
+}
+
+void __davecc_cancel_fork_child(void) { CancelSlotsAtforkChild(); }
+
 static struct CancelSlot* CancelSlotFind(pthread_t tid) {
   int i;
   for (i = 0; i < kCancelSlots; i++) {

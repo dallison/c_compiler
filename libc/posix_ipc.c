@@ -261,7 +261,8 @@ int fcntl(int fd, int cmd, ...) {
   if (cmd != F_GETFL && cmd != F_GETFD && cmd != F_GETPIPE_SZ) {
     va_list ap;
     va_start(ap, cmd);
-    if (cmd == F_GETLK || cmd == F_SETLK || cmd == F_SETLKW) {
+    if (cmd == F_GETLK || cmd == F_SETLK || cmd == F_SETLKW ||
+        cmd == F_OFD_GETLK || cmd == F_OFD_SETLK || cmd == F_OFD_SETLKW) {
       arg = (long)(uintptr_t)va_arg(ap, void*);
     } else {
       arg = va_arg(ap, int);

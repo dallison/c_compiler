@@ -156,6 +156,11 @@ typedef long fpos_t;
 #define F_SETSIG 10
 #define F_GETSIG 11
 #endif
+#ifndef F_OFD_GETLK
+#define F_OFD_GETLK 36
+#define F_OFD_SETLK 37
+#define F_OFD_SETLKW 38
+#endif
 
 #define FD_CLOEXEC 1
 

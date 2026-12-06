@@ -40,7 +40,11 @@
 #if defined(__DAVECC_DAVEOS__)
 
 #include <davecc_daveos_syscalls.h>
+#include <pthread.h>
+#include <sys/pidfd.h>
 #include <vdso_daveos.h>
+
+void __davecc_cancel_fork_child(void);
 
 /* Negative errno in x0. DAVEOS_ENOENT is 1, so -1 is ENOENT. */
 static int Fail(long result) {
@@ -84,7 +88,11 @@ static sigset_t DaveToSigset(unsigned mask) {
 }
 
 pid_t fork(void) {
-  return (pid_t)FailErrno(syscall(SYS_clone, (long)SIGCHLD, 0, 0, 0, 0));
+  long result = syscall(SYS_clone, (long)SIGCHLD, 0, 0, 0, 0);
+  if (result == 0) {
+    __davecc_cancel_fork_child();
+  }
+  return (pid_t)FailErrno(result);
 }
 
 pid_t vfork(void) {
@@ -132,6 +140,11 @@ int pidfd_open(int pid, unsigned int flags) {
 int pidfd_send_signal(int pidfd, int sig, void* info, unsigned int flags) {
   return Fail(syscall(SYS_pidfd_send_signal, (long)pidfd, (long)sig,
                       info, (long)flags));
+}
+
+int pidfd_getfd(int pidfd, int targetfd, unsigned int flags) {
+  return Fail(syscall(SYS_pidfd_getfd, (long)pidfd, (long)targetfd,
+                      (long)flags));
 }
 
 /* Descriptions of the signals this target defines (glibc wording).  Signals
@@ -1183,9 +1196,12 @@ unsigned sleep(unsigned seconds) {
     } ts;
     ts.tv_sec = (long long)chunk;
     ts.tv_nsec = 0;
+    pthread_testcancel();
     if (syscall(SYS_ppoll, (void*)0, 0L, &ts, 0, 8) < 0) {
+      pthread_testcancel();
       return seconds;
     }
+    pthread_testcancel();
     seconds -= chunk;
   }
   return 0;
