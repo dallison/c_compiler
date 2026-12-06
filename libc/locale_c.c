@@ -7,6 +7,8 @@
 #include <iconv.h>
 #include <limits.h>
 #include <locale.h>
+#include <nl_types.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -20,6 +22,12 @@ static char all_name[160];
 
 static char decimal_point[] = ".";
 static char empty[] = "";
+static char thousands_sep[] = ",";
+static char grouping_3[] = "\3";
+static char int_curr_usd[] = "USD ";
+static char currency_usd[] = "$";
+static char positive_sign[] = "";
+static char negative_sign[] = "-";
 
 static struct lconv c_locale = {
     decimal_point,
@@ -48,6 +56,33 @@ static struct lconv c_locale = {
     CHAR_MAX,
 };
 
+static struct lconv en_us_locale = {
+    decimal_point,
+    thousands_sep,
+    grouping_3,
+    int_curr_usd,
+    currency_usd,
+    decimal_point,
+    thousands_sep,
+    grouping_3,
+    positive_sign,
+    negative_sign,
+    2,
+    2,
+    1,
+    0,
+    1,
+    0,
+    1,
+    1,
+    1,
+    0,
+    1,
+    0,
+    1,
+    1,
+};
+
 static int valid_category(int category) {
   return category >= LC_ALL && category <= LC_TIME;
 }
@@ -56,6 +91,15 @@ static void locale_init(void) {
   int i;
   if (cat_name[LC_CTYPE] != NULL) return;
   for (i = LC_COLLATE; i <= LC_TIME; i++) cat_name[i] = "C";
+}
+
+static int locale_is_en_us(void) {
+  int i;
+  locale_init();
+  for (i = LC_COLLATE; i <= LC_TIME; i++) {
+    if (strncmp(cat_name[i], "en_US", 5) == 0) return 1;
+  }
+  return 0;
 }
 
 static const char* locale_canon(const char* locale) {
@@ -110,7 +154,151 @@ char* setlocale(int category, const char* locale) {
 }
 
 struct lconv* localeconv(void) {
+  if (locale_is_en_us()) return &en_us_locale;
   return &c_locale;
+}
+
+/* Message catalog: lines of "set msg text…" (set and msg are positive ints). */
+typedef struct {
+  int set_id;
+  int msg_id;
+  char* text;
+} CatEntry;
+
+typedef struct {
+  CatEntry* entries;
+  size_t count;
+  size_t cap;
+} Catalog;
+
+static int catalog_add(Catalog* cat, int set_id, int msg_id, const char* text) {
+  CatEntry* neu;
+  char* copy;
+  if (cat->count == cat->cap) {
+    size_t ncap = cat->cap == 0 ? 8 : cat->cap * 2;
+    neu = (CatEntry*)realloc(cat->entries, ncap * sizeof(CatEntry));
+    if (neu == NULL) return -1;
+    cat->entries = neu;
+    cat->cap = ncap;
+  }
+  copy = strdup(text);
+  if (copy == NULL) return -1;
+  cat->entries[cat->count].set_id = set_id;
+  cat->entries[cat->count].msg_id = msg_id;
+  cat->entries[cat->count].text = copy;
+  cat->count++;
+  return 0;
+}
+
+static Catalog* catalog_load(FILE* fp) {
+  Catalog* cat = (Catalog*)calloc(1, sizeof(Catalog));
+  char line[512];
+  if (cat == NULL) return NULL;
+  while (fgets(line, sizeof line, fp) != NULL) {
+    char* p = line;
+    char* end;
+    long set_id;
+    long msg_id;
+    size_t n;
+    while (*p == ' ' || *p == '\t') p++;
+    if (*p == '\0' || *p == '#' || *p == '\n') continue;
+    set_id = strtol(p, &end, 10);
+    if (end == p || set_id <= 0) continue;
+    p = end;
+    while (*p == ' ' || *p == '\t') p++;
+    msg_id = strtol(p, &end, 10);
+    if (end == p || msg_id <= 0) continue;
+    p = end;
+    while (*p == ' ' || *p == '\t') p++;
+    n = strlen(p);
+    while (n > 0 && (p[n - 1] == '\n' || p[n - 1] == '\r')) {
+      p[--n] = '\0';
+    }
+    if (catalog_add(cat, (int)set_id, (int)msg_id, p) < 0) {
+      size_t i;
+      for (i = 0; i < cat->count; i++) free(cat->entries[i].text);
+      free(cat->entries);
+      free(cat);
+      return NULL;
+    }
+  }
+  return cat;
+}
+
+nl_catd catopen(const char* name, int oflag) {
+  FILE* fp;
+  Catalog* cat;
+  char path[256];
+  const char* nlspath;
+  (void)oflag;
+  if (name == NULL || name[0] == '\0') {
+    errno = EINVAL;
+    return (nl_catd)-1;
+  }
+  if (strchr(name, '/') != NULL) {
+    fp = fopen(name, "r");
+  } else {
+    nlspath = getenv("NLSPATH");
+    if (nlspath == NULL || nlspath[0] == '\0') {
+      snprintf(path, sizeof path, "/usr/share/locale/%s", name);
+    } else {
+      /* One %N substitution; otherwise use the path as a directory prefix. */
+      const char* pct = strstr(nlspath, "%N");
+      if (pct != NULL) {
+        size_t pre = (size_t)(pct - nlspath);
+        if (pre >= sizeof path) {
+          errno = ENAMETOOLONG;
+          return (nl_catd)-1;
+        }
+        memcpy(path, nlspath, pre);
+        path[pre] = '\0';
+        strncat(path, name, sizeof path - strlen(path) - 1);
+        strncat(path, pct + 2, sizeof path - strlen(path) - 1);
+      } else {
+        snprintf(path, sizeof path, "%s/%s", nlspath, name);
+      }
+    }
+    fp = fopen(path, "r");
+  }
+  if (fp == NULL) {
+    return (nl_catd)-1;
+  }
+  cat = catalog_load(fp);
+  fclose(fp);
+  if (cat == NULL) {
+    errno = ENOMEM;
+    return (nl_catd)-1;
+  }
+  return (nl_catd)cat;
+}
+
+char* catgets(nl_catd catalog, int set_id, int msg_id, const char* dfault) {
+  Catalog* cat;
+  size_t i;
+  if (catalog == (nl_catd)-1 || catalog == NULL) {
+    return (char*)dfault;
+  }
+  cat = (Catalog*)catalog;
+  for (i = 0; i < cat->count; i++) {
+    if (cat->entries[i].set_id == set_id && cat->entries[i].msg_id == msg_id) {
+      return cat->entries[i].text;
+    }
+  }
+  return (char*)dfault;
+}
+
+int catclose(nl_catd catalog) {
+  Catalog* cat;
+  size_t i;
+  if (catalog == (nl_catd)-1 || catalog == NULL) {
+    errno = EBADF;
+    return -1;
+  }
+  cat = (Catalog*)catalog;
+  for (i = 0; i < cat->count; i++) free(cat->entries[i].text);
+  free(cat->entries);
+  free(cat);
+  return 0;
 }
 
 int strcoll(const char* first, const char* second) {
@@ -134,8 +322,64 @@ enum {
   CV_UTF16,
   CV_UTF16LE,
   CV_UTF16BE,
-  CV_WCHAR
+  CV_WCHAR,
+  CV_CP1252,
+  CV_LATIN9
 };
+
+/* Windows-1252 / ISO-8859-15 bytes 0x80–0xFF that differ from Latin-1. */
+static const unsigned k_cp1252[128] = {
+    0x20AC, 0x0081, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021,
+    0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0x008D, 0x017D, 0x008F,
+    0x0090, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014,
+    0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x009D, 0x017E, 0x0178,
+    0x00A0, 0x00A1, 0x00A2, 0x00A3, 0x00A4, 0x00A5, 0x00A6, 0x00A7,
+    0x00A8, 0x00A9, 0x00AA, 0x00AB, 0x00AC, 0x00AD, 0x00AE, 0x00AF,
+    0x00B0, 0x00B1, 0x00B2, 0x00B3, 0x00B4, 0x00B5, 0x00B6, 0x00B7,
+    0x00B8, 0x00B9, 0x00BA, 0x00BB, 0x00BC, 0x00BD, 0x00BE, 0x00BF,
+    0x00C0, 0x00C1, 0x00C2, 0x00C3, 0x00C4, 0x00C5, 0x00C6, 0x00C7,
+    0x00C8, 0x00C9, 0x00CA, 0x00CB, 0x00CC, 0x00CD, 0x00CE, 0x00CF,
+    0x00D0, 0x00D1, 0x00D2, 0x00D3, 0x00D4, 0x00D5, 0x00D6, 0x00D7,
+    0x00D8, 0x00D9, 0x00DA, 0x00DB, 0x00DC, 0x00DD, 0x00DE, 0x00DF,
+    0x00E0, 0x00E1, 0x00E2, 0x00E3, 0x00E4, 0x00E5, 0x00E6, 0x00E7,
+    0x00E8, 0x00E9, 0x00EA, 0x00EB, 0x00EC, 0x00ED, 0x00EE, 0x00EF,
+    0x00F0, 0x00F1, 0x00F2, 0x00F3, 0x00F4, 0x00F5, 0x00F6, 0x00F7,
+    0x00F8, 0x00F9, 0x00FA, 0x00FB, 0x00FC, 0x00FD, 0x00FE, 0x00FF,
+};
+
+static const unsigned k_latin9[128] = {
+    0x0080, 0x0081, 0x0082, 0x0083, 0x0084, 0x0085, 0x0086, 0x0087,
+    0x0088, 0x0089, 0x008A, 0x008B, 0x008C, 0x008D, 0x008E, 0x008F,
+    0x0090, 0x0091, 0x0092, 0x0093, 0x0094, 0x0095, 0x0096, 0x0097,
+    0x0098, 0x0099, 0x009A, 0x009B, 0x009C, 0x009D, 0x009E, 0x009F,
+    0x00A0, 0x00A1, 0x00A2, 0x00A3, 0x20AC, 0x00A5, 0x0160, 0x00A7,
+    0x0161, 0x00A9, 0x00AA, 0x00AB, 0x00AC, 0x00AD, 0x00AE, 0x00AF,
+    0x00B0, 0x00B1, 0x00B2, 0x00B3, 0x017D, 0x00B5, 0x00B6, 0x00B7,
+    0x017E, 0x00B9, 0x00BA, 0x00BB, 0x0152, 0x0153, 0x0178, 0x00BF,
+    0x00C0, 0x00C1, 0x00C2, 0x00C3, 0x00C4, 0x00C5, 0x00C6, 0x00C7,
+    0x00C8, 0x00C9, 0x00CA, 0x00CB, 0x00CC, 0x00CD, 0x00CE, 0x00CF,
+    0x00D0, 0x00D1, 0x00D2, 0x00D3, 0x00D4, 0x00D5, 0x00D6, 0x00D7,
+    0x00D8, 0x00D9, 0x00DA, 0x00DB, 0x00DC, 0x00DD, 0x00DE, 0x00DF,
+    0x00E0, 0x00E1, 0x00E2, 0x00E3, 0x00E4, 0x00E5, 0x00E6, 0x00E7,
+    0x00E8, 0x00E9, 0x00EA, 0x00EB, 0x00EC, 0x00ED, 0x00EE, 0x00EF,
+    0x00F0, 0x00F1, 0x00F2, 0x00F3, 0x00F4, 0x00F5, 0x00F6, 0x00F7,
+    0x00F8, 0x00F9, 0x00FA, 0x00FB, 0x00FC, 0x00FD, 0x00FE, 0x00FF,
+};
+
+static int map8_encode(const unsigned* table, unsigned cp, unsigned char* d) {
+  unsigned i;
+  if (cp < 0x80) {
+    d[0] = (unsigned char)cp;
+    return 1;
+  }
+  for (i = 0; i < 128; i++) {
+    if (table[i] == cp) {
+      d[0] = (unsigned char)(0x80 + i);
+      return 1;
+    }
+  }
+  return 0;
+}
 
 typedef struct {
   int from;
@@ -167,6 +411,11 @@ static int charset_id(const char* name) {
   if (name == NULL) return -1;
   if (eq_cs(name, "utf8")) return CV_UTF8;
   if (eq_cs(name, "iso88591") || eq_cs(name, "latin1")) return CV_LATIN1;
+  if (eq_cs(name, "iso885915") || eq_cs(name, "latin9")) return CV_LATIN9;
+  if (eq_cs(name, "cp1252") || eq_cs(name, "windows1252") ||
+      eq_cs(name, "windows-1252")) {
+    return CV_CP1252;
+  }
   if (eq_cs(name, "ascii") || eq_cs(name, "usascii")) return CV_ASCII;
   if (eq_cs(name, "utf16le")) return CV_UTF16LE;
   if (eq_cs(name, "utf16be")) return CV_UTF16BE;
@@ -332,6 +581,18 @@ static int decode_cp(IconvState* st, const unsigned char* s, size_t n, unsigned*
     *used = 1;
     return 0;
   }
+  if (st->from == CV_CP1252 || st->from == CV_LATIN9) {
+    if (n == 0) return -1;
+    if (s[0] < 0x80) {
+      *cp = s[0];
+    } else {
+      const unsigned* table =
+          st->from == CV_CP1252 ? k_cp1252 : k_latin9;
+      *cp = table[s[0] - 0x80];
+    }
+    *used = 1;
+    return 0;
+  }
   if (st->from == CV_WCHAR) return wchar_decode(s, n, cp, used);
   if (st->from == CV_UTF16 && st->from_be < 0) {
     unsigned u;
@@ -364,6 +625,8 @@ static int encode_cp(IconvState* st, unsigned cp, unsigned char* d) {
     d[0] = (unsigned char)cp;
     return 1;
   }
+  if (st->to == CV_CP1252) return map8_encode(k_cp1252, cp, d);
+  if (st->to == CV_LATIN9) return map8_encode(k_latin9, cp, d);
   if (st->to == CV_WCHAR) return wchar_encode(cp, d);
   return utf16_encode(cp, st->to_be > 0, d);
 }

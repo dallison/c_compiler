@@ -40,7 +40,16 @@ typedef int sig_atomic_t;
 #define SIGTSTP 20
 #define SIGTTIN 21
 #define SIGTTOU 22
+#define SIGURG 23
+#define SIGXCPU 24
+#define SIGXFSZ 25
+#define SIGVTALRM 26
+#define SIGPROF 27
 #define SIGWINCH 28
+#define SIGIO 29
+#define SIGPOLL SIGIO
+#define SIGPWR 30
+/* 31 is reserved for libc mq SIGEV_THREAD (MQ_NOTE_SIG); not SIGSYS. */
 #else
 #define SIGABRT 1
 #define SIGFPE 2

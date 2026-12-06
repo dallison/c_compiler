@@ -111,6 +111,9 @@ typedef long fpos_t;
 #ifndef FASYNC
 #define FASYNC 00020000
 #endif
+#ifndef O_ASYNC
+#define O_ASYNC FASYNC
+#endif
 #ifndef O_DIRECT
 #define O_DIRECT 00040000
 #endif

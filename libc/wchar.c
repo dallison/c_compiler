@@ -2,6 +2,7 @@
 
 #include <errno.h>
 #include <limits.h>
+#include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -547,17 +548,164 @@ int fwprintf(FILE* restrict stream, const wchar_t* restrict format, ...) {
   return result;
 }
 
+static int wide_isspace(wchar_t ch) {
+  return ch == L' ' || ch == L'\t' || ch == L'\n' || ch == L'\r' ||
+         ch == L'\f' || ch == L'\v';
+}
+
+static const wchar_t* skip_wspace(const wchar_t* p) {
+  while (*p != L'\0' && wide_isspace(*p)) p++;
+  return p;
+}
+
+/* Scan a wide buffer with a common subset of conversions: whitespace,
+ * literals, %%, %c/%lc, %s/%ls, and integer conversions. */
+static int scan_wide(const wchar_t* buffer, const wchar_t* format,
+                     va_list arguments) {
+  const wchar_t* bp = buffer;
+  const wchar_t* fp = format;
+  int assigned = 0;
+  while (*fp != L'\0') {
+    if (wide_isspace(*fp)) {
+      while (wide_isspace(*fp)) fp++;
+      bp = skip_wspace(bp);
+      continue;
+    }
+    if (*fp != L'%') {
+      if (*bp != *fp) return assigned;
+      bp++;
+      fp++;
+      continue;
+    }
+    fp++;
+    if (*fp == L'%') {
+      if (*bp != L'%') return assigned;
+      bp++;
+      fp++;
+      continue;
+    }
+    {
+      int suppress = 0;
+      int width = 0;
+      int long_mod = 0;
+      if (*fp == L'*') {
+        suppress = 1;
+        fp++;
+      }
+      while (*fp >= L'0' && *fp <= L'9') {
+        width = width * 10 + (int)(*fp - L'0');
+        fp++;
+      }
+      if (*fp == L'l' || *fp == L'L') {
+        long_mod = 1;
+        fp++;
+      }
+      if (*fp == L'c') {
+        int n = width > 0 ? width : 1;
+        int i;
+        wchar_t* out = suppress ? NULL : va_arg(arguments, wchar_t*);
+        for (i = 0; i < n; i++) {
+          if (*bp == L'\0') return assigned == 0 ? EOF : assigned;
+          if (out != NULL) out[i] = *bp;
+          bp++;
+        }
+        if (!suppress) assigned++;
+        fp++;
+        continue;
+      }
+      if (*fp == L's') {
+        wchar_t* out = suppress ? NULL : va_arg(arguments, wchar_t*);
+        size_t wrote = 0;
+        bp = skip_wspace(bp);
+        if (*bp == L'\0') return assigned == 0 ? EOF : assigned;
+        while (*bp != L'\0' && !wide_isspace(*bp) &&
+               (width == 0 || (int)wrote < width)) {
+          if (out != NULL) out[wrote] = *bp;
+          wrote++;
+          bp++;
+        }
+        if (out != NULL) out[wrote] = L'\0';
+        if (!suppress) assigned++;
+        fp++;
+        (void)long_mod;
+        continue;
+      }
+      if (*fp == L'd' || *fp == L'i' || *fp == L'u' || *fp == L'x' ||
+          *fp == L'X' || *fp == L'o') {
+        char narrow[64];
+        size_t n = 0;
+        char* end = NULL;
+        long value;
+        int base = 10;
+        bp = skip_wspace(bp);
+        if (*bp == L'\0') return assigned == 0 ? EOF : assigned;
+        if (*fp == L'x' || *fp == L'X') base = 16;
+        if (*fp == L'o') base = 8;
+        if (*fp == L'i') base = 0;
+        if ((*bp == L'+' || *bp == L'-') && n + 1 < sizeof narrow) {
+          narrow[n++] = (char)*bp++;
+        }
+        while (*bp != L'\0' && n + 1 < sizeof narrow &&
+               ((width == 0) || (int)n < width) &&
+               ((*bp >= L'0' && *bp <= L'9') ||
+                (*bp >= L'a' && *bp <= L'f') ||
+                (*bp >= L'A' && *bp <= L'F') || *bp == L'x' || *bp == L'X')) {
+          narrow[n++] = (char)*bp++;
+        }
+        narrow[n] = '\0';
+        if (n == 0 || (n == 1 && (narrow[0] == '+' || narrow[0] == '-'))) {
+          return assigned;
+        }
+        value = strtol(narrow, &end, base);
+        if (end == narrow) return assigned;
+        if (!suppress) {
+          if (long_mod) {
+            *va_arg(arguments, long*) = value;
+          } else {
+            *va_arg(arguments, int*) = (int)value;
+          }
+          assigned++;
+        }
+        fp++;
+        continue;
+      }
+      return assigned;
+    }
+  }
+  return assigned;
+}
+
+int vswscanf(const wchar_t* restrict buffer, const wchar_t* restrict format,
+             va_list arguments) {
+  if (buffer == NULL || format == NULL) return EOF;
+  return scan_wide(buffer, format, arguments);
+}
+
+int swscanf(const wchar_t* restrict buffer, const wchar_t* restrict format,
+            ...) {
+  va_list arguments;
+  int result;
+  va_start(arguments, format);
+  result = vswscanf(buffer, format, arguments);
+  va_end(arguments);
+  return result;
+}
+
 int vfwscanf(FILE* restrict stream, const wchar_t* restrict format,
              va_list arguments) {
-  char* narrow_format = wide_format_to_multibyte(format);
-  int result;
-  if (narrow_format == NULL || fwide(stream, 1) < 0) {
-    free(narrow_format);
-    return EOF;
+  wchar_t buf[512];
+  size_t n = 0;
+  wint_t ch;
+  if (stream == NULL || format == NULL || fwide(stream, 1) < 0) return EOF;
+  while (n + 1 < sizeof buf / sizeof buf[0]) {
+    ch = fgetwc(stream);
+    if (ch == WEOF) break;
+    buf[n++] = (wchar_t)ch;
+    if (ch == L'\n') break;
   }
-  result = vfscanf(stream, narrow_format, arguments);
-  free(narrow_format);
-  return result;
+  buf[n] = L'\0';
+  if (n == 0) return EOF;
+  return scan_wide(buf, format, arguments);
 }
 
 int fwscanf(FILE* restrict stream, const wchar_t* restrict format, ...) {
@@ -565,6 +713,32 @@ int fwscanf(FILE* restrict stream, const wchar_t* restrict format, ...) {
   int result;
   va_start(arguments, format);
   result = vfwscanf(stream, format, arguments);
+  va_end(arguments);
+  return result;
+}
+
+int vwprintf(const wchar_t* restrict format, va_list arguments) {
+  return vfwprintf(stdout, format, arguments);
+}
+
+int wprintf(const wchar_t* restrict format, ...) {
+  va_list arguments;
+  int result;
+  va_start(arguments, format);
+  result = vwprintf(format, arguments);
+  va_end(arguments);
+  return result;
+}
+
+int vwscanf(const wchar_t* restrict format, va_list arguments) {
+  return vfwscanf(stdin, format, arguments);
+}
+
+int wscanf(const wchar_t* restrict format, ...) {
+  va_list arguments;
+  int result;
+  va_start(arguments, format);
+  result = vwscanf(format, arguments);
   va_end(arguments);
   return result;
 }
@@ -608,32 +782,6 @@ int swprintf(wchar_t* restrict buffer, size_t size,
   int result;
   va_start(arguments, format);
   result = vswprintf(buffer, size, format, arguments);
-  va_end(arguments);
-  return result;
-}
-
-int vswscanf(const wchar_t* restrict buffer,
-             const wchar_t* restrict format, va_list arguments) {
-  char* narrow_buffer = wide_format_to_multibyte(buffer);
-  char* narrow_format = wide_format_to_multibyte(format);
-  int result;
-  if (narrow_buffer == NULL || narrow_format == NULL) {
-    free(narrow_buffer);
-    free(narrow_format);
-    return EOF;
-  }
-  result = vsscanf(narrow_buffer, narrow_format, arguments);
-  free(narrow_buffer);
-  free(narrow_format);
-  return result;
-}
-
-int swscanf(const wchar_t* restrict buffer,
-            const wchar_t* restrict format, ...) {
-  va_list arguments;
-  int result;
-  va_start(arguments, format);
-  result = vswscanf(buffer, format, arguments);
   va_end(arguments);
   return result;
 }

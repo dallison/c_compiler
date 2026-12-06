@@ -49,6 +49,8 @@ int swprintf(wchar_t* restrict buffer, size_t size,
              const wchar_t* restrict format, ...);
 int swscanf(const wchar_t* restrict buffer,
             const wchar_t* restrict format, ...);
+int wprintf(const wchar_t* restrict format, ...);
+int wscanf(const wchar_t* restrict format, ...);
 int vfwprintf(FILE* restrict stream, const wchar_t* restrict format,
               va_list arguments);
 int vfwscanf(FILE* restrict stream, const wchar_t* restrict format,
@@ -57,6 +59,8 @@ int vswprintf(wchar_t* restrict buffer, size_t size,
               const wchar_t* restrict format, va_list arguments);
 int vswscanf(const wchar_t* restrict buffer,
              const wchar_t* restrict format, va_list arguments);
+int vwprintf(const wchar_t* restrict format, va_list arguments);
+int vwscanf(const wchar_t* restrict format, va_list arguments);
 
 wint_t fgetwc(FILE* stream);
 wchar_t* fgetws(wchar_t* restrict buffer, int count, FILE* restrict stream);

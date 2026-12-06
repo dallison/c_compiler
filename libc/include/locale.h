@@ -2,7 +2,8 @@
 //  locale.h
 //  c_compiler
 //
-//  C locale support. Named locales are aliases of the C locale.
+//  C locale support. Named locales share one C character map; en_US
+//  fills monetary and numeric fields in localeconv.
 //
 
 #ifndef __davecc_locale_h__

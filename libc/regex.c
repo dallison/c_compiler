@@ -1,3 +1,4 @@
+#include <ctype.h>
 #include <regex.h>
 #include <stdlib.h>
 #include <string.h>
@@ -162,6 +163,40 @@ static int dollar_anchor(Comp* c) {
   return 0;
 }
 
+static int ctype_named(const char* name, int ch) {
+  if (strcmp(name, "alnum") == 0) return isalnum(ch);
+  if (strcmp(name, "alpha") == 0) return isalpha(ch);
+  if (strcmp(name, "blank") == 0) return isblank(ch);
+  if (strcmp(name, "cntrl") == 0) return iscntrl(ch);
+  if (strcmp(name, "digit") == 0) return isdigit(ch);
+  if (strcmp(name, "graph") == 0) return isgraph(ch);
+  if (strcmp(name, "lower") == 0) return islower(ch);
+  if (strcmp(name, "print") == 0) return isprint(ch);
+  if (strcmp(name, "punct") == 0) return ispunct(ch);
+  if (strcmp(name, "space") == 0) return isspace(ch);
+  if (strcmp(name, "upper") == 0) return isupper(ch);
+  if (strcmp(name, "xdigit") == 0) return isxdigit(ch);
+  return -1;
+}
+
+static int fill_named_class(Comp* c, int node, const char* name) {
+  int ch;
+  int hit = 0;
+  for (ch = 0; ch < 256; ch++) {
+    int m = ctype_named(name, ch);
+    if (m < 0) {
+      c->err = REG_ECTYPE;
+      return -1;
+    }
+    if (m) {
+      set_bit(c, node, (unsigned char)ch);
+      hit = 1;
+    }
+  }
+  (void)hit;
+  return 0;
+}
+
 static int parse_class(Comp* c) {
   int node;
   int neg = 0;
@@ -181,6 +216,33 @@ static int parse_class(Comp* c) {
   }
   while (*c->p != '\0' && *c->p != ']') {
     unsigned char a;
+    if (c->p[0] == '[' && c->p[1] == ':') {
+      char name[16];
+      size_t n = 0;
+      const char* start = c->p + 2;
+      const char* q = start;
+      while (*q != '\0' && !(q[0] == ':' && q[1] == ']')) {
+        if (n + 1 >= sizeof name) {
+          c->err = REG_ECTYPE;
+          return -1;
+        }
+        name[n++] = *q++;
+      }
+      if (q[0] != ':' || q[1] != ']') {
+        c->err = REG_ECTYPE;
+        return -1;
+      }
+      name[n] = '\0';
+      if (fill_named_class(c, node, name) < 0) return -1;
+      c->p = q + 2;
+      have = 0;
+      continue;
+    }
+    if (c->p[0] == '[' && (c->p[1] == '.' || c->p[1] == '=')) {
+      /* Collating elements and equivalence classes need locale data. */
+      c->err = REG_ECOLLATE;
+      return -1;
+    }
     if (*c->p == '\\') {
       c->p++;
       if (*c->p == '\0') {
