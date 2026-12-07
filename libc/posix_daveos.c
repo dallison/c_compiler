@@ -704,6 +704,35 @@ int recvfd(int pipe_fd) {
   return Fail(syscall(DAVEOS_SYS_RECVFD, pipe_fd));
 }
 
+int pipe_chan(int fd, char* buf, unsigned long cap) {
+  if (buf == NULL || cap == 0) {
+    errno = EINVAL;
+    return -1;
+  }
+  return Fail(syscall(DAVEOS_SYS_PIPE_CHAN, fd, buf, cap));
+}
+
+int pipe_reader(int fd) {
+  return Fail(syscall(DAVEOS_SYS_PIPE_READER, fd));
+}
+
+void* pipe_buf(int fd, unsigned long size, unsigned long* cap) {
+  long r = syscall(DAVEOS_SYS_PIPE_BUF, fd, (long)size, cap);
+  if (r < 0) {
+    errno = (int)(-r);
+    return NULL;
+  }
+  return (void*)r;
+}
+
+long pipe_msg(int fd, struct pipe_msg* msg) {
+  if (msg == NULL) {
+    errno = EINVAL;
+    return -1;
+  }
+  return FailLong(syscall(DAVEOS_SYS_PIPE_MSG, fd, msg));
+}
+
 int daveos_getprocs(struct daveos_proc_info* buf, int max) {
   if (buf == NULL || max <= 0) {
     errno = EINVAL;

@@ -80,6 +80,17 @@ struct daveos_thread_create {
 /* x0 = path, x1 = bias, x2 = map_start, x3 = map_end. Used by ld-daveos to
  * publish userland-mapped DT_NEEDED DSOs onto the kernel link map for dlsym. */
 #define DAVEOS_SYS_DLREGISTER (DAVEOS_SYS_BASE + 59)
+/* x0 = pipe write fd, x1 = size (0 = default), x2 = uint64_t* capacity or 0.
+ * Returns a user pointer to a reliable subspace pipe slot. */
+#define DAVEOS_SYS_PIPE_BUF (DAVEOS_SYS_BASE + 60)
+/* x0 = pipe fd, x1 = buffer, x2 = capacity. Copies the NUL-terminated
+ * subspace channel name and returns its length, excluding the NUL. */
+#define DAVEOS_SYS_PIPE_CHAN (DAVEOS_SYS_BASE + 61)
+/* x0 = pipe fd. Returns a new read fd with its own cursor. ENOTSUP for a ring. */
+#define DAVEOS_SYS_PIPE_READER (DAVEOS_SYS_BASE + 62)
+/* x0 = pipe read fd, x1 = struct pipe_msg*. Returns the length, 0 at EOF.
+ * data stays valid until the next pipe_msg or read on this fd, or close. */
+#define DAVEOS_SYS_PIPE_MSG (DAVEOS_SYS_BASE + 63)
 #define DAVEOS_SYS_MONOTONIC_TIME (DAVEOS_SYS_BASE + 37)
 #define DAVEOS_SYS_REALTIME_TIME (DAVEOS_SYS_BASE + 38)
 #define DAVEOS_SYS_STATFS (DAVEOS_SYS_BASE + 39)
@@ -315,6 +326,31 @@ int daveos_exec(const char* path);
 /* Pass / receive an open file over a pipe (SCM_RIGHTS-style). */
 int sendfd(int pipe_fd, int fd);
 int recvfd(int pipe_fd);
+
+/* Copy the NUL-terminated subspace channel name of a pipe into |buf|.
+ * Returns the length excluding the NUL, or -1 with errno set.
+ * ENOTSUP when the pipe is a plain ring. */
+int pipe_chan(int fd, char* buf, unsigned long cap);
+
+/* New read fd on the same subspace pipe. read() on it receives every write
+ * that happens after this call. Returns the fd, or -1 with errno set. */
+int pipe_reader(int fd);
+
+/* Publisher slot. Fill it, then write() that same pointer to publish with
+ * no copy. size 0 selects the default. cap may be NULL. Returns the slot,
+ * or NULL with errno set. */
+void* pipe_buf(int fd, unsigned long size, unsigned long* cap);
+
+/* One pipe message, no copy. Layout is three 8-byte fields: data, len,
+ * ordinal. data is the subspace slot and stays valid until the next
+ * pipe_msg or read on this fd, or until close. Returns the length, 0 at
+ * EOF, or -1 with errno set. */
+struct pipe_msg {
+  const void* data;
+  unsigned long len;
+  unsigned long long ordinal;
+};
+long pipe_msg(int fd, struct pipe_msg* msg);
 
 /* Copy up to |max| process rows; returns count or -1. */
 int daveos_getprocs(struct daveos_proc_info* buf, int max);

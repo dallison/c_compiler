@@ -3981,15 +3981,25 @@ void ParseStructMembers(TypeParser* parser, Struct* str, bool is_union,
       AddCXXUnscopedEnumConstantMembers(parser, str, member_type,
                                         current_access);
     }
-    // `struct Header { ... } header;` defines a nested type and a member in
-    // one declaration.  The semicolon-only path below never sees it, so
-    // `AllocList::Header` and `OStringStream::Streambuf` stay unknown.
+    // `struct Header { ... } header;` and `enum class Kind { ... } kind;`
+    // define a nested type and a member in one declaration.  The
+    // semicolon-only path below never sees the declarator form, so
+    // `AllocList::Header` and `View::Kind` stay unknown.
     if (possible_anon && !LexLookingAt(parser->lex, TOK(semicolon)) &&
-        TypeIsNamedCXXNestedType(member_type) &&
-        TypeIsStructOrUnion(member_type) &&
-        member_type->info.struct_info != NULL &&
-        member_type->info.struct_info->lexical_parent == str) {
-      AddCXXNestedTypeMember(parser, str, member_type, current_access);
+        TypeIsNamedCXXNestedType(member_type)) {
+      bool nested_here = false;
+      if (TypeIsStructOrUnion(member_type) &&
+          member_type->info.struct_info != NULL &&
+          member_type->info.struct_info->lexical_parent == str) {
+        nested_here = true;
+      } else if (TypeIsEnum(member_type) &&
+                 member_type->info.enum_info != NULL &&
+                 member_type->info.enum_info->lexical_parent == str) {
+        nested_here = true;
+      }
+      if (nested_here) {
+        AddCXXNestedTypeMember(parser, str, member_type, current_access);
+      }
     }
     bool member_decl_had_inline_body = false;
     while (!LexEof(parser->lex)) {
