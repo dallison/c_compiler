@@ -91,6 +91,9 @@ struct daveos_thread_create {
 /* x0 = pipe read fd, x1 = struct pipe_msg*. Returns the length, 0 at EOF.
  * data stays valid until the next pipe_msg or read on this fd, or close. */
 #define DAVEOS_SYS_PIPE_MSG (DAVEOS_SYS_BASE + 63)
+/* x0 = pidfd, x1 = int* fds, x2 = count, x3 = flags. Overwrites |fds| with
+ * local dups of those target descriptors. Returns 0 or -errno. */
+#define DAVEOS_SYS_PIDFD_GETFDS (DAVEOS_SYS_BASE + 64)
 #define DAVEOS_SYS_MONOTONIC_TIME (DAVEOS_SYS_BASE + 37)
 #define DAVEOS_SYS_REALTIME_TIME (DAVEOS_SYS_BASE + 38)
 #define DAVEOS_SYS_STATFS (DAVEOS_SYS_BASE + 39)

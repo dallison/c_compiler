@@ -147,6 +147,15 @@ int pidfd_getfd(int pidfd, int targetfd, unsigned int flags) {
                       (long)flags));
 }
 
+int pidfd_getfds(int pidfd, int* fds, unsigned long count, unsigned int flags) {
+  if (count > 0 && fds == NULL) {
+    errno = EINVAL;
+    return -1;
+  }
+  return Fail(syscall(DAVEOS_SYS_PIDFD_GETFDS, (long)pidfd, fds, (long)count,
+                      (long)flags));
+}
+
 /* Descriptions of the signals this target defines (glibc wording).  Signals
  * whose macros are absent from this target's signal.h are not described. */
 char* strsignal(int sig) {
