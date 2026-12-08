@@ -94,6 +94,11 @@ struct daveos_thread_create {
 /* x0 = pidfd, x1 = int* fds, x2 = count, x3 = flags. Overwrites |fds| with
  * local dups of those target descriptors. Returns 0 or -errno. */
 #define DAVEOS_SYS_PIDFD_GETFDS (DAVEOS_SYS_BASE + 64)
+/* x0 = pipe or unix-socket fd, x1 = pointer to two int32 fields
+ * (num_slots, slot_size), x2 = 0 query, 1 set. Set rebuilds the channel
+ * and recreates its publisher. A socket updates both directions. The
+ * struct comes back with the applied values. */
+#define DAVEOS_SYS_PIPE_GEOMETRY (DAVEOS_SYS_BASE + 65)
 #define DAVEOS_SYS_MONOTONIC_TIME (DAVEOS_SYS_BASE + 37)
 #define DAVEOS_SYS_REALTIME_TIME (DAVEOS_SYS_BASE + 38)
 #define DAVEOS_SYS_STATFS (DAVEOS_SYS_BASE + 39)
