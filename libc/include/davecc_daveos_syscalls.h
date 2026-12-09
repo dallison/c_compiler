@@ -222,6 +222,8 @@ long daveos_clone(unsigned long flags, void* child_stack, int* parent_tid,
 #define DAVEOS_TIOCSPGRP 0x5410
 #define DAVEOS_TIOCGWINSZ 0x5413
 #define DAVEOS_TIOCSWINSZ 0x5414
+/* Master fd: nonzero claims keyboard job-control. Zero releases it. */
+#define DAVEOS_TIOCFOCUS 0x5422
 /* termios ioctls (Linux request numbers). struct DaveOsTermios is the libc
  * struct termios on DaveOS: four flag words, then 32 control characters. */
 #define DAVEOS_TCGETS 0x5401
