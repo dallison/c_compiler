@@ -642,7 +642,18 @@ static void FlushDeferredNestedMemberBodiesImpl(TypeParser* parser,
   while (index < g_deferred_nested_member_bodies.length) {
     DeferredNestedMemberBody* body =
         g_deferred_nested_member_bodies.value.p[index];
-    if (keep_closure_bodies && body->owner != NULL &&
+    // Generic lambdas stay deferred: cloning operator() with only the
+    // enclosing arguments leaves its own auto parameters dependent.  A
+    // non-generic closure has no parameters of its own, and leaving its body
+    // deferred makes a call through it keep an undeduced auto return type.
+    bool generic_closure = false;
+    if (body->symbol != NULL && body->symbol->type != NULL &&
+        TypeIsFunction(body->symbol->type)) {
+      generic_closure =
+          FunctionExtraOf(&body->symbol->type->info.function)
+              ->template_parameters.length > 0;
+    }
+    if (keep_closure_bodies && generic_closure && body->owner != NULL &&
         body->owner->tag_symbol != NULL &&
         body->owner->tag_symbol->flags.invented) {
       VectorAppend(&kept, body);

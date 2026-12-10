@@ -144,10 +144,10 @@ void AnalyzeThrowExpression(ThrowASTNode* node) {
                   "(-fno-exceptions)");
   }
   if (node->expr == NULL) {
-    if (!SemanticInCatchHandler()) {
-      SemanticError((ASTNode*)node,
-                    "throw without operand is only valid in a catch handler");
-    }
+    // [expr.throw]: a throw with no operand rethrows the exception currently
+    // being handled. That is a catch clause and also
+    // promise::unhandled_exception. Codegen emits a rethrow, which terminates
+    // when no exception is in flight.
   } else {
     node->expr = AnalyzeExpression(node->expr);
     if (IsCXX23MoveEligibleThrowOperand(node->expr)) {

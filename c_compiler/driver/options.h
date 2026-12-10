@@ -32,6 +32,8 @@ typedef enum {
   kOptionPic,                // Position Independent Code.
   kOptionExceptions,         // -fexceptions: enable C++ exceptions.
   kOptionNoExceptions,       // -fno-exceptions: disable C++ exceptions.
+  kOptionRtti,               // -frtti: accepted; RTTI stays enabled.
+  kOptionNoRtti,             // -fno-rtti: accepted; RTTI stays enabled.
   kOptionPrintfSpecialize,   // Analyze constant printf-family formats.
   kOptionNoPrintfSpecialize, // Disable printf-family specialization.
   kOptionWarning,            // Disable warning.

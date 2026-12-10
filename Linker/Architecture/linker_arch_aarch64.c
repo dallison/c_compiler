@@ -200,6 +200,18 @@ static void HandlePICRelocation(
       break;
 
     case R_AARCH64_ABS64: {
+      /*
+       * A pointer stored in the TLS template. ApplyRelocation has already
+       * written the link-time address into that image, and ld-daveos copies
+       * the template before it applies dynamic relocations. A TLS section's
+       * address is its offset in the template, not a load address, so a
+       * RELATIVE entry would store that offset as r_offset and fault.
+       * Fixed ET_EXEC addresses in the template are already final.
+       */
+      if (reloc->section != NULL && reloc->section->header != NULL &&
+          (reloc->section->header->flags & SHF(tls)) != 0) {
+        break;
+      }
       Relocation* rel_reloc = NewDataAddressRelocation(
           symbol, reloc, R_AARCH64_RELATIVE, R_AARCH64_GLOB_DAT);
       VectorAppend(&dynamic->data_relocations, rel_reloc);

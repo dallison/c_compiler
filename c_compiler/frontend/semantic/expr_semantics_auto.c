@@ -79,8 +79,30 @@ void SemanticEnsureAutoReturnTypeDeduced(TypeRecord* func) {
     compiler->speculative_template_instantiation_depth =
         saved_speculative_depth;
     if (func->info.function.body == NULL) {
+      // The specialization's signature was cloned without its body.  Deduce
+      // from the definition that still has the body, then share that return
+      // type so the call is not left as undeduced auto.
+      SemanticEnsureAutoReturnTypeDeduced(defn);
+      if (!TypeFunctionReturnContainsAuto(defn) && defn->next != NULL &&
+          !TypeIsUnknown(defn->next) && !TypeContainsAuto(defn->next)) {
+        TypeRecord* old_return = func->next;
+        TypeRecordIncRef(defn->next);
+        func->next = defn->next;
+        func->info.function.is_auto_return_deduced =
+            defn->info.function.is_auto_return_deduced;
+        func->info.function.is_decltype_auto_return_deduced =
+            defn->info.function.is_decltype_auto_return_deduced;
+        TypeRecordDelete(old_return);
+      }
       return;
     }
+  }
+  if (func->info.function.body == NULL && symbol != NULL &&
+      func->info.function.cxx_member_owner != NULL &&
+      func->info.function.cxx_member_owner->tag_symbol != NULL &&
+      func->info.function.cxx_member_owner->tag_symbol->flags.invented &&
+      StringEqual(&symbol->name, "operator()")) {
+    TypeEnsureTemplateMemberFunctionDefinition(&compiler->syntax, symbol);
   }
   if (func->info.function.body == NULL) {
     // `auto Mask() const;` in a class and `auto G::Mask() const {...}` later:

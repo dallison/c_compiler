@@ -3650,6 +3650,7 @@ static TypeRecord* FunctionCallAssignReturnTypeFromCallee(VectorASTNode* node) {
   }
   SemanticEnsureAutoReturnTypeDeduced(subtype);
   TypeMaterializePendingMemberReturnType(&compiler->syntax, subtype);
+  SemanticEnsureAutoReturnTypeDeduced(subtype);
   TypeRecord* return_type = subtype->next;
   if (TypeIsReference(return_type)) {
     ASTNodeSetType((ASTNode*)node, return_type->next);

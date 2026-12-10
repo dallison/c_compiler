@@ -1163,6 +1163,19 @@ static ASTNode* AnalyzeExpressionNode(ASTNode* node) {
       node->op == AST_OP(identifier)) {
     ClearStaleIsSameVAnalysis(node, NULL, 0, kVisitPreChildren);
   }
+  // A call cloned from a template pattern can keep the callee's undeduced
+  // `auto` return type and the analyzed flag.  In a concrete function, type
+  // it again so the callee's return type is deduced before the call is used.
+  if (node != NULL && (node->flags & kASTAnalyzed) != 0 &&
+      node->op == AST_OP(call) && TypeContainsAuto(node->type)) {
+    bool concrete_function =
+        compiler->current_function == NULL ||
+        !TypeContainsTemplateParameter(compiler->current_function);
+    if (concrete_function) {
+      node->flags &= ~(kASTAnalyzed | kASTDependentFunctorCall);
+      ASTNodeClearType(node);
+    }
+  }
   if (node == NULL || (node->flags & kASTAnalyzed) != 0) {
     return node;
   }

@@ -65,6 +65,7 @@ typedef int mode_t;
 /* Device number. Built-in nodes are major 0 and minor equal to the kernel
  * rdev (console 1, ramdisk 2, tty 3, null 4, kmsg 5, ptmx 6, pts from 256). */
 typedef unsigned int dev_t;
+typedef unsigned long long ino_t;
 #define major(dev) ((unsigned int)((dev_t)(dev) >> 20))
 #define minor(dev) ((unsigned int)((dev_t)(dev) & 0xfffffu))
 #define makedev(maj, min) \
