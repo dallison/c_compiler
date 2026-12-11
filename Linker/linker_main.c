@@ -219,8 +219,11 @@ String* Link(int argc, char** argv) {
     } else {
       String arg;
       StringInit(&arg, argv[i]);
-      // Static libraries end in ".a".
-      if (StringEndsWith(&arg, ".a")) {
+      // Static libraries end in ".a". Bazel names an alwayslink archive
+      // ".lo" and expects every member to be linked.
+      if (StringEndsWith(&arg, ".lo")) {
+        VectorAppend(&whole_static_library_names, (void*)argv[i]);
+      } else if (StringEndsWith(&arg, ".a")) {
         VectorAppend(whole_archive ? &whole_static_library_names
                                   : &static_library_names,
                      (void*)argv[i]);
