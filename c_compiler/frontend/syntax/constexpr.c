@@ -10743,7 +10743,29 @@ static bool BindConstexprActuals(ConstEvalContext* ctx, Symbol* function,
     if (formal != NULL && StringEqual(&formal->name, "this")) {
       ConstexprObject* object = NULL;
       bool symbolic_external = false;
-      if (actual != NULL && actual->op == AST_OP(identifier) &&
+      // Const methods rewritten as `fn(&obj)`: bind a durable static address
+      // for `this` so `return &member` stays link-time relocatable (protobuf
+      // `class_data_.base()`).  Do not do this for constructors — durable
+      // bindings reject stores and break constinit (Abseil AtomicHook).
+      bool const_method_this =
+          formal->type != NULL && TypeIsPointer(formal->type) &&
+          formal->type->next != NULL && TypeIsConst(formal->type->next);
+      ASTNode* static_receiver =
+          actual != NULL && actual->op == AST_OP(address)
+              ? ((UnaryASTNode*)actual)->sub
+              : actual;
+      if (const_method_this && static_receiver != NULL &&
+          static_receiver->op == AST_OP(identifier)) {
+        ConstexprValue address = {0};
+        if (ConstexprStaticIdentifierAddress(
+                ctx, ((IdentifierASTNode*)static_receiver)->symbol,
+                &address) &&
+            address.address_binding != NULL) {
+          value = address;
+          symbolic_external = true;
+        }
+      }
+      if (!symbolic_external && actual != NULL && actual->op == AST_OP(identifier) &&
           ((IdentifierASTNode*)actual)->symbol != NULL &&
           StringEqual(&((IdentifierASTNode*)actual)->symbol->name, "this")) {
         ConstexprObject* fallback_object = NULL;
@@ -10772,11 +10794,8 @@ static bool BindConstexprActuals(ConstEvalContext* ctx, Symbol* function,
           object = fallback_object;
         }
       }
-      if (object == NULL &&
+      if (!symbolic_external && object == NULL &&
           !EvaluateConstexprObjectAddress(ctx, actual, &object)) {
-        ASTNode* static_receiver =
-            actual != NULL && actual->op == AST_OP(address)
-                ? ((UnaryASTNode*)actual)->sub : actual;
         if (static_receiver != NULL &&
             static_receiver->op == AST_OP(identifier)) {
           ConstexprValue address = {0};
@@ -11083,24 +11102,40 @@ static bool BindConstexprConstructorActuals(ConstEvalContext* ctx,
   if (this_formal == NULL || !StringEqual(&this_formal->name, "this")) {
     return false;
   }
-  ConstexprObject* object = NULL;
-  if (!EvaluateConstexprObjectAddress(ctx, receiver, &object)) {
-    // A static object need not have a constant value for its address to be a
-    // constant expression.  Preserve that symbolic address as `this`; reads
-    // and writes still fail because the durable binding is marked external.
-    ConstexprValue address = {0};
-    if (receiver == NULL || receiver->op != AST_OP(identifier) ||
-        !ConstexprStaticIdentifierAddress(
-            ctx, ((IdentifierASTNode*)receiver)->symbol, &address) ||
-        address.address_binding == NULL ||
-        !address.address_binding->external ||
-        address.address_binding->object == NULL) {
-      return false;
-    }
-    PushConstexprBinding(ctx, this_formal, address);
+  // Const non-constructor methods on a named static object: bind durable
+  // `this` so `return &member` is link-time relocatable.  Not for
+  // constructors — durable bindings reject stores (Abseil AtomicHook).
+  ConstexprValue this_address = {0};
+  bool static_ok =
+      !func->info.function.is_constructor &&
+      this_formal->type != NULL && TypeIsPointer(this_formal->type) &&
+      this_formal->type->next != NULL && TypeIsConst(this_formal->type->next) &&
+      receiver->op == AST_OP(identifier) &&
+      ConstexprStaticIdentifierAddress(
+          ctx, ((IdentifierASTNode*)receiver)->symbol, &this_address) &&
+      this_address.address_binding != NULL;
+  if (static_ok) {
+    PushConstexprBinding(ctx, this_formal, this_address);
   } else {
-    PushConstexprBinding(ctx, this_formal,
-                         (ConstexprValue){.is_object = true, .object = object});
+    ConstexprObject* object = NULL;
+    if (!EvaluateConstexprObjectAddress(ctx, receiver, &object)) {
+      // A static object need not have a constant value for its address to be a
+      // constant expression.  Preserve that symbolic address as `this`; reads
+      // and writes still fail because the durable binding is marked external.
+      ConstexprValue address = {0};
+      if (receiver->op != AST_OP(identifier) ||
+          !ConstexprStaticIdentifierAddress(
+              ctx, ((IdentifierASTNode*)receiver)->symbol, &address) ||
+          address.address_binding == NULL ||
+          !address.address_binding->external ||
+          address.address_binding->object == NULL) {
+        return false;
+      }
+      PushConstexprBinding(ctx, this_formal, address);
+    } else {
+      PushConstexprBinding(ctx, this_formal,
+                           (ConstexprValue){.is_object = true, .object = object});
+    }
   }
   for (size_t i = 0; i < named_actuals; i++) {
     Symbol* formal = func->info.function.prototype.value.p[i + 1];

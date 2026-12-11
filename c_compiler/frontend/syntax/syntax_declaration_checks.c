@@ -20,6 +20,7 @@
 #include "expr_semantics.h"
 #include "semantics.h"
 #include "statement_parser.h"
+#include "symbol.h"
 #include "symbol_table.h"
 #include "syntax.h"
 #include "macro_expansion.h"
@@ -493,16 +494,29 @@ bool CXXConstVariableHasInternalLinkage(Syntax* syntax,
 // (abseil's `extern const uint64_t kPower10MantissaHighTable[];` ahead of its
 // definition).  Its name is mangled with the translation unit's own
 // unnamed-namespace ordinal, so an external symbol collides with another
-// TU's unrelated `(anonymous)::GetPageSize()`.
+// TU's unrelated `(anonymous)::GetPageSize()`.  An out-of-line member of a
+// class in that namespace is a second symbol from the in-class declaration;
+// it has internal linkage too, or the two translation units each export
+// `(anonymous)::Stack::find`.
 bool CXXDeclarationInUnnamedNamespace(Syntax* syntax,
                                       TypeParser* parser, Symbol* sym,
                                       Storage storage) {
   if (!CompilerIsCXX() || sym == NULL || sym->type == NULL ||
       (storage != STO(implicit) && storage != STO(extern)) ||
-      sym->storage != storage ||
-      parser->cxx_member_definition != NULL ||
-      parser->cxx_qualified_definition_namespace != NULL ||
-      sym->flags.is_c_linkage ||
+      sym->storage != storage || sym->flags.is_c_linkage) {
+    return false;
+  }
+  if (parser->cxx_member_definition != NULL) {
+    if (!TypeIsFunction(sym->type)) {
+      return false;
+    }
+    Struct* owner = sym->type->info.function.cxx_member_owner;
+    if (owner == NULL) {
+      owner = parser->cxx_member_owner;
+    }
+    return CXXStructIsTranslationUnitLocal(owner);
+  }
+  if (parser->cxx_qualified_definition_namespace != NULL ||
       (TypeIsFunction(sym->type) &&
        sym->type->info.function.cxx_member_owner != NULL)) {
     return false;

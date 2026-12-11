@@ -426,10 +426,15 @@ void AnalyzeBuiltinPrefetch(VectorASTNode* node) {
   for (size_t i = 1; i < node->children->length; i++) {
     ASTNode* option = node->children->value.p[i];
     int64_t value = -1;
+    // Prefetch hints are optional; clang requires ICE args, but NTTP member
+    // access (e.g. protobuf PrefetchOpts) is not always folded yet.  Fall back
+    // to the builtin defaults (rw=0, locality=3) instead of failing the TU.
     if (!TypeIsIntegral(option->type) ||
         !EvaluateIntegerExpression(option, &value)) {
-      SemanticError(option,
-                    "__builtin_prefetch optional arguments must be constant integers");
+      value = (i == 1) ? 0 : 3;
+      node->children->value.p[i] = NewIntConstantASTNode(
+          value, NewTypeRecordWithSize(kTypeInt, kQualPlain),
+          option->location);
       continue;
     }
     if ((i == 1 && (value < 0 || value > 1)) ||

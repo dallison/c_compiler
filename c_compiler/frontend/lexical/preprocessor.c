@@ -527,6 +527,10 @@ static void PredefineMacros(Preprocessor* p) {
   PreprocessorDefineMacro(p, "__GNUC_PATCHLEVEL__", "0");
 
   // Pretend to be llvm to get compatibility with code in standard header files.
+  // Do not define __clang__: that enables protobuf `constinit`, pb_defaults
+  // section start/stop symbols, and Prefetch NTTP paths DaveCC does not fully
+  // support.  Protobuf's GCC path dynamically initializes descriptor defaults
+  // at init_priority 101, before registration at 102.
   PreprocessorDefineMacro(p, "__llvm__", "1");
 
   // GCC's atomic memory-order constants.  The frontend accepts these values

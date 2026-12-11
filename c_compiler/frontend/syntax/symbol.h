@@ -469,6 +469,12 @@ bool SymbolHasWeakBinding(Symbol* symbol);
 bool CXXStructIsTranslationUnitLocal(struct Struct* str);
 bool CXXTypeIsTranslationUnitLocal(struct TypeRecord* type);
 bool SymbolIsTranslationUnitLocal(Symbol* symbol);
+// Gives `symbol` internal linkage when it is local to this translation unit.
+void SymbolGiveTranslationUnitLocalLinkage(Symbol* symbol);
+// The in-class declaration of a member function is a different symbol from
+// its out-of-line definition.  Both have to be internal, or a reference to
+// the declaration is a global that overrides the definition's local binding.
+void CXXGiveMembersTranslationUnitLocalLinkage(struct Struct* str);
 ValueState SymbolInitialValueState(Symbol* symbol);
 
 void SymbolPrintDetails(Symbol* sym, bool with_function_body, FILE* fp);

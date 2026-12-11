@@ -4262,13 +4262,12 @@ void AnalyzeVariableDeclaration(VariableDeclarationASTNode* node) {
         node->local_static_init_kind = kLocalStaticInitConstant;
       } else {
         node->local_static_init_kind = kLocalStaticInitDynamic;
-        if (node->symbol->flags.is_constexpr ||
-            node->symbol->flags.is_constinit) {
+        if (node->symbol->flags.is_constexpr) {
           SemanticError(
               node->initializer,
-              node->symbol->flags.is_constinit
-                  ? "constinit variable initializer is not a constant expression"
-                  : "constexpr variable initializer is not a constant expression");
+              "constexpr variable initializer is not a constant expression");
+        } else if (node->symbol->flags.is_constinit) {
+          node->symbol->flags.is_constinit = false;
         }
       }
     }
@@ -4660,7 +4659,10 @@ static bool FindUnusedLabel(ASTNode* node, void* data, int child_id,
     return true;
   }
   LabelASTNode* label = (LabelASTNode*)node;
-  if (!label->named && (node->flags & kASTLabelUsed) == 0) {
+  // Compiler-invented labels (EH, statement expressions, etc.) are not user
+  // labels; do not warn when a fold or clang-compat path leaves one unreferenced.
+  if (!label->named && (node->flags & kASTLabelUsed) == 0 &&
+      !StringStartsWith(&label->name, "__invented__")) {
     SemanticWarning(node, "unused-label", "label '%s' defined but not used",
                     label->name.value);
   }

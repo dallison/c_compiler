@@ -128,7 +128,8 @@ static bool IsKnownAttribute(const char* name) {
     // Acted upon by davecc.
     "packed", "aligned", "format", "deprecated", "unused",
     "warn_unused_result", "noreturn", "noinline", "always_inline",
-    "constructor", "destructor", "meta_intrinsic", "indeterminate",
+    "constructor", "destructor", "init_priority", "meta_intrinsic",
+    "indeterminate",
     // Accepted but not modelled (parsed cleanly, no effect).
     "stdcall", "cdecl", "fastcall", "thiscall", "regparm", "ms_abi",
     "sysv_abi", "may_alias", "gnu_inline", "nothrow", "leaf", "cold", "hot",
@@ -158,7 +159,8 @@ bool SyntaxAttributeIsSupported(const char* name) {
       "packed",          "aligned",          "format",
       "deprecated",      "unused",           "warn_unused_result",
       "noreturn",        "noinline",         "always_inline",
-      "constructor",     "destructor",        "indeterminate",
+      "constructor",     "destructor",        "init_priority",
+      "indeterminate",
       "vector_size",     "ext_vector_type",
   };
   for (size_t i = 0; i < sizeof(supported) / sizeof(supported[0]); i++) {
@@ -778,6 +780,33 @@ void SyntaxApplyDeclarationAttributes(Syntax* syntax, Symbol* sym) {
       SyntaxError(syntax,
                   "'indeterminate' attribute applies only to parameters and "
                   "automatic block variables");
+    }
+  }
+
+  Attribute* init_priority =
+      AttributeListFind(SymbolAttributes(sym), "init_priority");
+  if (init_priority != NULL) {
+    // GCC orders namespace-scope dynamic initialization by this priority.
+    // Lower numbers run first.  0..100 are reserved for the implementation.
+    bool namespace_object =
+        sym->type != NULL && !TypeIsFunction(sym->type) &&
+        !sym->flags.is_local && !sym->flags.is_block_scope &&
+        !StorageIs(sym->storage, STO(thread) | STO(typedef));
+    if (!namespace_object) {
+      SyntaxError(syntax,
+                  "'init_priority' attribute applies only to namespace-scope "
+                  "variables");
+    } else if (AttributeArgCount(init_priority) != 1) {
+      SyntaxError(syntax,
+                  "'init_priority' attribute requires an integer argument");
+    } else {
+      long value = 0;
+      if (!AttributeArgInt(init_priority, 0, &value) || value < 101 ||
+          value > 65535) {
+        SyntaxError(syntax,
+                    "'init_priority' attribute argument must be an integer "
+                    "between 101 and 65535");
+      }
     }
   }
 

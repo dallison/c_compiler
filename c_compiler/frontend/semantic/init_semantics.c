@@ -785,8 +785,51 @@ bool InitializerIsLinkTimeConstant(ASTNode* init) {
       return InitializerIsLinkTimeConstant(
           ((ExpressionInitializerASTNode*)init)->expr);
     default:
-      return IsConstantExpression(init) || HasStaticAddress(init) ||
-             CXXNamesConstexprPointerConstant(init);
+      if (IsConstantExpression(init) || HasStaticAddress(init) ||
+          CXXNamesConstexprPointerConstant(init)) {
+        return true;
+      }
+      // Constexpr calls that fold to a relocatable pointer are link-time
+      // constants.  Protobuf TcParse tables need both:
+      //   SingularVarintNoZag1() → &FastV8S1   (function pointer)
+      //   class_data_.base()     → &header     (object pointer)
+      // Without this, the table is emitted as COMMON (zero BSS) until
+      // init_array runs, so TagDispatch calls a null function pointer.
+      //
+      // Only probe call expressions (evaluating `new (nothrow)` emits
+      // diagnostics).  Accept the fold only when it names a static object or
+      // function — string_view::data() can fold but is not a valid emitter
+      // reloc ("need address of variable").
+      if (CompilerIsCXX() && init->type != NULL &&
+          (TypeIsPointer(init->type) || TypeIsNullPointer(init->type))) {
+        ASTNode* operand = init;
+        while (operand->op == AST_OP(cast) &&
+               ((CastASTNode*)operand)->expr != NULL) {
+          operand = ((CastASTNode*)operand)->expr;
+        }
+        if (operand->op == AST_OP(call)) {
+          ASTNode* folded = ConstexprFoldPointerExpression(init);
+          if (folded != NULL) {
+            ASTNode* folded_value = folded;
+            while (folded_value->op == AST_OP(cast) &&
+                   ((CastASTNode*)folded_value)->expr != NULL) {
+              folded_value = ((CastASTNode*)folded_value)->expr;
+            }
+            bool ok = false;
+            if (CXXNamesConstexprPointerConstant(folded_value)) {
+              ok = true;
+            } else if (folded_value->op == AST_OP(address) &&
+                       ASTNodeGetShape(folded_value) == kASTShapeUnary) {
+              ok = DesignatesStaticObject(((UnaryASTNode*)folded_value)->sub);
+            } else if (TypeIsFunctionPointer(init->type)) {
+              ok = HasStaticAddress(folded_value);
+            }
+            ASTNodeDelete(folded);
+            return ok;
+          }
+        }
+      }
+      return false;
   }
 }
 

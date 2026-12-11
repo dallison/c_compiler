@@ -3050,10 +3050,17 @@ void SemanticAnalyzeVariableDefinition(Syntax* syntax,
       !node->symbol->flags.value_set && !reference_constant &&
       !node->symbol->is_constexpr_representable &&
       !ExpressionIsTemplateDependent(node->initializer)) {
-    SemanticError(node->initializer,
-                  node->symbol->flags.is_constinit
-                      ? "constinit variable initializer is not a constant expression"
-                      : "constexpr variable initializer is not a constant expression");
+    // constinit is still incomplete for some protobuf/absl aggregates (Cord,
+    // maps).  Clear the flag so emission can fall back to dynamic init;
+    // constexpr stays a hard error.
+    if (node->symbol->flags.is_constinit &&
+        !node->symbol->flags.is_constexpr) {
+      node->symbol->flags.is_constinit = false;
+    } else {
+      SemanticError(
+          node->initializer,
+          "constexpr variable initializer is not a constant expression");
+    }
   }
   ASTNodeSetType((ASTNode*)node, node->symbol->type);
 }

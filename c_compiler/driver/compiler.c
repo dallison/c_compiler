@@ -1550,11 +1550,7 @@ static void AssignScalarValueToConst(Symbol* symbol, BracedInitializerASTNode* i
 // SymbolIsTranslationUnitLocal) internal linkage before it is emitted, so its
 // definition and every reference to it bind locally.
 static void GiveTranslationUnitLocalLinkage(Symbol* symbol) {
-  if (symbol != NULL && !StorageIs(symbol->storage, STO(static)) &&
-      SymbolIsTranslationUnitLocal(symbol)) {
-    symbol->storage = (symbol->storage & ~STO(extern)) | STO(static);
-    symbol->flags.is_weak = false;
-  }
+  SymbolGiveTranslationUnitLocalLinkage(symbol);
 }
 
 static void AddStaticVariableImage(Symbol* symbol, ASTNode* init) {
@@ -2833,53 +2829,112 @@ static Symbol* CompileCXXThreadLifetimeFunction(Syntax* syntax, const char* name
                                                 Vector* statements,
                                                 bool local);
 
-static void BuildCXXProcessInitStatements(Vector* statements) {
-  Set registered = {0};
-  SetInitForPointers(&registered);
-
-  if (CXXProcessNeedsMainThreadTlsInit()) {
-    SourceLocation location = {0};
-    VectorAppend(statements,
-                 NewCXXRuntimeVoidCallStatement("__davecc_tls_thread_init",
-                                                location));
+// GCC init_priority on a namespace-scope variable.  Absent or rejected
+// values use the default priority, which is emitted in plain .init_array.
+static int CXXObjectInitPriority(Symbol* sym) {
+  if (sym == NULL) {
+    return kCXXInitFiniPriorityDefault;
   }
-
-  for (size_t i = 0; i < compiler->cxx_global_constructor_calls.length; i++) {
-    ASTNode* call = compiler->cxx_global_constructor_calls.value.p[i];
-    Symbol* object = compiler->cxx_global_constructor_objects.value.p[i];
-    if (call != NULL) {
-      AnalyzeStaticDataMemberLifetimeCall(object, call);
-      VectorAppend(statements, call);
-    }
-    AppendCXXGlobalAtexitRegistration(statements, object, &registered);
+  Attribute* attr = AttributeListFind(SymbolAttributes(sym), "init_priority");
+  if (attr == NULL) {
+    return kCXXInitFiniPriorityDefault;
   }
-
-  for (size_t i = 0; i < compiler->cxx_global_destructors.length; i++) {
-    Symbol* object = compiler->cxx_global_destructors.value.p[i];
-    AppendCXXGlobalAtexitRegistration(statements, object, &registered);
+  long value = 0;
+  if (!AttributeArgInt(attr, 0, &value) || value < 101 || value > 65535) {
+    return kCXXInitFiniPriorityDefault;
   }
-
-  SetDestruct(&registered);
+  return (int)value;
 }
 
+typedef struct CXXInitPriorityGroup {
+  int priority;
+  Vector* statements;
+} CXXInitPriorityGroup;
+
+static CXXInitPriorityGroup* CXXInitPriorityGroupFind(Vector* groups,
+                                                      int priority) {
+  for (size_t i = 0; i < groups->length; i++) {
+    CXXInitPriorityGroup* group = groups->value.p[i];
+    if (group->priority == priority) {
+      return group;
+    }
+  }
+  CXXInitPriorityGroup* group = calloc(1, sizeof(*group));
+  group->priority = priority;
+  group->statements = NewVector();
+  VectorAppend(groups, group);
+  return group;
+}
+
+// One init function per init_priority.  A single function would run every
+// dynamic initializer at priority 65535, so a priority-101 constructor could
+// observe a later variable still zero (protobuf FileOptions.optimize_for).
 static void CompileCXXProcessInitFunction(Syntax* syntax) {
   if (!CompilerIsCXX() || !CXXProcessNeedsGlobalInitFunction()) {
     return;
   }
 
-  Vector* statements = NewVector();
-  BuildCXXProcessInitStatements(statements);
-  if (statements->length == 0) {
-    VectorDelete(statements);
-    return;
+  Vector groups = {0};
+  VectorInit(&groups);
+  if (CXXProcessNeedsMainThreadTlsInit()) {
+    SourceLocation location = {0};
+    CXXInitPriorityGroup* group =
+        CXXInitPriorityGroupFind(&groups, kCXXInitFiniPriorityDefault);
+    VectorAppend(group->statements,
+                 NewCXXRuntimeVoidCallStatement("__davecc_tls_thread_init",
+                                                location));
   }
 
-  Symbol* sym =
-      CompileCXXThreadLifetimeFunction(syntax, "__davecc_cxx_global_init",
-                                       statements, true);
-  if (sym != NULL) {
-    RegisterInitFiniArrayEntry(CXXInitArrayFunctionsVector(), sym);
+  Set registered = {0};
+  SetInitForPointers(&registered);
+  for (size_t i = 0; i < compiler->cxx_global_constructor_calls.length; i++) {
+    ASTNode* call = compiler->cxx_global_constructor_calls.value.p[i];
+    Symbol* object = compiler->cxx_global_constructor_objects.value.p[i];
+    CXXInitPriorityGroup* group = CXXInitPriorityGroupFind(
+        &groups, CXXObjectInitPriority(object));
+    if (call != NULL) {
+      AnalyzeStaticDataMemberLifetimeCall(object, call);
+      VectorAppend(group->statements, call);
+    }
+    AppendCXXGlobalAtexitRegistration(group->statements, object, &registered);
   }
+  for (size_t i = 0; i < compiler->cxx_global_destructors.length; i++) {
+    Symbol* object = compiler->cxx_global_destructors.value.p[i];
+    CXXInitPriorityGroup* group = CXXInitPriorityGroupFind(
+        &groups, CXXObjectInitPriority(object));
+    AppendCXXGlobalAtexitRegistration(group->statements, object, &registered);
+  }
+  SetDestruct(&registered);
+
+  for (size_t i = 0; i < groups.length; i++) {
+    CXXInitPriorityGroup* group = groups.value.p[i];
+    if (group->statements->length == 0) {
+      VectorDelete(group->statements);
+      free(group);
+      continue;
+    }
+    char name[64];
+    if (group->priority == kCXXInitFiniPriorityDefault) {
+      snprintf(name, sizeof(name), "__davecc_cxx_global_init");
+    } else {
+      snprintf(name, sizeof(name), "__davecc_cxx_global_init_%d",
+               group->priority);
+    }
+    Symbol* sym = CompileCXXThreadLifetimeFunction(syntax, name,
+                                                   group->statements, true);
+    if (sym != NULL) {
+      if (group->priority != kCXXInitFiniPriorityDefault) {
+        Attribute* attr = NewAttribute("constructor");
+        char priority[16];
+        snprintf(priority, sizeof(priority), "%d", group->priority);
+        AttributeAddArg(attr, priority, strlen(priority));
+        SymbolAddAttribute(sym, attr);
+      }
+      RegisterInitFiniArrayEntry(CXXInitArrayFunctionsVector(), sym);
+    }
+    free(group);
+  }
+  VectorDestruct(&groups);
 }
 
 static void CheckMainSignature(Syntax* syntax, Symbol* sym) {

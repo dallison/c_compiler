@@ -169,9 +169,38 @@ bool AttributeArgInt(Attribute* attr, size_t index, long* value) {
   if (s == NULL || *s == '\0') {
     return false;
   }
+  // init_priority((101)) and similar GCC spellings wrap the constant in
+  // parentheses.  Skip a balanced outer pair around the integer.
+  while (isspace((unsigned char)*s)) {
+    s++;
+  }
+  int depth = 0;
+  while (*s == '(') {
+    s++;
+    depth++;
+    while (isspace((unsigned char)*s)) {
+      s++;
+    }
+  }
   char* end = NULL;
   long v = strtol(s, &end, 10);
-  if (end == s || *end != '\0') {
+  if (end == s) {
+    return false;
+  }
+  while (isspace((unsigned char)*end)) {
+    end++;
+  }
+  while (depth > 0) {
+    if (*end != ')') {
+      return false;
+    }
+    end++;
+    depth--;
+    while (isspace((unsigned char)*end)) {
+      end++;
+    }
+  }
+  if (*end != '\0') {
     return false;
   }
   *value = v;
@@ -1491,6 +1520,30 @@ bool CXXTypeIsTranslationUnitLocal(TypeRecord* type) {
 
 bool SymbolIsTranslationUnitLocal(Symbol* symbol) {
   return CompilerIsCXX() && CXXSymbolIsTranslationUnitLocalAt(symbol, 0);
+}
+
+void SymbolGiveTranslationUnitLocalLinkage(Symbol* symbol) {
+  if (symbol != NULL && !StorageIs(symbol->storage, STO(static)) &&
+      SymbolIsTranslationUnitLocal(symbol)) {
+    symbol->storage = (symbol->storage & ~STO(extern)) | STO(static);
+    symbol->flags.is_weak = false;
+  }
+}
+
+void CXXGiveMembersTranslationUnitLocalLinkage(Struct* str) {
+  if (!CompilerIsCXX() || str == NULL) {
+    return;
+  }
+  for (size_t i = 0; i < str->members.length; i++) {
+    StructMember* member = str->members.value.p[i];
+    if (member == NULL || !member->is_member_function) {
+      continue;
+    }
+    for (StructMember* overload = member; overload != NULL;
+         overload = overload->overload_next) {
+      SymbolGiveTranslationUnitLocalLinkage(overload->symbol);
+    }
+  }
 }
 
 // Opens the Itanium <local-name> of an entity in local class `local`:

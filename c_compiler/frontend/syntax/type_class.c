@@ -2,6 +2,7 @@
 //  type_class.c
 //  c_compiler
 //
+#include "symbol.h"
 #include "type_class_internal.h"
 #include "type_internal.h"
 #include "type_special_member.h"
@@ -975,6 +976,7 @@ static Symbol* ParseStructBody(TypeParser* parser, String* tag_name,
   SyntaxNeedBracket(parser->syntax, TOK(rbrace), TC(exprsep));
 
   CheckFlexibleArrays(parser, str, is_union);
+  CXXGiveMembersTranslationUnitLocalLinkage(str);
   if (qualified_definition_tag == NULL) {
     AddInjectedClassName(parser, tag);
   }

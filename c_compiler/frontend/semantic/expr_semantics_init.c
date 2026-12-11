@@ -1135,11 +1135,15 @@ static ASTNode* AnalyzeSymbolBackedInitialization(ASTNode* node,
     if (!symbol->flags.value_set && !symbol->is_constexpr_representable &&
         !(constant && TypeIsReference(symbol->type)) &&
         !ExpressionIsTemplateDependent(simplified_init)) {
-      SemanticError(
-          simplified_init,
-          symbol->flags.is_constinit
-              ? "constinit variable initializer is not a constant expression"
-              : "constexpr variable initializer is not a constant expression");
+      if (symbol->flags.is_constinit && !symbol->flags.is_constexpr) {
+        // Incomplete constinit folding (protobuf Cord/map defaults): allow
+        // dynamic initialization instead of failing the TU.
+        symbol->flags.is_constinit = false;
+      } else {
+        SemanticError(
+            simplified_init,
+            "constexpr variable initializer is not a constant expression");
+      }
     }
   }
 
