@@ -127,10 +127,13 @@ static bool ConstexprMemberBodyIsTemplateDependent(Symbol* symbol) {
   }
   // An instantiation's body is cloned before it is evaluated.  A null body
   // still names the pattern via func_defn; walking that would keep every
-  // specialization dependent and block constant folding.
+  // specialization dependent and block constant folding.  On the pattern
+  // itself (`template_origin == NULL`), a null body is a deferred inline
+  // member declared later in the class whose body has not been parsed yet and
+  // may depend on the enclosing template parameters.
   ASTNode* body = func->body;
   if (body == NULL) {
-    return false;
+    return func->template_origin == NULL;
   }
   for (int i = 0; i < g_constexpr_body_dependence_depth; i++) {
     if (g_constexpr_body_dependence_stack[i] == symbol) {
@@ -288,6 +291,10 @@ static bool ExpressionNodeIsTemplateDependent(ASTNode* node, void* data) {
   }
   if (node->op == AST_OP(structmember)) {
     StructMemberASTNode* member_node = (StructMemberASTNode*)node;
+    if (StaticAssertTemplateArgumentVectorContainsTemplateParameter(
+            member_node->template_arguments)) {
+      return true;
+    }
     if (member_node->member != NULL &&
         ConstexprMemberBodyIsTemplateDependent(member_node->member->symbol)) {
       return true;

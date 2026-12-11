@@ -2273,6 +2273,14 @@ static bool RegisterThreadLocalGuard(ASTNode* node, void* data, int child_id,
 }
 
 static void AddLocalStatics(Syntax* syntax, TypeRecord* function) {
+  // Guards cloned for a function-template instantiation are not declarations
+  // in that function's body. Emit them with whichever function is compiled
+  // next; they are per-instantiation symbols, not part of that function.
+  for (size_t i = 0; i < compiler->pending_cloned_tls_guards.length; i++) {
+    AddThreadLocalStatic(compiler->pending_cloned_tls_guards.value.p[i]);
+  }
+  VectorClear(&compiler->pending_cloned_tls_guards);
+
   Vector declarations;
   VectorInit(&declarations);
   ASTNodeVisit(function->info.function.body, CollectFunctionLocalStatic, 0,
@@ -4538,8 +4546,23 @@ static void CompileCXXTlsBlockDtorThunks(Syntax* syntax) {
   if (!CompilerIsCXX()) {
     return;
   }
+  for (size_t i = 0; i < compiler->pending_cloned_tls_guards.length; i++) {
+    AddThreadLocalStatic(compiler->pending_cloned_tls_guards.value.p[i]);
+  }
+  VectorClear(&compiler->pending_cloned_tls_guards);
   for (size_t i = 0; i < compiler->cxx_tls_block_dtor_thunks.length; i++) {
     CXXTlsBlockDtorThunk* entry = compiler->cxx_tls_block_dtor_thunks.value.p[i];
+    // The pattern's thunk is registered when the template is parsed. Each
+    // instantiation gets its own; compiling the unreferenced pattern thunk
+    // would name a thread_local that has no definition.
+    if (entry == NULL || entry->thunk == NULL ||
+        !FunctionSymbolIsReferenced(entry->thunk)) {
+      continue;
+    }
+    if (entry->object != NULL && entry->object->flags.is_local &&
+        !LocalStaticAlreadyRegistered(entry->object)) {
+      AddUninitializedLocalStatic(entry->object);
+    }
     CompileCXXSyntheticFunction(syntax, entry->thunk);
   }
 }
@@ -5004,6 +5027,7 @@ static void InitBasic(Compiler* compiler, const char* filename) {
   VectorInit(&compiler->cxx_thread_constructor_calls);
   VectorInit(&compiler->cxx_thread_destructor_calls);
   VectorInit(&compiler->cxx_tls_block_dtor_thunks);
+  VectorInit(&compiler->pending_cloned_tls_guards);
   VectorInit(&compiler->cxx_this_adjustor_thunks);
   VectorInit(&compiler->cxx_complete_destructor_entries);
   VectorInit(&compiler->cxx_lazy_static_variables);
@@ -5831,6 +5855,7 @@ void CompilerDestruct(Compiler* compiler) {
   VectorDestruct(&compiler->cxx_thread_destructor_calls);
   VectorDestructWithContents(&compiler->cxx_tls_block_dtor_thunks, NULL,
                              /*free_element=*/true);
+  VectorDestruct(&compiler->pending_cloned_tls_guards);
   VectorDestructWithContents(&compiler->cxx_this_adjustor_thunks, NULL,
                              /*free_element=*/true);
   VectorDestructWithContents(&compiler->cxx_complete_destructor_entries, NULL,

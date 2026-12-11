@@ -590,6 +590,24 @@ static bool CXXFunctionNeedsMemberwiseDefaultedBody(TypeRecord* func) {
   }
 }
 
+ASTNode* CXXMoveCastIfRValueSource(Symbol* source, ASTNode* value,
+                                   TypeRecord* type, SourceLocation location) {
+  if (source == NULL || source->type == NULL || value == NULL || type == NULL ||
+      source->type->declarator != kDeclRValueReference) {
+    return value;
+  }
+  // `T& &&` collapses to `T&`; an lvalue-reference member is not moved.
+  if (TypeIsReference(type) && type->declarator != kDeclRValueReference) {
+    return value;
+  }
+  TypeRecord* reference = NewReferenceTypeRecord(kQualPlain, true);
+  TypeRecordChain(reference,
+                  TypeRecordCopy(TypeIsReference(type) ? type->next : type));
+  ASTNode* cast = NewCastASTNode(reference, location, value);
+  ((CastASTNode*)cast)->kind = kCastStatic;
+  return cast;
+}
+
 // Appends memberwise copy/move assignments or constructor member-init
 // statements for each eligible data member of the class owning `func` to
 // `body`.
@@ -610,9 +628,18 @@ void AppendCXXDefaultedMemberwiseAssignments(TypeRecord* func,
   if (source == NULL) {
     return;
   }
+  bool is_move =
+      func->info.function.cxx_special_member_kind ==
+          kCXXSpecialMemberMoveConstructor ||
+      func->info.function.cxx_special_member_kind ==
+          kCXXSpecialMemberMoveAssignment;
+  // Copy and move constructors initialize members in the preamble. Arrays are
+  // still assigned element-wise here.
   bool is_constructor_initializer =
       func->info.function.cxx_special_member_kind ==
-      kCXXSpecialMemberCopyConstructor;
+          kCXXSpecialMemberCopyConstructor ||
+      func->info.function.cxx_special_member_kind ==
+          kCXXSpecialMemberMoveConstructor;
   Struct* owner = func->info.function.cxx_member_owner;
   for (size_t i = 0; i < owner->members.length; i++) {
     StructMember* member = owner->members.value.p[i];
@@ -643,6 +670,10 @@ void AppendCXXDefaultedMemberwiseAssignments(TypeRecord* func,
             NewIntConstantASTNode((int64_t)index,
                                   NewTypeRecordWithSize(kTypeInt, kQualPlain),
                                   location));
+        if (is_move) {
+          value = CXXMoveCastIfRValueSource(source, value, member_type->next,
+                                            location);
+        }
         ASTNode* assign = NewBinaryASTNode(AST_OP(assign), member_type->next,
                                            location, target, value);
         if (is_constructor_initializer) {
@@ -656,6 +687,9 @@ void AppendCXXDefaultedMemberwiseAssignments(TypeRecord* func,
       ASTNode* value =
           NewCXXSourceMemberAccess(source, member->symbol->name.value,
                                    location);
+      if (is_move) {
+        value = CXXMoveCastIfRValueSource(source, value, member_type, location);
+      }
       if (is_constructor_initializer && TypeIsStructOrUnion(member_type)) {
         Vector* actuals = NewVector();
         VectorAppend(actuals, value);

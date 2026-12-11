@@ -387,6 +387,14 @@ static ASTNode* ParseUsingAliasDeclaration(Syntax* syntax,
     SyntaxApplyDeclarationAttributes(syntax, alias);
   }
   SyntaxNeedSemicolon(syntax, TC(decl));
+  if (added && block_scope_alias) {
+    // Keep block-scope aliases in the body for diagnostics, just like local
+    // typedefs. They do not generate code.
+    Vector* declarations = NewVector();
+    VectorAppend(declarations,
+                 NewVariableDeclarationASTNode(alias, NULL, location));
+    return NewDeclarationListASTNode(declarations, location);
+  }
   return EmptyDeclarationList(location);
 }
 

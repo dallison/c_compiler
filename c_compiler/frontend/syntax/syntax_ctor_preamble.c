@@ -783,6 +783,8 @@ static ASTNode* NewCXXCopiedMemberInitializer(Syntax* syntax, TypeRecord* func,
   ASTNode* source_member =
       NewCXXSourceMemberAccess(member_copy_source,
                                member->symbol->name.value, location);
+  source_member = CXXMoveCastIfRValueSource(
+      member_copy_source, source_member, member->symbol->type, location);
   if (TypeIsStructOrUnion(member->symbol->type)) {
     Vector* actuals = NewVector();
     VectorAppend(actuals, source_member);
@@ -925,7 +927,9 @@ void SyntaxInsertCXXConstructorPreamble(Syntax* syntax, TypeRecord* func,
   Symbol* base_copy_source = CXXDefaultedCopyConstructorSource(func);
   Symbol* member_copy_source =
       func->info.function.cxx_special_member_kind ==
-              kCXXSpecialMemberCopyConstructor
+              kCXXSpecialMemberCopyConstructor ||
+              func->info.function.cxx_special_member_kind ==
+                  kCXXSpecialMemberMoveConstructor
           ? base_copy_source
           : NULL;
   InsertCXXVirtualBaseInitializers(syntax, func, owner, init_list,

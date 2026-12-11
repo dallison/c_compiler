@@ -202,24 +202,40 @@ void UpdateStructSize(Struct* str, TypeRecord* member_type, bool is_union) {
    }
 }
 
-static bool TypeIsEmptyClassForNoUniqueAddress(TypeRecord* type) {
-  if (type == NULL || !TypeIsStructOrUnion(type) ||
-      type->info.struct_info == NULL || type->info.struct_info->is_union) {
+static bool TypeIsEmptyClassForNoUniqueAddressDepth(TypeRecord* type, int depth) {
+  // A class with only empty bases is still empty. `[[no_unique_address]]`
+  // members of that type share the object's address, which is what
+  // `decltype(field)::kAtMessageStart` static_asserts check.
+  if (depth > 64 || type == NULL || !TypeIsStructOrUnion(type) ||
+      type->info.struct_info == NULL || type->info.struct_info->is_union ||
+      !TypeIsCompleteClass(type)) {
     return false;
   }
   Struct* nested = type->info.struct_info;
-  if (nested->bases.length > 0 || nested->virtual_bases.length > 0 ||
-      nested->virtual_members.length > 0) {
+  if (nested->virtual_bases.length > 0 || nested->virtual_members.length > 0) {
     return false;
   }
-  for (size_t i = 0; i < nested->members.length; i++) {
-    StructMember* member = nested->members.value.p[i];
-    if (member != NULL && !member->is_static && !member->is_member_function &&
-        !member->is_using_declaration && !StructMemberIsNestedType(member)) {
+  for (size_t i = 0; i < nested->bases.length; i++) {
+    CXXBaseSpecifier* base = nested->bases.value.p[i];
+    if (base == NULL || base->is_virtual ||
+        !TypeIsEmptyClassForNoUniqueAddressDepth(base->type, depth + 1)) {
       return false;
     }
   }
+  for (size_t i = 0; i < nested->members.length; i++) {
+    StructMember* member = nested->members.value.p[i];
+    if (member == NULL || member->is_static || member->is_member_function ||
+        member->is_using_declaration || StructMemberIsNestedType(member) ||
+        (member->is_bit_field && member->bit_size == 0)) {
+      continue;
+    }
+    return false;
+  }
   return true;
+}
+
+static bool TypeIsEmptyClassForNoUniqueAddress(TypeRecord* type) {
+  return TypeIsEmptyClassForNoUniqueAddressDepth(type, 0);
 }
 
 static bool TryPlaceNoUniqueAddressMember(Struct* str,

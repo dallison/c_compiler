@@ -549,6 +549,14 @@ class basic_string {
     return insert(pos, s.__data + subpos, n);
   }
 
+  // `insert(begin(), c)`. The index overloads take size_type, so a pointer
+  // position is not one of them.
+  __DAVECC_STRING_CONSTEXPR iterator insert(const_iterator pos, CharT c) {
+    size_type index = static_cast<size_type>(pos - __data);
+    insert(index, static_cast<size_type>(1), c);
+    return __data + index;
+  }
+
   __DAVECC_STRING_CONSTEXPR basic_string& append(size_type n, CharT c) {
     __reserve_for(__size + n);
     if (n != 0) {

@@ -528,15 +528,15 @@ void SemanticCheckScalarType(ASTNode* node) {
 // where an inner scope variable hides an outer scope of the same name; unused
 // parameters (-Wunused-parameter, part of -Wextra) are off by default because
 // it is common for parameters to be unused deliberately.
-static void CheckForUnusedLocalSymbols(Syntax* syntax, ASTNode* node) {
+static void CheckForUnusedLocalSymbols(const Vector* locals, ASTNode* node) {
   String function_name;
   StringInit(&function_name, NULL);
   if (node != NULL && node->type != NULL && TypeIsFunction(node->type)) {
     SymbolFunctionDiagnosticName(node->type->info.function.symbol,
                                  &function_name);
   }
-  for (size_t i = 0; i < syntax->all_local_symbols.length; i++) {
-    Symbol* symbol = syntax->all_local_symbols.value.p[i];
+  for (size_t i = 0; i < locals->length; i++) {
+    Symbol* symbol = locals->value.p[i];
     if (symbol->flags.is_temp || symbol->flags.invented ||
         symbol->flags.is_name_independent || symbol->name.length == 0 ||
         SymbolHasAttribute(symbol, "unused")) {
@@ -756,8 +756,8 @@ static bool SymbolRequiresLambdaCapture(Symbol* symbol) {
   return global != symbol;
 }
 
-static bool CollectLambdaBodyLocal(ASTNode* node, void* data, int child_id,
-                                   VisitorMode mode) {
+static bool CollectFunctionBodyLocal(ASTNode* node, void* data, int child_id,
+                                     VisitorMode mode) {
   (void)child_id;
   if (mode != kVisitPreChildren || node == NULL) {
     return true;
@@ -831,6 +831,46 @@ static bool ConstexprIfSelectedBranch(IfStatementASTNode* if_node,
   return true;
 }
 
+static bool ConstexprScalarType(TypeRecord* type) {
+  return type != NULL && !TypeIsReference(type) && !TypeIsArray(type) &&
+         !TypeIsStructOrUnion(type) &&
+         (TypeIsIntegral(type) || TypeIsEnum(type) ||
+          TypeIsFloatingPoint(type));
+}
+
+// `constexpr int kSize = T::kFixed; [&]{ out += kSize; }` inside a function
+// template reads a value, it does not odr-use the automatic. The pattern is
+// checked before T is known, so the local has no value yet.
+static bool ConstexprScalarAwaitingTemplateValue(TypeRecord* lambda,
+                                                 Symbol* symbol) {
+  if (lambda == NULL || !TypeIsFunction(lambda) || symbol == NULL ||
+      !symbol->flags.is_constexpr || symbol->flags.value_set ||
+      !ConstexprScalarType(symbol->type)) {
+    return false;
+  }
+  // Checked while instantiating, before the local's initializer is folded.
+  if (compiler->template_instantiation_depth > 0 ||
+      lambda->info.function.template_origin != NULL) {
+    return true;
+  }
+  Struct* owner = lambda->info.function.cxx_member_owner;
+  Symbol* enclosing = owner != NULL ? owner->access_enclosing_function : NULL;
+  if (enclosing == NULL || enclosing->type == NULL ||
+      !TypeIsFunction(enclosing->type)) {
+    return false;
+  }
+  if (enclosing->type->info.function.template_origin != NULL) {
+    return true;
+  }
+  if (enclosing->flags.is_template ||
+      TypeContainsTemplateParameter(enclosing->type) ||
+      FunctionExtraOf(&enclosing->type->info.function)->template_parameter_count >
+          0) {
+    return true;
+  }
+  return false;
+}
+
 static ASTNode* DiagnoseUncapturedLambdaNode(ASTNode* node, void* data,
                                             ASTNodeTransformAction* action) {
   if (node == NULL) {
@@ -866,7 +906,8 @@ static ASTNode* DiagnoseUncapturedLambdaNode(ASTNode* node, void* data,
   if (symbol == NULL ||
       FunctionPrototypeContainsSymbol(diag->function, symbol) ||
       LambdaBodyDeclaresSymbol(diag->locals, symbol) ||
-      !SymbolRequiresLambdaCapture(symbol)) {
+      !SymbolRequiresLambdaCapture(symbol) ||
+      ConstexprScalarAwaitingTemplateValue(diag->function, symbol)) {
     return node;
   }
   SemanticError(node, "'%s' is not captured", symbol->name.value);
@@ -885,7 +926,7 @@ static void DiagnoseUncapturedLambdaAutomatics(TypeRecord* func) {
   }
   Vector locals;
   VectorInit(&locals);
-  ASTNodeVisit(func->info.function.body, CollectLambdaBodyLocal, 0, &locals);
+  ASTNodeVisit(func->info.function.body, CollectFunctionBodyLocal, 0, &locals);
   LambdaCaptureDiag diag = {func, &locals};
   ASTNodeVisitAndTransform(func->info.function.body,
                            DiagnoseUncapturedLambdaNode, &diag);
@@ -893,6 +934,7 @@ static void DiagnoseUncapturedLambdaAutomatics(TypeRecord* func) {
 }
 
 void SemanticAnalyzeFunction(Syntax* syntax, ASTNode* node) {
+  (void)syntax;
   TypeRecord* saved_current_function = compiler->current_function;
   Struct* saved_class_access_context =
       compiler->current_class_access_context;
@@ -960,6 +1002,13 @@ void SemanticAnalyzeFunction(Syntax* syntax, ASTNode* node) {
     node->type->info.function.body =
         StatementPruneConstexprIfTree(node->type->info.function.body);
   }
+  // The parser's local-symbol arena also owns symbols from other functions and
+  // class scopes. Collect declarations from this body before analysis can
+  // inline other bodies or introduce temporaries.
+  Vector locals;
+  VectorInit(&locals);
+  ASTNodeVisit(node->type->info.function.body, CollectFunctionBodyLocal, 0,
+               &locals);
   DiagnoseUncapturedLambdaAutomatics(node->type);
   AnalyzeStatement(node->type->info.function.body);
   StatementFinishAutoReturnDeduction(node->type, node);
@@ -968,7 +1017,8 @@ void SemanticAnalyzeFunction(Syntax* syntax, ASTNode* node) {
   SemanticAnalyzeFunctionContracts(node->type, node);
   CheckUnusedLabels(node->type->info.function.body);
   // AnalyzeVariables(node->type->info.function.body);
-  CheckForUnusedLocalSymbols(syntax, node);
+  CheckForUnusedLocalSymbols(&locals, node);
+  VectorDestruct(&locals);
 
   // With the body fully typed, inject destructor calls for automatic objects at
   // each return/break/continue (the parser only appends them on fall-through).

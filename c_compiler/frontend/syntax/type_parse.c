@@ -484,22 +484,7 @@ static TypeRecord* ParseDaveCommonTypeType(TypeParser* parser) {
   return result;
 }
 
-static bool TypeHasNonTypeMember(TypeRecord* type, String* name) {
-  if (type == NULL || name == NULL) {
-    return false;
-  }
-  Struct* str = NULL;
-  if (type->template_origin != NULL && type->template_origin->type != NULL &&
-      TypeIsStructOrUnion(type->template_origin->type) &&
-      type->template_origin->type->info.struct_info != NULL) {
-    str = type->template_origin->type->info.struct_info;
-  } else if (TypeIsStructOrUnion(type) && type->info.struct_info != NULL) {
-    str = type->info.struct_info;
-  }
-  if (str == NULL) {
-    return false;
-  }
-  StructMember* member = FindStructMember(str, name);
+static bool MemberNamesNonType(StructMember* member) {
   if (member == NULL || member->symbol == NULL) {
     return false;
   }
@@ -512,6 +497,33 @@ static bool TypeHasNonTypeMember(TypeRecord* type, String* name) {
     return false;
   }
   return true;
+}
+
+static bool TypeHasNonTypeMember(TypeRecord* type, String* name) {
+  if (type == NULL || name == NULL) {
+    return false;
+  }
+  // A specialization inherits static members from its bases
+  // (`BasicStringField<FieldSpec<...>>::kAtMessageStart`). The primary
+  // template does not list those members, so look at the concrete class,
+  // bases included, before the origin.
+  if (TypeIsStructOrUnion(type) && type->info.struct_info != NULL) {
+    StructMember* member = FindStructMemberWithAccessAndOffsetByName(
+        type->info.struct_info, name->value, NULL, NULL, NULL);
+    if (MemberNamesNonType(member)) {
+      return true;
+    }
+  }
+  if (type->template_origin != NULL && type->template_origin->type != NULL &&
+      TypeIsStructOrUnion(type->template_origin->type) &&
+      type->template_origin->type->info.struct_info != NULL) {
+    StructMember* member =
+        FindStructMember(type->template_origin->type->info.struct_info, name);
+    if (MemberNamesNonType(member)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 // `struct D : P::type` names a type even without `typename` ([temp.res]).

@@ -10458,10 +10458,22 @@ Symbol* ConstexprFunctionDefinition(Symbol* symbol) {
   }
   // A primary template body is intentionally only partially analyzed. Re-enter
   // semantic analysis only after instantiation has produced a fully concrete
-  // function type; otherwise dependent names and `if constexpr` conditions are
-  // diagnosed before substitution.
+  // function; otherwise dependent names and `if constexpr` conditions are
+  // analyzed on the pattern itself (marking them kASTAnalyzed before
+  // substitution), even when the template parameters do not appear in the
+  // function's own parameter/return types.
+  Struct* member_owner = definition->type->info.function.cxx_member_owner;
+  bool is_template_pattern =
+      TypeContainsTemplateParameter(definition->type) ||
+      (definition->type->info.function.template_origin == NULL &&
+       (definition->flags.is_template ||
+        FunctionExtraOf(&definition->type->info.function)
+                ->template_parameter_count > 0 ||
+        (member_owner != NULL &&
+         (member_owner->is_template ||
+          member_owner->defining_template_scope_count > 0))));
   if ((body->flags & kASTAnalyzed) == 0 && !being_analyzed &&
-      !TypeContainsTemplateParameter(definition->type)) {
+      !is_template_pattern) {
     TypeRecord* saved_function = compiler->current_function;
     compiler->current_function = definition->type;
     ASTNode* declaration = NewVariableDeclarationASTNode(
@@ -11502,6 +11514,10 @@ static bool ConstexprUnwindTemporaryCleanups(ConstEvalContext* ctx,
 // variable is initialized: `(init(x, expr), x_tmp.~T(), ...)`.
 static bool EvaluateConstexprVariableDeclaration(
     ConstEvalContext* ctx, VariableDeclarationASTNode* decl) {
+  if (decl != NULL && decl->symbol != NULL &&
+      StorageIs(decl->symbol->storage, STO(typedef))) {
+    return true;
+  }
   ASTNode* initializer = decl != NULL ? decl->initializer : NULL;
   Vector cleanups;
   VectorInit(&cleanups);

@@ -142,6 +142,10 @@ void CXXDeferredConstructorInitializerDelete(
 void AppendCXXDefaultedMemberwiseAssignments(TypeRecord* func,
                                              Vector* body,
                                              SourceLocation location);
+// `static_cast<T&&>(value)` when `source` is an rvalue reference, so a
+// defaulted move operation moves a member instead of copying it.
+ASTNode* CXXMoveCastIfRValueSource(Symbol* source, ASTNode* value,
+                                   TypeRecord* type, SourceLocation location);
 void AppendCXXDefaultedAssignmentReturnThis(TypeRecord* func,
                                             Vector* body,
                                             SourceLocation location);
@@ -319,6 +323,11 @@ ASTNode* NewCXXThreadLocalGuardedInit(Syntax* syntax, Symbol* sym,
                                       ASTNode* init);
 ASTNode* NewCXXThreadLocalGuardedConstructor(Syntax* syntax,
                                              Symbol* sym);
+// A cloned function template still names the pattern's thread_local guard
+// and block destructor. Point `initializer` at per-instantiation copies.
+void RetargetClonedBlockThreadLocal(Syntax* syntax, ASTNode* initializer,
+                                    Symbol* old_object, Symbol* new_object,
+                                    Map* symbol_map);
 
 // syntax_local_decl.c
 ASTNode* NewVariableInitExpression(Syntax* syntax, Symbol* sym,

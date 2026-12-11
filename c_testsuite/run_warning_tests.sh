@@ -149,6 +149,42 @@ run_ok wno_error_unused_value "$work/frontend.c" -Wunused-value -Werror -Wno-err
 expect_warn wno_error_unused_value 'warning\[unused-value\]'
 expect_no_warn wno_error_unused_value 'error: \[unused-value\]'
 
+cat >"$work/locals.cpp" <<'EOF'
+constexpr int function_alias() {
+  using Callback = int();
+  static_assert(sizeof(Callback*) == sizeof(void*));
+  return 42;
+}
+static_assert(function_alias() == 42);
+
+int main() {
+  struct Local {
+    using ClassAlias = int;
+    enum { field_number = 42 };
+    static int run() {
+      int inner_unused = 0;
+      return 0;
+    }
+  };
+  using UsedAlias = int;
+  using UnusedAlias = int;
+  typedef int UnusedTypedef;
+  UsedAlias outer_unused = 0;
+  int assigned;
+  assigned = 42;
+  return Local::run();
+}
+EOF
+run_ok locals "$work/locals.cpp" -std=c++26 -Wall -Wextra
+expect_warn locals "unused-variable.*'inner_unused'.*function 'run"
+expect_warn locals "unused-variable.*'outer_unused'.*function 'main"
+expect_warn locals "unused-but-set-variable.*'assigned'.*function 'main"
+expect_warn locals "unused-local-typedef.*'UnusedAlias'.*function 'main"
+expect_warn locals "unused-local-typedef.*'UnusedTypedef'.*function 'main"
+expect_no_warn locals "unused-.*'(Callback|Local|ClassAlias|field_number|UsedAlias|run)'"
+expect_no_warn locals "unused-.*'inner_unused'.*function 'main"
+expect_no_warn locals "unused-.*'(outer_unused|assigned|UnusedAlias|UnusedTypedef)'.*function 'run"
+
 cat >"$work/format.c" <<'EOF'
 void logf(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 void logf(const char *fmt, ...) { (void)fmt; }

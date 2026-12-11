@@ -4194,6 +4194,9 @@ void AnalyzeVariableDeclaration(VariableDeclarationASTNode* node) {
   if (node->symbol != NULL) {
     SemanticAttachAnnotationAttributes(SymbolAttributes(node->symbol),
                                        node->symbol);
+    if (StorageIs(node->symbol->storage, STO(typedef))) {
+      return;
+    }
   }
   if (node->initializer != NULL) {
     node->initializer = CXXFoldIsSameVExpression(node->initializer);

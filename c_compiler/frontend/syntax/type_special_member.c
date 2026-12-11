@@ -696,9 +696,6 @@ void AppendCXXMemberwiseAssignments(TypeParser* parser, TypeRecord* func,
           kCXXSpecialMemberCopyConstructor ||
       func->info.function.cxx_special_member_kind ==
           kCXXSpecialMemberMoveConstructor;
-  bool copy_constructor =
-      func->info.function.cxx_special_member_kind ==
-      kCXXSpecialMemberCopyConstructor;
   bool move_source =
       func->info.function.cxx_special_member_kind ==
           kCXXSpecialMemberMoveConstructor ||
@@ -712,9 +709,10 @@ void AppendCXXMemberwiseAssignments(TypeParser* parser, TypeRecord* func,
       continue;
     }
     TypeRecord* member_type = member->symbol->type;
-    // The constructor preamble already copy-initializes non-array members.
+    // The constructor preamble already initializes non-array members. Moving
+    // a member again here would construct it from the moved-from source.
     // Fixed arrays are intentionally left for the element-wise path below.
-    if (copy_constructor && !TypeIsFixedArray(member_type)) {
+    if (is_constructor_initializer && !TypeIsFixedArray(member_type)) {
       continue;
     }
     if (TypeIsFixedArray(member_type)) {
@@ -735,21 +733,8 @@ void AppendCXXMemberwiseAssignments(TypeParser* parser, TypeRecord* func,
       if (move_source) {
         value = CXXMoveMemberwiseSource(value, member_type, location);
       }
-      if (is_constructor_initializer && TypeIsStructOrUnion(member_type)) {
-        Vector* actuals = NewVector();
-        VectorAppend(actuals, value);
-        ASTNode* init = SyntaxNewCXXMemberInitializerStatement(
-            parser->syntax, func, member, actuals, location);
-        if (init != NULL) {
-          VectorAppend(body, init);
-          continue;
-        }
-      }
       ASTNode* assign = NewBinaryASTNode(AST_OP(assign), member_type, location,
                                          target, value);
-      if (is_constructor_initializer) {
-        assign->flags |= kASTCXXMemberInitializer;
-      }
       VectorAppend(body, NewExpressionStatementASTNode(assign, location));
     }
   }

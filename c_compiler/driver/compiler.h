@@ -178,6 +178,7 @@ typedef struct {
 
 typedef struct {
   Symbol* thunk;
+  Symbol* object;  // The thread_local this thunk destroys.
 } CXXTlsBlockDtorThunk;
 
 // A static function that destroys the complete object through `destructor`,
@@ -529,6 +530,8 @@ typedef struct Compiler {
   Vector cxx_thread_constructor_calls;  // ASTNode*, owned by synthetic init body.
   Vector cxx_thread_destructor_calls;   // ASTNode*, owned by synthetic fini body.
   Vector cxx_tls_block_dtor_thunks;  // CXXTlsBlockDtorThunk* entries.
+  // VariableDeclarationASTNode* for guards cloned with a function template.
+  Vector pending_cloned_tls_guards;
   Vector cxx_this_adjustor_thunks;  // CXXThisAdjustorThunk* entries.
   Vector cxx_complete_destructor_entries;  // CXXCompleteDestructorEntry*.
   // InitializedStaticVariable* entries for compiler-generated vtables,

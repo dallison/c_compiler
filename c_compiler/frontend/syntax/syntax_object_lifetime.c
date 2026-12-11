@@ -36,6 +36,7 @@
 #include "module_identity.h"
 #include "module_syntax.h"
 #include "reflection_semantics.h"
+#include "map.h"
 #include "syntax_internal.h"
 
 // Builds an expression statement that calls the class destructor for
@@ -275,8 +276,141 @@ static Symbol* RegisterCXXTlsBlockDtorThunk(Syntax* syntax, Symbol* sym) {
 
   CXXTlsBlockDtorThunk* entry = malloc(sizeof(CXXTlsBlockDtorThunk));
   entry->thunk = thunk;
+  entry->object = sym;
   VectorAppend(&compiler->cxx_tls_block_dtor_thunks, entry);
   return thunk;
+}
+
+typedef struct {
+  Symbol* object;
+  bool found;
+} ThreadLocalSymbolSearch;
+
+static bool ThreadLocalSymbolAppears(ASTNode* node, void* data, int child_id,
+                                     VisitorMode mode) {
+  (void)child_id;
+  ThreadLocalSymbolSearch* search = data;
+  if (mode == kVisitPreChildren && node != NULL &&
+      node->op == AST_OP(identifier) &&
+      ((IdentifierASTNode*)node)->symbol == search->object) {
+    search->found = true;
+  }
+  return true;
+}
+
+static bool ThunkBodyReferencesSymbol(Symbol* thunk, Symbol* object) {
+  if (thunk == NULL || object == NULL || thunk->type == NULL ||
+      !TypeIsFunction(thunk->type) ||
+      thunk->type->info.function.body == NULL) {
+    return false;
+  }
+  ThreadLocalSymbolSearch search;
+  search.object = object;
+  search.found = false;
+  ASTNodeVisit(thunk->type->info.function.body, ThreadLocalSymbolAppears, 0,
+               &search);
+  return search.found;
+}
+
+static bool IsBlockThreadLocalGuard(Symbol* symbol, Symbol* object) {
+  return symbol != NULL && symbol != object && symbol->flags.invented &&
+         symbol->flags.is_local && symbol->type != NULL &&
+         !TypeIsFunction(symbol->type) &&
+         StorageIs(symbol->storage, STO(thread));
+}
+
+static bool IsBlockThreadLocalDtorThunk(Symbol* symbol, Symbol* object) {
+  return symbol != NULL && symbol->type != NULL &&
+         TypeIsFunction(symbol->type) && symbol->name.value != NULL &&
+         strncmp(symbol->name.value, "__davecc_tls_block_dtor_", 24) == 0 &&
+         ThunkBodyReferencesSymbol(symbol, object);
+}
+
+static Symbol* CloneBlockThreadLocalGuard(Symbol* old_guard) {
+  Symbol* guard =
+      NewSymbol(old_guard->name.value, old_guard->type, old_guard->storage);
+  guard->flags = old_guard->flags;
+  guard->location = old_guard->location;
+  guard->namespace_ = old_guard->namespace_;
+  SymbolSetAlignment(guard, SymbolAlignment(old_guard));
+  return guard;
+}
+
+typedef struct {
+  Syntax* syntax;
+  Symbol* old_object;
+  Symbol* new_object;
+  Map* symbol_map;
+} ClonedThreadLocalRetarget;
+
+static Symbol* MappedOrNewGuard(ClonedThreadLocalRetarget* retarget,
+                                Symbol* old_guard) {
+  Symbol* replacement = MapFindPointerKey(retarget->symbol_map, old_guard);
+  if (replacement != NULL) {
+    return replacement;
+  }
+  replacement = CloneBlockThreadLocalGuard(old_guard);
+  MapKeyValue kv;
+  kv.key.p = old_guard;
+  kv.value.p = replacement;
+  MapInsert(retarget->symbol_map, kv);
+  // A second clone pass sees the replacement already installed.
+  kv.key.p = replacement;
+  MapInsert(retarget->symbol_map, kv);
+  VectorAppend(&compiler->pending_cloned_tls_guards,
+               NewVariableDeclarationASTNode(replacement, NULL,
+                                             replacement->location));
+  return replacement;
+}
+
+static Symbol* MappedOrNewDtorThunk(ClonedThreadLocalRetarget* retarget,
+                                    Symbol* old_thunk) {
+  Symbol* replacement = MapFindPointerKey(retarget->symbol_map, old_thunk);
+  if (replacement != NULL) {
+    return replacement;
+  }
+  replacement =
+      RegisterCXXTlsBlockDtorThunk(retarget->syntax, retarget->new_object);
+  MapKeyValue kv;
+  kv.key.p = old_thunk;
+  kv.value.p = replacement;
+  MapInsert(retarget->symbol_map, kv);
+  kv.key.p = replacement;
+  MapInsert(retarget->symbol_map, kv);
+  return replacement;
+}
+
+static bool RetargetClonedThreadLocalIdentifier(ASTNode* node, void* data,
+                                                int child_id,
+                                                VisitorMode mode) {
+  (void)child_id;
+  if (mode != kVisitPreChildren || node == NULL ||
+      node->op != AST_OP(identifier)) {
+    return true;
+  }
+  ClonedThreadLocalRetarget* retarget = data;
+  IdentifierASTNode* id = (IdentifierASTNode*)node;
+  if (IsBlockThreadLocalGuard(id->symbol, retarget->old_object)) {
+    id->symbol = MappedOrNewGuard(retarget, id->symbol);
+  } else if (IsBlockThreadLocalDtorThunk(id->symbol, retarget->old_object)) {
+    id->symbol = MappedOrNewDtorThunk(retarget, id->symbol);
+  }
+  return true;
+}
+
+void RetargetClonedBlockThreadLocal(Syntax* syntax, ASTNode* initializer,
+                                    Symbol* old_object, Symbol* new_object,
+                                    Map* symbol_map) {
+  if (syntax == NULL || initializer == NULL || old_object == NULL ||
+      new_object == NULL || symbol_map == NULL) {
+    return;
+  }
+  ClonedThreadLocalRetarget retarget;
+  retarget.syntax = syntax;
+  retarget.old_object = old_object;
+  retarget.new_object = new_object;
+  retarget.symbol_map = symbol_map;
+  ASTNodeVisit(initializer, RetargetClonedThreadLocalIdentifier, 0, &retarget);
 }
 
 // Returns a statement calling the runtime to register `thunk` as the block

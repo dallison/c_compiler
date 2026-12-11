@@ -36,6 +36,9 @@
 #include "set.h"
 
 ASTNode* CloneTemplateFunctionBodyNode(ASTNode* node, void* data);
+static void RetargetClonedThreadLocalIfNeeded(
+    TemplateFunctionBodyClone* clone, VariableDeclarationASTNode* decl,
+    Symbol* old_symbol, Symbol* replacement);
 static void InstantiateClonedFunctionTemplateCall(TemplateFunctionBodyClone* clone,
                                                   ASTNode* node);
 static bool TypeHasDependentDecltype(TypeRecord* type);
@@ -1393,6 +1396,19 @@ static void FoldClonedLocalArrayBounds(TemplateFunctionBodyClone* clone,
   TypeRecordCalculateSize(type);
 }
 
+static void RetargetClonedThreadLocalIfNeeded(
+    TemplateFunctionBodyClone* clone, VariableDeclarationASTNode* decl,
+    Symbol* old_symbol, Symbol* replacement) {
+  if (clone == NULL || decl == NULL || replacement == NULL ||
+      old_symbol == NULL || !replacement->flags.is_local ||
+      !StorageIs(replacement->storage, STO(thread)) ||
+      decl->initializer == NULL) {
+    return;
+  }
+  RetargetClonedBlockThreadLocal(clone->parser->syntax, decl->initializer,
+                                 old_symbol, replacement, &clone->symbol_map);
+}
+
 static void CloneTemplateLocalDeclarationSymbol(TemplateFunctionBodyClone* clone,
                                                 ASTNode* node) {
   if (node->op != AST_OP(vardecl)) {
@@ -1431,6 +1447,7 @@ static void CloneTemplateLocalDeclarationSymbol(TemplateFunctionBodyClone* clone
       ASTNodeVisit(decl->initializer, ClearAnalyzedFlagVisitor, 0, NULL);
       node->flags &= ~kASTAnalyzed;
     }
+    RetargetClonedThreadLocalIfNeeded(clone, decl, old_symbol, existing);
     return;
   }
 
@@ -1514,6 +1531,7 @@ static void CloneTemplateLocalDeclarationSymbol(TemplateFunctionBodyClone* clone
   ASTNodeSetType(node, replacement->type);
   if (!ctad_ok) {
     node->flags &= ~kASTAnalyzed;
+    RetargetClonedThreadLocalIfNeeded(clone, decl, old_symbol, replacement);
     return;
   }
   ExpandClonedLocalDirectInitializerPack(clone, decl, replacement);
@@ -1540,6 +1558,7 @@ static void CloneTemplateLocalDeclarationSymbol(TemplateFunctionBodyClone* clone
     ASTNodeVisit(decl->initializer, ClearAnalyzedFlagVisitor, 0, NULL);
     node->flags &= ~kASTAnalyzed;
   }
+  RetargetClonedThreadLocalIfNeeded(clone, decl, old_symbol, replacement);
 }
 
 /* Clone a compiler temporary whose type was template-dependent: substitute its
@@ -6013,7 +6032,7 @@ static bool BodyCloneTypeWasVisited(Vector* visited_types, TypeRecord* type) {
   return false;
 }
 
-/* A body local cloned for this instantiation, or a static data member of the
+/* A body local cloned for this instantiation, or a static member of the
  * class template that the instantiated owner provides. */
 static Symbol* ClonedBodySymbolFor(ASTNode* node,
                                    TemplateFunctionBodyClone* clone) {
@@ -6022,8 +6041,12 @@ static Symbol* ClonedBodySymbolFor(ASTNode* node,
   }
   Symbol* source = ((IdentifierASTNode*)node)->symbol;
   Symbol* replacement = MapFindPointerKey(&clone->symbol_map, source);
-  if (replacement == NULL && source != NULL &&
-      SymbolExtraOf(source)->static_data_member_class != NULL) {
+  bool owner_member =
+      source != NULL &&
+      (SymbolExtraOf(source)->static_data_member_class != NULL ||
+       (source->type != NULL && TypeIsFunction(source->type) &&
+        source->type->info.function.cxx_member_owner != NULL));
+  if (replacement == NULL && owner_member) {
     replacement = FindClonedOwnerMemberSymbol(clone, source);
     if (replacement == source) {
       replacement = NULL;
@@ -6038,7 +6061,9 @@ static bool NodeNamesClonedBodySymbol(ASTNode* node, void* data) {
 
 static bool NodeNamesUnvaluedClonedBodySymbol(ASTNode* node, void* data) {
   Symbol* replacement = ClonedBodySymbolFor(node, data);
-  return replacement != NULL && !replacement->flags.value_set;
+  return replacement != NULL &&
+         (replacement->type == NULL || !TypeIsFunction(replacement->type)) &&
+         !replacement->flags.value_set;
 }
 
 static bool RewriteClonedBodySymbolVisitor(ASTNode* node, void* data,
@@ -7723,6 +7748,11 @@ static ASTNode* SubstituteIdentifierExplicitTemplateArguments(
       }
       if (id->symbol != NULL &&
           SymbolExtraOf(id->symbol)->variable_template != NULL &&
+          !TemplateArgumentVectorContainsTemplateParameter(concrete_args)) {
+        node->flags &= ~kASTAnalyzed;
+      }
+      if (id->symbol != NULL &&
+          SymbolExtraOf(id->symbol)->variable_template != NULL &&
           !TemplateArgumentVectorContainsTemplateParameter(concrete_args) &&
           (node->flags & kASTNeedAddress) == 0 &&
           (node->parent == NULL || node->parent->op != AST_OP(address))) {
@@ -7762,6 +7792,7 @@ static ASTNode* SubstituteIdentifierExplicitTemplateArguments(
           }
         } else {
           TypeRecordDelete(concrete_type);
+          node->flags &= ~kASTAnalyzed;
         }
       }
       if (id->symbol != NULL && TypeIsFunction(id->symbol->type) &&
