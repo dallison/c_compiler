@@ -99,6 +99,35 @@ struct daveos_thread_create {
  * and recreates its publisher. A socket updates both directions. The
  * struct comes back with the applied values. */
 #define DAVEOS_SYS_PIPE_GEOMETRY (DAVEOS_SYS_BASE + 65)
+/* x0 = size, x1 = flags. Contiguous pinned DMA buffer fd. */
+#define DAVEOS_SYS_PMEM_CREATE (DAVEOS_SYS_BASE + 66)
+/* x0 = fd, x1 = DaveOsPmemInfo*. */
+#define DAVEOS_SYS_PMEM_INFO (DAVEOS_SYS_BASE + 67)
+/* x0 = fd, x1 = op, x2 = offset, x3 = length. */
+#define DAVEOS_SYS_PMEM_SYNC (DAVEOS_SYS_BASE + 68)
+
+#ifndef DAVEOS_PMEM_INFO_STRUCT
+#define DAVEOS_PMEM_INFO_STRUCT
+struct DaveOsPmemInfo {
+  unsigned long long phys;
+  unsigned long long size;
+  unsigned long long flags;
+};
+#endif
+
+#ifndef DAVEOS_PMEM_CLOEXEC
+#define DAVEOS_PMEM_CLOEXEC 0x80000u
+#endif
+#ifndef DAVEOS_PMEM_SYNC_CLEAN
+#define DAVEOS_PMEM_SYNC_CLEAN 1
+#endif
+#ifndef DAVEOS_PMEM_SYNC_INVAL
+#define DAVEOS_PMEM_SYNC_INVAL 2
+#endif
+#ifndef DAVEOS_PMEM_SYNC_FLUSH
+#define DAVEOS_PMEM_SYNC_FLUSH 3
+#endif
+
 #define DAVEOS_SYS_MONOTONIC_TIME (DAVEOS_SYS_BASE + 37)
 #define DAVEOS_SYS_REALTIME_TIME (DAVEOS_SYS_BASE + 38)
 #define DAVEOS_SYS_STATFS (DAVEOS_SYS_BASE + 39)

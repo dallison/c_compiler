@@ -417,6 +417,19 @@ int eventfd(unsigned int initval, int flags) {
   return Fail(syscall(SYS_eventfd2, (long)initval, flags));
 }
 
+int pmem_create(size_t size, unsigned flags) {
+  return Fail(syscall(DAVEOS_SYS_PMEM_CREATE, (long)size, (long)flags));
+}
+
+int pmem_info(int fd, struct DaveOsPmemInfo* info) {
+  return Fail(syscall(DAVEOS_SYS_PMEM_INFO, (long)fd, (long)(uintptr_t)info));
+}
+
+int pmem_sync(int fd, int op, size_t offset, size_t length) {
+  return Fail(syscall(DAVEOS_SYS_PMEM_SYNC, (long)fd, (long)op, (long)offset,
+                      (long)length));
+}
+
 int timerfd_create(int clockid, int flags) {
   return Fail(syscall(SYS_timerfd_create, clockid, flags));
 }
