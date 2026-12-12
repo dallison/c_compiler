@@ -28,6 +28,18 @@ struct winsize {
 #ifndef FIONBIO
 #define FIONBIO 0x5421
 #endif
+#ifndef BLKRRPART
+#define BLKRRPART 0x125f
+#endif
+#ifndef BLKFLSBUF
+#define BLKFLSBUF 0x1261
+#endif
+#ifndef BLKSSZGET
+#define BLKSSZGET 0x1268
+#endif
+#ifndef BLKGETSIZE64
+#define BLKGETSIZE64 0x80081272
+#endif
 
 #ifdef __cplusplus
 extern "C" {
