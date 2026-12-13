@@ -49,7 +49,10 @@ typedef int sig_atomic_t;
 #define SIGIO 29
 #define SIGPOLL SIGIO
 #define SIGPWR 30
-/* 31 is reserved for libc mq SIGEV_THREAD (MQ_NOTE_SIG); not SIGSYS. */
+/* 31 is reserved for libc mq SIGEV_THREAD (MQ_NOTE_SIG) and 64 (SIGRTMAX) for
+ * libc timer SIGEV_THREAD (TIMER_NOTE_SIG); neither is SIGSYS. */
+#define SIGRTMIN 32
+#define SIGRTMAX 64
 #else
 #define SIGABRT 1
 #define SIGFPE 2

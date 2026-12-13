@@ -23,7 +23,7 @@ enum {
 };
 
 #ifndef DAVECC_SPAWN_NSIG
-#define DAVECC_SPAWN_NSIG 32
+#define DAVECC_SPAWN_NSIG 65
 #endif
 
 static int actions_grow(posix_spawn_file_actions_t* fa) {

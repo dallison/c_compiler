@@ -1521,7 +1521,7 @@ int mq_setattr(mqd_t mqdes, const struct mq_attr* newattr,
 
 /* One process-wide SIGEV_THREAD target. Signal 31 stays blocked so the
  * default action cannot kill the process; a helper sigwaits and starts
- * the notify function. timer_create still rejects SIGEV_THREAD. */
+ * the notify function. timer_create uses the same pattern on signal 64. */
 #define MQ_NOTE_SIG 31
 
 struct MqNoteJob {

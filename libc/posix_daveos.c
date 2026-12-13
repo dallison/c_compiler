@@ -66,25 +66,17 @@ static long FailErrno(long result) {
   return -1;
 }
 
-/* POSIX sigset bit (sig-1) <-> DaveOS mask bit (sig). */
-static unsigned SigsetToDave(sigset_t set) {
-  unsigned mask = 0;
-  for (int sig = 1; sig < 32; sig++) {
-    if ((set & ((sigset_t)1 << (sig - 1))) != 0) {
-      mask |= 1u << sig;
-    }
-  }
-  return mask;
+/*
+ * POSIX sigset_t and the DaveOS kernel mask share the same layout: bit (sig-1)
+ * represents signal sig, and both are 64 bits wide (signals 1..64). The
+ * conversions are therefore identity casts.
+ */
+static unsigned long long SigsetToDave(sigset_t set) {
+  return (unsigned long long)set;
 }
 
-static sigset_t DaveToSigset(unsigned mask) {
-  sigset_t set = 0;
-  for (int sig = 1; sig < 32; sig++) {
-    if ((mask & (1u << sig)) != 0) {
-      set |= (sigset_t)1 << (sig - 1);
-    }
-  }
-  return set;
+static sigset_t DaveToSigset(unsigned long long mask) {
+  return (sigset_t)mask;
 }
 
 pid_t fork(void) {
@@ -251,12 +243,11 @@ long ptrace(int request, pid_t pid, void* addr, void* data) {
 
 int sigaction(int signal_number, const struct sigaction* action,
               struct sigaction* old_action) {
-  /* DaveOS supports signals 1..31 (DAVEOS_NSIG=32). Libc NSIG is 65 to match
-   * Linux headers; StageZero resets 1..NSIG-1 and ignores EINVAL. Map
-   * out-of-range / uncatchable signals to EINVAL so the child does not
-   * _exit(1) before the startup-pipe write (seen as "Process … failed to
-   * start"). */
-  if (signal_number < 1 || signal_number >= 32 || signal_number == SIGKILL ||
+  /* DaveOS supports signals 1..64 (DAVEOS_NSIG=65), including the realtime
+   * range SIGRTMIN..SIGRTMAX. Map out-of-range / uncatchable signals to EINVAL
+   * so the child does not _exit(1) before the startup-pipe write (seen as
+   * "Process … failed to start"). */
+  if (signal_number < 1 || signal_number >= 65 || signal_number == SIGKILL ||
       signal_number == SIGSTOP) {
     errno = EINVAL;
     return -1;
@@ -286,8 +277,8 @@ int sigaction(int signal_number, const struct sigaction* action,
 }
 
 int pthread_sigmask(int how, const sigset_t* set, sigset_t* oldset) {
-  unsigned neu = set != NULL ? SigsetToDave(*set) : 0;
-  unsigned old = 0;
+  unsigned long long neu = set != NULL ? SigsetToDave(*set) : 0;
+  unsigned long long old = 0;
   long result = syscall(SYS_rt_sigprocmask, how,
                         set != NULL ? &neu : (void*)0,
                         oldset != NULL ? &old : (void*)0);
@@ -321,7 +312,7 @@ int sigsuspend(const sigset_t* mask) {
     errno = EFAULT;
     return -1;
   }
-  unsigned neu = SigsetToDave(*mask);
+  unsigned long long neu = SigsetToDave(*mask);
   return Fail(syscall(SYS_rt_sigsuspend, &neu, sizeof(neu)));
 }
 
@@ -330,7 +321,7 @@ int sigpending(sigset_t* set) {
     errno = EFAULT;
     return -1;
   }
-  unsigned pend = 0;
+  unsigned long long pend = 0;
   long result = syscall(SYS_rt_sigpending, &pend, sizeof(pend));
   if (result < 0) {
     return Fail(result);
@@ -345,7 +336,7 @@ int sigtimedwait(const sigset_t* set, siginfo_t* info,
     errno = EFAULT;
     return -1;
   }
-  unsigned watch = SigsetToDave(*set);
+  unsigned long long watch = SigsetToDave(*set);
   return Fail(syscall(SYS_rt_sigtimedwait, &watch, info, timeout, sizeof(watch)));
 }
 
@@ -396,8 +387,156 @@ int setitimer(int which, const struct itimerval* neu, struct itimerval* old) {
   return Fail(syscall(SYS_setitimer, which, neu, old));
 }
 
+/*
+ * timer_create(SIGEV_THREAD) is implemented in libc, mirroring mq_notify.
+ * Signal 64 (TIMER_NOTE_SIG, the top realtime signal) stays blocked so its
+ * default action cannot kill the process; a single detached helper sigwaits on
+ * it and starts the notify function on its own detached thread for each
+ * delivery. The kernel only ever sees SIGEV_SIGNAL, so it can keep rejecting
+ * raw SIGEV_THREAD. si_value carries the slot index back to the waiter.
+ */
+#define TIMER_NOTE_SIG 64
+#define TIMER_NOTE_MAX 4
+
+struct TimerNote {
+  void (*fn)(union sigval);
+  union sigval value;
+  timer_t id;
+  int used;
+};
+
+static struct TimerNote timer_notes[TIMER_NOTE_MAX];
+static int timer_notes_lock;
+static int timer_note_started;
+
+static void TimerNoteLock(void) {
+  int expected = 0;
+  while (!__atomic_compare_exchange_n(&timer_notes_lock, &expected, 1, 0,
+                                      __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+    expected = 0;
+  }
+}
+
+static void TimerNoteUnlock(void) {
+  __atomic_store_n(&timer_notes_lock, 0, __ATOMIC_RELEASE);
+}
+
+struct TimerNoteJob {
+  void (*fn)(union sigval);
+  union sigval value;
+};
+
+static void* TimerNoteRun(void* arg) {
+  struct TimerNoteJob* job = (struct TimerNoteJob*)arg;
+  job->fn(job->value);
+  free(job);
+  return NULL;
+}
+
+static void* TimerNoteWaiter(void* unused) {
+  sigset_t set;
+  (void)unused;
+  sigemptyset(&set);
+  sigaddset(&set, TIMER_NOTE_SIG);
+  for (;;) {
+    siginfo_t info;
+    struct TimerNoteJob* job;
+    pthread_t thread;
+    int idx;
+    memset(&info, 0, sizeof(info));
+    /* Block forever on the note signal; si_value carries the slot index. */
+    if (sigtimedwait(&set, &info, NULL) != TIMER_NOTE_SIG) continue;
+    idx = (int)info.si_value;
+    if (idx < 0 || idx >= TIMER_NOTE_MAX) continue;
+    job = (struct TimerNoteJob*)malloc(sizeof(*job));
+    if (job == NULL) continue;
+    TimerNoteLock();
+    if (!timer_notes[idx].used || timer_notes[idx].fn == NULL) {
+      TimerNoteUnlock();
+      free(job);
+      continue;
+    }
+    job->fn = timer_notes[idx].fn;
+    job->value = timer_notes[idx].value;
+    TimerNoteUnlock();
+    if (pthread_create(&thread, NULL, TimerNoteRun, job) != 0) {
+      free(job);
+      continue;
+    }
+    pthread_detach(thread);
+  }
+  return NULL;
+}
+
 int timer_create(clockid_t clockid, struct sigevent* sevp, timer_t* timerid) {
-  return Fail(syscall(SYS_timer_create, clockid, sevp, timerid));
+  struct sigevent sev;
+  sigset_t block;
+  pthread_t thread;
+  int idx = -1;
+  int i;
+  int rc;
+
+  if (sevp == NULL || sevp->sigev_notify != SIGEV_THREAD) {
+    return Fail(syscall(SYS_timer_create, clockid, sevp, timerid));
+  }
+  if (sevp->sigev_notify_function == NULL || timerid == NULL) {
+    errno = EINVAL;
+    return -1;
+  }
+
+  TimerNoteLock();
+  for (i = 0; i < TIMER_NOTE_MAX; i++) {
+    if (!timer_notes[i].used) {
+      idx = i;
+      timer_notes[i].used = 1;
+      timer_notes[i].fn = sevp->sigev_notify_function;
+      timer_notes[i].value = sevp->sigev_value;
+      timer_notes[i].id = -1;
+      break;
+    }
+  }
+  TimerNoteUnlock();
+  if (idx < 0) {
+    errno = EAGAIN;
+    return -1;
+  }
+
+  sigemptyset(&block);
+  sigaddset(&block, TIMER_NOTE_SIG);
+  if (pthread_sigmask(SIG_BLOCK, &block, NULL) != 0) {
+    TimerNoteLock();
+    timer_notes[idx].used = 0;
+    TimerNoteUnlock();
+    return -1;
+  }
+  if (!timer_note_started) {
+    if (pthread_create(&thread, NULL, TimerNoteWaiter, NULL) != 0) {
+      TimerNoteLock();
+      timer_notes[idx].used = 0;
+      TimerNoteUnlock();
+      errno = EAGAIN;
+      return -1;
+    }
+    pthread_detach(thread);
+    timer_note_started = 1;
+  }
+
+  /* The kernel delivers SIGEV_SIGNAL signal 64 with si_value = slot index. */
+  memset(&sev, 0, sizeof(sev));
+  sev.sigev_notify = SIGEV_SIGNAL;
+  sev.sigev_signo = TIMER_NOTE_SIG;
+  sev.sigev_value.sival_int = idx;
+  rc = Fail(syscall(SYS_timer_create, clockid, &sev, timerid));
+  if (rc != 0) {
+    TimerNoteLock();
+    timer_notes[idx].used = 0;
+    TimerNoteUnlock();
+    return rc;
+  }
+  TimerNoteLock();
+  timer_notes[idx].id = *timerid;
+  TimerNoteUnlock();
+  return 0;
 }
 
 int timer_settime(timer_t timerid, int flags, const struct itimerspec* neu,
@@ -410,7 +549,18 @@ int timer_gettime(timer_t timerid, struct itimerspec* curr) {
 }
 
 int timer_delete(timer_t timerid) {
-  return Fail(syscall(SYS_timer_delete, timerid));
+  int rc = Fail(syscall(SYS_timer_delete, timerid));
+  int i;
+  /* Release a SIGEV_THREAD notify slot that referenced this timer. */
+  TimerNoteLock();
+  for (i = 0; i < TIMER_NOTE_MAX; i++) {
+    if (timer_notes[i].used && timer_notes[i].id == timerid) {
+      timer_notes[i].used = 0;
+      timer_notes[i].fn = NULL;
+    }
+  }
+  TimerNoteUnlock();
+  return rc;
 }
 
 int eventfd(unsigned int initval, int flags) {
