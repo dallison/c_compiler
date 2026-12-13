@@ -1279,10 +1279,16 @@ long sysconf(int name) {
       return 4096;
     case _SC_RTSIG_MAX:
       return 0;
-    case _SC_SIGQUEUE_MAX:
-      return 0;
+    case _SC_SIGQUEUE_MAX: {
+      struct rlimit lim;
+      if (getrlimit(RLIMIT_SIGPENDING, &lim) == 0 &&
+          lim.rlim_cur != RLIM_INFINITY) {
+        return (long)lim.rlim_cur;
+      }
+      return 2048;
+    }
     case _SC_TIMER_MAX:
-      return 64;
+      return 32767;
     case _SC_BC_BASE_MAX:
       return 99;
     case _SC_BC_DIM_MAX:
