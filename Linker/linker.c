@@ -1225,6 +1225,8 @@ static void GroupSections(Linker* linker, int32_t section_type,
   Map section_map;
   MapInitForStringKeys(&section_map);
   Vector owned_keys = {0};
+  Vector startup = {0};
+  Vector* text = NULL;
 
   // Build a map of section name vs vectors of pointers to ELFReaderSections
   // with the type given.  A traversal will be in alphabetic order by
@@ -1270,9 +1272,22 @@ static void GroupSections(Linker* linker, int32_t section_type,
         MapInsert(&section_map, kv);
       }
       StringDestruct(&lookup);
-      VectorAppend(result_vec, section);
+      if (section_type == SHT(progbits) &&
+          StringEqual(&section->name, ".text.startup.davecc")) {
+        text = result_vec;
+        VectorAppend(&startup, section);
+      } else {
+        VectorAppend(result_vec, section);
+      }
     }
   }
+
+  // Append initializer code to .text before computing padding and addresses.
+  // Leave entry code at the front and .init_array order/priority untouched.
+  for (size_t i = 0; i < startup.length; ++i) {
+    VectorAppend(text, startup.value.p[i]);
+  }
+  VectorDestruct(&startup);
 
   if (linker->print_sections) {
     PrintSectionMap(&section_map);

@@ -1280,16 +1280,63 @@ static void AddSymbolListToDynamicSymbolTable(void* entry, void* data) {
           StringEqual(&sym->name, "_GLOBAL_OFFSET_TABLE_")))) {
       continue;
     }
-    // Add symbol name to string table, getting offset.
-    ELF_Word name = (ELF_Word)info->dynstr->length;
-    BufferAppend(info->dynstr, sym->name.value, sym->name.length+1);
-    
     DynamicSymbolFixup* fixup = malloc(sizeof(*fixup));
-    fixup->name_offset = name;
+    fixup->name_offset = 0;
     fixup->symbol = sym;
     fixup->hash = DynamicLoaderGNUHash(sym->name.value);
     VectorAppend(info->fixups, fixup);
     BufferAddSpace(info->dynsym, info->symbol_size);
+  }
+}
+
+static void AppendDynamicName(Buffer* strings, DynamicSymbolFixup* fixup) {
+  // Zero is reserved for the null symbol, so it also marks pending names.
+  if (fixup->name_offset != 0) {
+    return;
+  }
+  const String* name = &fixup->symbol->name;
+  fixup->name_offset = (ELF_Word)strings->length;
+  BufferAppend(strings, name->value, name->length + 1);
+}
+
+// Keep the names used during relocation on the first few .dynstr pages.
+// GNU hash dictates .dynsym order, but not where each st_name points.
+static void PackDynamicNames(Linker* linker, DynamicSymbolTableInfo* info,
+                             size_t first_def_index) {
+  Vector* fixups = info->fixups;
+  for (size_t i = 1; i < fixups->length; ++i) {
+    DynamicSymbolFixup* fixup = fixups->value.p[i];
+    fixup->symbol->dynamic_index = (int)i;
+    if (i < first_def_index) {
+      AppendDynamicName(info->dynstr, fixup);
+    }
+  }
+
+  // A dependency may refer back to the main image, including when it has
+  // its own definition. Walk each dependency once, not once per export.
+  for (size_t i = 0; i < linker->dynamic_libraries.length; ++i) {
+    LoadedDynamicLibrary* lib = linker->dynamic_libraries.value.p[i];
+    int64_t size = DynamicLoaderFindDynamicSectionOffsetEntry(lib, DT(strsz));
+    uintptr_t start = (uintptr_t)lib->dynstr - (uintptr_t)lib->addr;
+    if (size <= 0 || !lib->dynsym || start > lib->length ||
+        (uint64_t)size > lib->length - start) {
+      continue;
+    }
+    for (int64_t j = 1; j < lib->num_dynamic_symbols; ++j) {
+      ELF_Word offset = lib->dynsym[j].name;
+      if (!offset || offset >= size ||
+          !memchr(lib->dynstr + offset, 0, (size_t)size - offset)) {
+        continue;
+      }
+      LinkerSymbol* sym = LinkerFindSymbol(&linker->global_symbol_table,
+                                           lib->dynstr + offset);
+      if (sym && sym->dynamic_index > 0) {
+        AppendDynamicName(info->dynstr, fixups->value.p[sym->dynamic_index]);
+      }
+    }
+  }
+  for (size_t i = first_def_index; i < fixups->length; ++i) {
+    AppendDynamicName(info->dynstr, fixups->value.p[i]);
   }
 }
 
@@ -1510,10 +1557,6 @@ void DynamicLinkerFixupDynamicSymbolTable(Linker* linker, Buffer* dynsym,
       };
       memcpy(destination, &out, sizeof(out));
     }
-    
-    // Set the index into the dynamic symbol table in the LinkerSymbol.
-    // This is used by the dynamic relocations.
-    sym->dynamic_index = (int)index;
   }
 }
 
@@ -1612,8 +1655,8 @@ static void AddDynamicSymbolTable(Linker* linker) {
   NewDynamicLinkerGroup(linker, symtab,
                         &linker->code_segment);
 
-  // Traverse the global symbol table, adding all symbols to the dynamic
-  // symbol and string tables.
+  // Collect dynamic symbols first. Their string offsets depend on the
+  // final order, not the global hash table's traversal order.
   DynamicSymbolTableInfo info = {
     .dynsym = &symtab_contents->data.buffered,
     .dynstr = &strtab_contents->data.buffered,
@@ -1657,7 +1700,9 @@ static void AddDynamicSymbolTable(Linker* linker) {
   
   // Sort the symbol table by hash buckets.
   size_t first_def_index = SortDynamicSymbolTable(info.fixups);
-  
+
+  PackDynamicNames(linker, &info, first_def_index);
+
   // Create the GNU hash table section and group.
   CreateGNUHashTable(linker, info.fixups, hashtable, first_def_index);
   

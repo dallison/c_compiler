@@ -797,23 +797,32 @@ static bool FindDynamicSection(LoadedDynamicLibrary* lib,
 
 // Find the GNU Hash table in the dynamic section.  It is most likely
 // that it exists but it might not.
-static void FindHashTable(LoadedDynamicLibrary* lib) {
+static void FindHashTable(LoadedDynamicLibrary* lib, bool whole_file) {
   lib->gnu_hash = DynamicLoaderFindDynamicSectionAddressEntry(lib,
                                                               DT(gnu_hash));
-  if (lib->gnu_hash == NULL) {
-    // There is no GNU_HASH (and we don't support the old DT_HASH format)
-    // so we will need to do a linear search for symbols.  But first we
-    // need to figure out how many symbols there are.  Unfortunately, the
-    // ELF designers seem to have forgotten to add that to the DYNAMIC
-    // section so the only way to know is to look at the section header
-    // for the SHT(dynsym) and divide its size by the entry size.
-    for (int i = 0; i < lib->header->shnum; i++) {
-      const ELFSectionHeader* section = &lib->section_headers[i];
-      if (section->type == SHT(dynsym)) {
-        lib->num_dynamic_symbols = section->size / section->entsize;
-        break;
-      }
+  if (!whole_file && lib->gnu_hash != NULL) {
+    return;
+  }
+  // The linker enumerates dependency names even when lookups use GNU hash.
+  // DT_SYMTAB has no count; use the matching section when available.
+  if (lib->header->shoff > lib->length ||
+      lib->header->shnum >
+          (lib->length - lib->header->shoff) / sizeof(ELFSectionHeader)) {
+    return;
+  }
+  for (int i = 0; i < lib->header->shnum; i++) {
+    const ELFSectionHeader* section = &lib->section_headers[i];
+    if (section->type != SHT(dynsym) || section->entsize != sizeof(ELFSymbol)) {
+      continue;
     }
+    if (whole_file && (section->offset > lib->length ||
+                       section->size > lib->length - section->offset ||
+                       (const char*)lib->addr + section->offset !=
+                           (const char*)lib->dynsym)) {
+      continue;
+    }
+    lib->num_dynamic_symbols = section->size / section->entsize;
+    break;
   }
 }
 
@@ -1322,7 +1331,7 @@ bool LoadedDynamicLibraryLoad(LoadedDynamicLibrary* lib,
 
     // Find the symbol hash table.  It is most likely that it is
     // present.
-    FindHashTable(lib);
+    FindHashTable(lib, load_address == 0);
   }
   
   // Build runtime paths from DT_RPATH or DT_RUNPATH.

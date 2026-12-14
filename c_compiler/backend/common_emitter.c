@@ -68,10 +68,22 @@ FILE* EmitAssemblyFile(String* src_file, String* asm_file) {
 }
 
 
+// Keep the per-TU C++ initialization routines together on demand-paged
+// DaveOS. Explicit function sections retain their individual GC units.
+static bool IsDaveOSInitializer(const char* name) {
+  static const char prefix[] = "__davecc_cxx_global_init";
+  return compiler && !compiler->function_sections && name &&
+         CompilerTargetTripleIsDaveOS(&compiler->target_triple) &&
+         strncmp(name, prefix, sizeof(prefix) - 1) == 0 &&
+         (name[sizeof(prefix) - 1] == '\0' || name[sizeof(prefix) - 1] == '_');
+}
+
 void EmitFunctionSection(FILE* fp, const char* func_name) {
   if (compiler != NULL && compiler->function_sections && func_name != NULL &&
       func_name[0] != '\0') {
     fprintf(fp, "\t.section \".text.%s\", \"ax\", @progbits\n", func_name);
+  } else if (IsDaveOSInitializer(func_name)) {
+    fprintf(fp, "\t.section \".text.startup.davecc\", \"ax\", @progbits\n");
   } else {
     fprintf(fp, "\t.text\n");
   }
@@ -85,7 +97,9 @@ void EmitFunctionSectionToModule(AsmModule* module, const char* func_name) {
     AsmModuleSection(module, name, SHT(progbits),
                      SHF(alloc) | SHF(execinstr), compiler->alignment);
   } else {
-    AsmModuleSection(module, ".text", SHT(progbits),
+    const char* section = IsDaveOSInitializer(func_name)
+                              ? ".text.startup.davecc" : ".text";
+    AsmModuleSection(module, section, SHT(progbits),
                      SHF(alloc) | SHF(execinstr), compiler->alignment);
   }
 }
