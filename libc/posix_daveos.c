@@ -1232,7 +1232,7 @@ static long sysconf_meminfo(int which) {
 long sysconf(int name) {
   switch (name) {
     case _SC_ARG_MAX:
-      return 131072; /* 128 KiB; matches exec string budget in practice */
+      return 2097152; /* 2 MiB; matches kernel exec argv+env budget */
     case _SC_CHILD_MAX:
       return sysconf_rlimit_soft(RLIMIT_NPROC, DAVEOS_PID_MAX_DEFAULT);
     case _SC_CLK_TCK:
