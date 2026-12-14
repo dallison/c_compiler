@@ -43,7 +43,7 @@
 #define SO_LINGER 13
 #define SO_NOSIGPIPE 0x1022
 #define SO_PEERCRED 17
-#define SOMAXCONN 128
+#define SOMAXCONN 4096
 
 struct linger {
   int l_onoff;
