@@ -105,6 +105,8 @@ struct daveos_thread_create {
 #define DAVEOS_SYS_PMEM_INFO (DAVEOS_SYS_BASE + 67)
 /* x0 = fd, x1 = op, x2 = offset, x3 = length. */
 #define DAVEOS_SYS_PMEM_SYNC (DAVEOS_SYS_BASE + 68)
+/* x0 = ssid user pointer, x1 = psk user pointer. WPA2-PSK join on wlan0. */
+#define DAVEOS_SYS_WLAN_JOIN (DAVEOS_SYS_BASE + 69)
 
 #ifndef DAVEOS_PMEM_INFO_STRUCT
 #define DAVEOS_PMEM_INFO_STRUCT
@@ -230,6 +232,7 @@ int init_module(const char* path);
 int delete_module(const char* name);
 int daveos_netif(int op, struct daveos_netif* nif);
 int daveos_netif6(int op, struct daveos_netif6* nif);
+int daveos_wlan_join(const char* ssid, const char* psk);
 int daveos_ping(unsigned addr, unsigned timeout_ms);
 int daveos_ping6(const unsigned char addr[16], unsigned timeout_ms);
 /* Copy up to |max| AF_INET socket rows; returns count or -1. */
@@ -271,6 +274,8 @@ struct DaveOsTermios {
   unsigned int c_cflag;
   unsigned int c_lflag;
   unsigned char c_cc[32];
+  unsigned int c_ispeed;
+  unsigned int c_ospeed;
 };
 #endif
 

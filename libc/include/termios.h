@@ -164,6 +164,8 @@ struct termios {
   tcflag_t c_cflag;
   tcflag_t c_lflag;
   cc_t c_cc[NCCS];
+  speed_t c_ispeed;
+  speed_t c_ospeed;
 };
 
 #define ECHO 0000010
@@ -204,6 +206,26 @@ struct termios {
 #define CREAD 0000200
 #define PARENB 0000400
 
+#define B0 0
+#define B50 50
+#define B75 75
+#define B110 110
+#define B134 134
+#define B150 150
+#define B200 200
+#define B300 300
+#define B600 600
+#define B1200 1200
+#define B1800 1800
+#define B2400 2400
+#define B4800 4800
+#define B9600 9600
+#define B19200 19200
+#define B38400 38400
+#define B57600 57600
+#define B115200 115200
+#define B230400 230400
+
 /* tcsetattr() optional_actions (Linux UAPI). */
 #define TCSANOW 0
 #define TCSADRAIN 1
@@ -213,6 +235,11 @@ struct termios {
 extern "C" {
 #endif
 
+speed_t cfgetispeed(const struct termios* termios_p);
+speed_t cfgetospeed(const struct termios* termios_p);
+int cfsetispeed(struct termios* termios_p, speed_t speed);
+int cfsetospeed(struct termios* termios_p, speed_t speed);
+int cfsetspeed(struct termios* termios_p, speed_t speed);
 void cfmakeraw(struct termios* termios);
 int tcgetattr(int fd, struct termios* termios);
 int tcsetattr(int fd, int actions, const struct termios* termios);

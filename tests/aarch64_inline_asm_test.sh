@@ -67,6 +67,15 @@ run_optimized_case multiply_by_15 \
   '  return x * 15 == 105 ? 0 : 1;' \
   '}'
 
+# Register outputs overwrite their C lvalues even without a "memory" clobber.
+run_optimized_case output_replaces_initializer \
+  'int main(void) {' \
+  '  unsigned long x = 0, y = 7;' \
+  '  __asm__ volatile ("mov %0, #0x1005" : "=r"(x));' \
+  '  __asm__ volatile ("add %0, %0, #35" : "+r"(y));' \
+  '  return (x & 4) && (x & 4096) && y == 42 ? 0 : 1;' \
+  '}'
+
 bad="$WORK/bad.c"
 printf '%s\n' \
   'int main(void) {' \

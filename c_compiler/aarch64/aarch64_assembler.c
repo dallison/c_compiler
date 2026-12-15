@@ -1507,20 +1507,29 @@ static void AssembleDivide(AARCH64Assembler* assembler, int unsigned_divide) {
       (rn.num << 5) | rd.num);
 }
 
-static void AssembleShiftVariable(AARCH64Assembler* assembler, int shift_op) {
-  Register rd = GetRegister(assembler);
-  NeedComma(assembler);
-  Register rn = GetRegister(assembler);
-  NeedComma(assembler);
+static void AssembleShiftRegister(AARCH64Assembler* assembler, int shift_op,
+                                  Register rd, Register rn) {
   Register rm = GetRegister(assembler);
   if (!CheckRegWidths(assembler, &rd, &rn) ||
       !CheckRegWidths(assembler, &rd, &rm)) {
+    return;
+  }
+  if (rd.fp_or_simd || rd.is_sp || rn.is_sp || rm.is_sp) {
+    AssemblerError(&ASM, "Expected general-purpose shift registers");
     return;
   }
   AssemblerEmitWord(
       &ASM, ASMO.current_section,
       ((rd.kind == kX) << 31) | (0xd6 << 21) | (rm.num << 16) |
       (shift_op << 10) | (rn.num << 5) | rd.num);
+}
+
+static void AssembleShiftVariable(AARCH64Assembler* assembler, int shift_op) {
+  Register rd = GetRegister(assembler);
+  NeedComma(assembler);
+  Register rn = GetRegister(assembler);
+  NeedComma(assembler);
+  AssembleShiftRegister(assembler, shift_op, rd, rn);
 }
 
 static void Assemble_lslv(AARCH64Assembler* assembler) {
@@ -1654,9 +1663,15 @@ static void AssembleShiftRight(AARCH64Assembler* assembler, int opc) {
 static void Assemble_lsl(AARCH64Assembler* assembler) {
   Register rd = GetRegister(assembler);
   NeedComma(assembler);
-  Register  rn = GetRegister(assembler);
-  CheckRegWidths(assembler, &rd, &rn);
+  Register rn = GetRegister(assembler);
   NeedComma(assembler);
+  // LSL with a register count is the preferred spelling of LSLV.
+  if (LexLookingAt(&ASM.lex, TOK(identifier)) &&
+      !LookingAtBareConstantImmediate(assembler)) {
+    AssembleShiftRegister(assembler, 8, rd, rn);
+    return;
+  }
+  CheckRegWidths(assembler, &rd, &rn);
   LexMatch(&ASM.lex, TOK(hash));
   bool is_64bit = rd.kind == kX;
   int64_t shift = AssemblerEvaluateExpression(&ASM);

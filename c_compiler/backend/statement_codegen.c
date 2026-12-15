@@ -3118,8 +3118,15 @@ static void GenerateAsm(Generator* gen, AsmASTNode* node) {
     AsmOperand* operand = node->outputs.value.p[i];
     int old_flags = operand->expr->flags;
     operand->expr->flags |= kASTNeedAddress;
-    VectorAppend(&inputs, GenerateExpression(gen, operand->expr));
+    IRNode* address = GenerateExpression(gen, operand->expr);
     operand->expr->flags = old_flags;
+    // The backend stores the output through this address, even for "=r".
+    // A bare variable has no addressof node to record the escape for SSA.
+    Symbol* symbol = IRGetVariableSymbol(address);
+    if (symbol != NULL) {
+      symbol->flags.address_taken = true;
+    }
+    VectorAppend(&inputs, address);
   }
   for (size_t i = 0; i < node->inputs.length; i++) {
     AsmOperand* operand = node->inputs.value.p[i];
@@ -3127,7 +3134,9 @@ static void GenerateAsm(Generator* gen, AsmASTNode* node) {
   }
   IRNode* asm_ir = GeneratorEmit(gen, NewIR(IR_OP(asm)));
   asm_ir->aux = node;
-  if (AsmASTNodeClobbersMemory(node)) {
+  // Output stores are implicit until machine lowering. Treat them as a
+  // memory effect so cached loads cannot cross the assignment.
+  if (node->outputs.length != 0 || AsmASTNodeClobbersMemory(node)) {
     asm_ir->flags |= kIRAsmMemoryClobber;
   }
   VectorAppend(&asm_ir->inputs, literal);

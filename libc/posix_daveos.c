@@ -856,6 +856,14 @@ int daveos_netif6(int op, struct daveos_netif6* nif) {
   return Fail(syscall(DAVEOS_SYS_NETIF6, op, nif));
 }
 
+int daveos_wlan_join(const char* ssid, const char* psk) {
+  if (ssid == NULL || psk == NULL) {
+    errno = EINVAL;
+    return -1;
+  }
+  return Fail(syscall(DAVEOS_SYS_WLAN_JOIN, ssid, psk));
+}
+
 int daveos_ping6(const unsigned char addr[16], unsigned timeout_ms) {
   if (addr == NULL) {
     errno = EINVAL;
@@ -1773,6 +1781,45 @@ int inotify_rm_watch(int fd, int wd) {
 
 /* Terminal attributes live in the kernel: the console keeps a stored
  * (advisory) copy, and pty slaves run the line discipline. */
+speed_t cfgetispeed(const struct termios* termios_p) {
+  if (termios_p == NULL) {
+    return 0;
+  }
+  return termios_p->c_ispeed;
+}
+
+speed_t cfgetospeed(const struct termios* termios_p) {
+  if (termios_p == NULL) {
+    return 0;
+  }
+  return termios_p->c_ospeed;
+}
+
+int cfsetispeed(struct termios* termios_p, speed_t speed) {
+  if (termios_p == NULL) {
+    errno = EINVAL;
+    return -1;
+  }
+  termios_p->c_ispeed = speed;
+  return 0;
+}
+
+int cfsetospeed(struct termios* termios_p, speed_t speed) {
+  if (termios_p == NULL) {
+    errno = EINVAL;
+    return -1;
+  }
+  termios_p->c_ospeed = speed;
+  return 0;
+}
+
+int cfsetspeed(struct termios* termios_p, speed_t speed) {
+  if (cfsetispeed(termios_p, speed) != 0) {
+    return -1;
+  }
+  return cfsetospeed(termios_p, speed);
+}
+
 int tcgetattr(int fd, struct termios* termios_p) {
   if (termios_p == NULL) {
     errno = EINVAL;

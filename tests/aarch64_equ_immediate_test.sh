@@ -31,4 +31,23 @@ echo "$out" | grep -q 'sub sp, sp, #16' || {
   echo "$out" >&2
   exit 1
 }
+
+# LSL accepts a bare absolute symbol or a register in the same position.
+cat >"$tmp/shift.S" <<'EOF'
+  .text
+  .equ SHIFT, 4
+  lsl x3, x2, x3
+  lsl w1, w2, w0
+  lsl x0, x1, SHIFT
+EOF
+"$AARCH64ASM" -o "$tmp/alias.o" "$tmp/shift.S"
+cat >"$tmp/shift.S" <<'EOF'
+  .text
+  .equ SHIFT, 4
+  lslv x3, x2, x3
+  lslv w1, w2, w0
+  lsl x0, x1, #4
+EOF
+"$AARCH64ASM" -o "$tmp/explicit.o" "$tmp/shift.S"
+cmp "$tmp/alias.o" "$tmp/explicit.o"
 echo ok
