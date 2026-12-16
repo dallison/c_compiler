@@ -692,6 +692,10 @@ extern int    execle(const char *path, ...);
 extern int    execlp(const char *file, ...);
 extern int    execv(const char *path, char **argv);
 extern int    execve(const char *path, char **argv, char **envp);
+#if defined(__DAVECC_DAVEOS__)
+extern int    execveat(int dirfd, const char* path, char** argv, char** envp,
+                       int flags);
+#endif
 extern int    execvp(const char *file, char **argv);
 extern int    execvpw(const char *file, char **argv);
 extern pid_t    fork(void);

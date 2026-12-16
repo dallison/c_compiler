@@ -978,6 +978,18 @@ void* sbrk(long increment) {
 }
 
 /* Register ABI: x0..x5 = addr,len,prot,flags,fd,offset (matches DaveOS svc). */
+int memfd_create(const char* name, unsigned int flags) {
+  return Fail(syscall(SYS_memfd_create, name, (long)flags));
+}
+
+int memfd_secret(unsigned int flags) {
+  return Fail(syscall(SYS_memfd_secret, (long)flags));
+}
+
+int execveat(int dirfd, const char* path, char** argv, char** envp, int flags) {
+  return Fail(syscall(SYS_execveat, (long)dirfd, path, argv, envp, (long)flags));
+}
+
 void* mmap(void* address, size_t length, int protection, int flags, int fd,
            off_t offset) {
   long result = syscall(SYS_MMAP, address, length, protection, flags, fd,

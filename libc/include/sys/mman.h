@@ -134,6 +134,16 @@ extern int    mincore(void*  start, size_t  length, unsigned char*  vec);
 extern int    shm_open(const char* name, int oflag, ...);
 extern int    shm_unlink(const char* name);
 
+#if defined(__DAVECC_DAVEOS__)
+#define MFD_CLOEXEC 0x0001U
+#define MFD_ALLOW_SEALING 0x0002U
+#define MFD_HUGETLB 0x0004U
+#define MFD_NOEXEC_SEAL 0x0008U
+#define MFD_EXEC 0x0010U
+int memfd_create(const char* name, unsigned int flags);
+int memfd_secret(unsigned int flags);
+#endif
+
 #ifdef __cplusplus
 }
 #endif

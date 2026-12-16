@@ -258,7 +258,11 @@ int pipe2(int* fildes, int flags) {
 
 int fcntl(int fd, int cmd, ...) {
   long arg = 0;
-  if (cmd != F_GETFL && cmd != F_GETFD && cmd != F_GETPIPE_SZ) {
+#ifndef F_GET_SEALS
+#define F_GET_SEALS 1034
+#endif
+  if (cmd != F_GETFL && cmd != F_GETFD && cmd != F_GETPIPE_SZ &&
+      cmd != F_GET_SEALS) {
     va_list ap;
     va_start(ap, cmd);
     if (cmd == F_GETLK || cmd == F_SETLK || cmd == F_SETLKW ||
