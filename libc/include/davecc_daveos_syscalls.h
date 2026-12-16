@@ -290,8 +290,8 @@ struct DaveOsTermios {
 #define DAVEOS_PID_MAX_DEFAULT 32768
 #define DAVEOS_THREADS_MAX_DEFAULT 16384 /* floor for the RAM-derived default */
 #define DAVEOS_NOFILE_SOFT_DEFAULT 1024
-#define DAVEOS_NR_OPEN_MAX 65536
-#define DAVEOS_NR_OPEN_DEFAULT DAVEOS_NR_OPEN_MAX
+#define DAVEOS_NR_OPEN_DEFAULT 65536
+#define DAVEOS_NR_OPEN_MAX 1048576
 
 /* Negated in x0 when a blocking syscall is interrupted by a signal. */
 #define DAVEOS_EINTR 12
