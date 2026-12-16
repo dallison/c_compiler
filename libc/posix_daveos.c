@@ -87,6 +87,79 @@ pid_t fork(void) {
   return (pid_t)FailErrno(result);
 }
 
+void __davecc_cancel_fork_child(void);
+
+#if defined(__DAVECC_DAVEOS__)
+/* glibc-style clone: the child calls |fn|(|arg|) on |child_stack| and exits.
+ * DaveCC puts asm inputs in x0, x1, ... and the output in x9. The movs put
+ * the Linux clone arguments in x0–x4 and the number in x8 before the svc. */
+int clone(int (*fn)(void*), void* child_stack, int flags, void* arg, ...) {
+  unsigned long ptid = 0;
+  unsigned long tls = 0;
+  unsigned long ctid = 0;
+  unsigned long* slot;
+  uintptr_t top;
+  long result;
+  va_list ap;
+
+  if (fn == NULL || child_stack == NULL) {
+    errno = EINVAL;
+    return -1;
+  }
+  va_start(ap, arg);
+  if ((flags & (CLONE_PARENT_SETTID | CLONE_PIDFD)) != 0) {
+    ptid = (unsigned long)va_arg(ap, void*);
+  }
+  if ((flags & CLONE_SETTLS) != 0) {
+    tls = (unsigned long)va_arg(ap, void*);
+  }
+  if ((flags & (CLONE_CHILD_SETTID | CLONE_CHILD_CLEARTID)) != 0) {
+    ctid = (unsigned long)va_arg(ap, void*);
+  }
+  va_end(ap);
+
+  top = (uintptr_t)child_stack;
+  if (top < 16 || (top & 15u) != 0) {
+    errno = EINVAL;
+    return -1;
+  }
+  top -= 16;
+  slot = (unsigned long*)top;
+  slot[0] = (unsigned long)fn;
+  slot[1] = (unsigned long)arg;
+
+  __asm__ volatile(
+      "mov x11, %1\n"
+      "mov x8, %6\n"
+      "mov x0, %1\n"
+      "mov x1, %2\n"
+      "mov x2, %3\n"
+      "mov x3, %4\n"
+      "mov x4, %5\n"
+      "svc #0\n"
+      "cbnz x0, 1f\n"
+      "tbz x11, #16, 2f\n"
+      "b 3f\n"
+      "2:\n"
+      "bl __davecc_cancel_fork_child\n"
+      "3:\n"
+      "ldr x9, [sp]\n"
+      "ldr x0, [sp, #8]\n"
+      "add sp, sp, #16\n"
+      "blr x9\n"
+      "mov x8, %7\n"
+      "svc #0\n"
+      "1:\n"
+      "mov %0, x0\n"
+      : "=r"(result)
+      : "r"((long)flags), "r"((long)top), "r"((long)ptid), "r"((long)tls),
+        "r"((long)ctid), "r"((long)SYS_clone), "r"((long)SYS_exit)
+      : "x8", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "x18",
+        "x30", "memory", "cc");
+  return (int)FailErrno(result);
+}
+#endif
+
 pid_t vfork(void) {
   int pipes[2];
   pid_t pid;

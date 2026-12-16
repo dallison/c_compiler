@@ -950,6 +950,7 @@ int kill(pid_t pid, int signal_number) {
 }
 #endif
 
+#if !defined(__DAVECC_DAVEOS__)
 int clone(int (*function)(void*), void* child_stack, int flags, void* argument,
           ...) {
   (void)function;
@@ -959,6 +960,7 @@ int clone(int (*function)(void*), void* child_stack, int flags, void* argument,
   errno = ENOSYS;
   return -1;
 }
+#endif
 
 struct hostent* gethostbyname(const char* name) {
   /* Minimal resolver for DaveOS / freestanding: localhost + dotted IPv4. */
