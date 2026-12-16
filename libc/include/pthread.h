@@ -209,6 +209,23 @@ int pthread_setcancelstate(int, int*);
 int pthread_setcanceltype(int, int*);
 int pthread_cancel(pthread_t);
 void pthread_testcancel(void);
+
+/* Stack frame for one pthread_cleanup_push. The push/pop macros keep it in
+ * the caller's frame and require the pair to share a lexical block. */
+struct __ptcb {
+  void (*__f)(void*);
+  void* __x;
+  struct __ptcb* __next;
+};
+void _pthread_cleanup_push(struct __ptcb*, void (*)(void*), void*);
+void _pthread_cleanup_pop(struct __ptcb*, int);
+#define pthread_cleanup_push(routine, arg) \
+  do { \
+    struct __ptcb __cb; \
+    _pthread_cleanup_push(&__cb, (routine), (arg));
+#define pthread_cleanup_pop(execute) \
+    _pthread_cleanup_pop(&__cb, (execute)); \
+  } while (0)
 int pthread_mutexattr_init(pthread_mutexattr_t*);
 int pthread_mutexattr_destroy(pthread_mutexattr_t*);
 int pthread_mutexattr_getrobust(const pthread_mutexattr_t*, int*);

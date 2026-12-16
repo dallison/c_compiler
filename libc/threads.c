@@ -437,6 +437,9 @@ int thrd_equal(thrd_t a, thrd_t b) {
 }
 
 void thrd_exit(int res) {
+  /* pthread_exit reaches this syscall directly, so it never returns to the
+   * trampoline that would otherwise run tls_fini. A second call is a no-op. */
+  __davecc_tls_thread_fini();
   syscall(SYS_THREAD_EXIT, res);
 }
 #else
@@ -1005,8 +1008,94 @@ int __davecc_cnd_notify_all_at_thread_exit(cnd_t* condition, mtx_t* mutex) {
 #endif
 }
 
+#if !defined(__DAVECC_NATIVE_DARWIN__)
+/* The call record is copied off the caller's frame. Return from the start
+ * routine is pthread_exit, and that call reuses the frame the macro's
+ * __ptcb occupied. The caller's __ptcb is only the identity pop matches. */
+struct CleanupNode {
+  void (*fn)(void*);
+  void* arg;
+  struct __ptcb* frame;
+  struct CleanupNode* next;
+};
+
+static struct CleanupNode** cleanup_head_slot(void);
+
+static void CleanupChainFree(struct CleanupNode* node) {
+  while (node != NULL) {
+    struct CleanupNode* next = node->next;
+    free(node);
+    node = next;
+  }
+}
+
+void _pthread_cleanup_push(struct __ptcb* cb, void (*fn)(void*), void* arg) {
+  struct CleanupNode** head = cleanup_head_slot();
+  struct CleanupNode* node;
+  if (cb == NULL || head == NULL) return;
+  node = (struct CleanupNode*)malloc(sizeof(*node));
+  if (node == NULL) return;
+  cb->__f = fn;
+  cb->__x = arg;
+  cb->__next = NULL;
+  node->fn = fn;
+  node->arg = arg;
+  node->frame = cb;
+  node->next = *head;
+  *head = node;
+}
+
+void _pthread_cleanup_pop(struct __ptcb* cb, int execute) {
+  struct CleanupNode** head = cleanup_head_slot();
+  struct CleanupNode* node = NULL;
+  void (*call)(void*) = NULL;
+  void* call_arg = NULL;
+  if (cb != NULL && head != NULL) {
+    struct CleanupNode** link = head;
+    while (*link != NULL) {
+      if ((*link)->frame == cb) {
+        node = *link;
+        *link = node->next;
+        break;
+      }
+      link = &(*link)->next;
+    }
+  }
+  if (node != NULL) {
+    call = node->fn;
+    call_arg = node->arg;
+    free(node);
+  }
+  if (execute && call != NULL) {
+    call(call_arg);
+  }
+}
+
+void __davecc_pthread_run_cleanups(void) {
+  for (;;) {
+    struct CleanupNode** head = cleanup_head_slot();
+    struct CleanupNode* node;
+    void (*call)(void*);
+    void* call_arg;
+    if (head == NULL || *head == NULL) return;
+    node = *head;
+    *head = node->next;
+    call = node->fn;
+    call_arg = node->arg;
+    free(node);
+    if (call != NULL) {
+      call(call_arg);
+    }
+  }
+}
+#endif
+
 void __davecc_thread_exit_callbacks(void) {
 #if defined(__DAVECC_HAS_GUEST_THREADS__)
+#if !defined(__DAVECC_NATIVE_DARWIN__)
+  /* Cancellation handlers run before thread-specific destructors. */
+  __davecc_pthread_run_cleanups();
+#endif
   RunTssDestructors();
   while (thread_exit_jobs != NULL) {
     DaveCCThreadExitJob* job = thread_exit_jobs;
@@ -1539,6 +1628,7 @@ struct CancelSlot {
   int pending;
   int used;
   pthread_mutex_t* robust;
+  struct CleanupNode* cleanups;
 };
 
 static struct CancelSlot cancel_slots[kCancelSlots];
@@ -1567,9 +1657,11 @@ static void CancelSlotsAtforkChild(void) {
   __atomic_store_n(&cancel_slots_lock, 0, 3);
   for (i = 0; i < kCancelSlots; i++) {
     if (cancel_slots[i].used && cancel_slots[i].tid != self) {
+      CleanupChainFree(cancel_slots[i].cleanups);
       cancel_slots[i].used = 0;
       cancel_slots[i].pending = 0;
       cancel_slots[i].robust = NULL;
+      cancel_slots[i].cleanups = NULL;
     }
   }
 }
@@ -1599,10 +1691,20 @@ static struct CancelSlot* CancelSlotGet(pthread_t tid) {
       cancel_slots[i].state = PTHREAD_CANCEL_ENABLE;
       cancel_slots[i].pending = 0;
       cancel_slots[i].robust = NULL;
+      cancel_slots[i].cleanups = NULL;
       return &cancel_slots[i];
     }
   }
   return NULL;
+}
+
+static struct CleanupNode** cleanup_head_slot(void) {
+  struct CancelSlot* slot;
+  CancelSlotsLock();
+  slot = CancelSlotGet((pthread_t)thrd_current());
+  CancelSlotsUnlock();
+  if (slot == NULL) return NULL;
+  return &slot->cleanups;
 }
 
 static int CancelArmed(pthread_t tid) {
@@ -1654,15 +1756,19 @@ static void RobustUnlink(pthread_mutex_t* mutex) {
 static void RobustAbandon(pthread_t tid) {
   struct CancelSlot* slot;
   pthread_mutex_t* list = NULL;
+  struct CleanupNode* dead = NULL;
   CancelSlotsLock();
   slot = CancelSlotFind(tid);
   if (slot != NULL) {
     list = slot->robust;
     slot->robust = NULL;
+    dead = slot->cleanups;
+    slot->cleanups = NULL;
     slot->used = 0;
     slot->pending = 0;
   }
   CancelSlotsUnlock();
+  CleanupChainFree(dead);
   while (list != NULL) {
     pthread_mutex_t* held = list;
     list = held->__robust_next;
@@ -1692,6 +1798,17 @@ static void PthreadFinish(thrd_t self, void* value) {
     return;
   }
   if (entry != NULL) {
+    PthreadResult* existing = pthread_results;
+    while (existing != NULL && existing->tid != self) {
+      existing = existing->next;
+    }
+    if (existing != NULL) {
+      /* pthread_exit from a cleanup handler replaces the value in flight. */
+      existing->value = value;
+      PthreadResultsUnlock();
+      free(entry);
+      return;
+    }
     entry->tid = self;
     entry->value = value;
     entry->next = pthread_results;
@@ -1714,8 +1831,10 @@ static int PthreadStartThunk(void* value) {
     PthreadResultsUnlock();
   }
   void* result = fn(arg);
-  PthreadFinish(self, result);
-  return (int)(intptr_t)result;
+  /* Returning from the start routine is pthread_exit of that value, so
+   * cleanup handlers run. pthread_exit does not return. */
+  pthread_exit(result);
+  return 0;
 }
 
 #endif
@@ -1891,6 +2010,10 @@ int pthread_detach(pthread_t thread) {
 
 void pthread_exit(void* value) {
 #if defined(__DAVECC_HAS_GUEST_THREADS__)
+#if !defined(__DAVECC_NATIVE_DARWIN__)
+  /* A handler that calls pthread_exit drains the handlers still stacked. */
+  __davecc_pthread_run_cleanups();
+#endif
   PthreadFinish(thrd_current(), value);
   thrd_exit((int)(intptr_t)value);
 #else
