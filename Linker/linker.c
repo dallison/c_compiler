@@ -267,7 +267,24 @@ static bool FindLibrary(Linker* linker, const char* name, const char* suffix, St
   return found;
 }
 
+/* libc.so and libc.a are symlinks to libcdaveos. A link line that names
+ * both should open the file once. */
+static bool SameLibraryFile(const char* a, const char* b) {
+  char ra[PATH_MAX];
+  char rb[PATH_MAX];
+  if (realpath(a, ra) == NULL || realpath(b, rb) == NULL) {
+    return strcmp(a, b) == 0;
+  }
+  return strcmp(ra, rb) == 0;
+}
+
 void LinkerAddStaticLibrary(Linker* linker, const char* name) {
+  for (size_t i = 0; i < linker->static_libraries.length; i++) {
+    ARArchive* existing = linker->static_libraries.value.p[i];
+    if (SameLibraryFile(existing->filename.value, name)) {
+      return;
+    }
+  }
   ARArchive* archive = NewARArchive(name);
   FILE* fp = fopen(name, "r");
   if (fp == NULL) {
@@ -283,6 +300,12 @@ void LinkerAddStaticLibrary(Linker* linker, const char* name) {
 }
 
 void LinkerAddDynamicLibrary(Linker* linker, const char* name) {
+  for (size_t i = 0; i < linker->dynamic_libraries.length; i++) {
+    LoadedDynamicLibrary* existing = linker->dynamic_libraries.value.p[i];
+    if (SameLibraryFile(existing->libname.value, name)) {
+      return;
+    }
+  }
   String libname;
   StringInit(&libname, name);
   LoadedDynamicLibrary* lib = DynamicLoaderFindLibrary(
@@ -306,33 +329,26 @@ void LinkerAddDynamicLibrary(Linker* linker, const char* name) {
 bool LinkerAddLibrary(Linker* linker, const char* name) {
   String filename;
   StringInit(&filename, "");
+  /* A dynamic link prefers libfoo.so so -lgpio uses /lib/libgpio.so when
+   * both forms exist. A static link still takes the archive first. */
+  if (!linker->fully_static) {
+    bool shared = FindLibrary(linker, name, ".so", &filename);
+    if (shared) {
+      LinkerAddDynamicLibrary(linker, filename.value);
+      return true;
+    }
+  }
   bool found = FindLibrary(linker, name, ".a", &filename);
   if (found) {
     LinkerAddStaticLibrary(linker, filename.value);
     return true;
   }
-  found = FindLibrary(linker, name, ".so", &filename);
-  if (found) {
-    LinkerAddDynamicLibrary(linker, filename.value);
-    return true;
-  }
-  /* DaveOS ships a single libc (libcdaveos); host abseil/protobuf still
-   * emit -lpthread/-lm/-ldl/-lrt/-lc. Treat those as satisfied when the
-   * real libc was already passed by full path (daveos -dynamic). */
-  if (strcmp(name, "pthread") == 0 || strcmp(name, "m") == 0 ||
-      strcmp(name, "dl") == 0 || strcmp(name, "rt") == 0 ||
-      strcmp(name, "c") == 0) {
-    found = FindLibrary(linker, "cdaveos", ".a", &filename);
-    if (found) {
-      LinkerAddStaticLibrary(linker, filename.value);
-      return true;
-    }
-    found = FindLibrary(linker, "cdaveos", ".so", &filename);
+  if (linker->fully_static) {
+    found = FindLibrary(linker, name, ".so", &filename);
     if (found) {
       LinkerAddDynamicLibrary(linker, filename.value);
       return true;
     }
-    return true;
   }
   return false;
 }

@@ -972,9 +972,53 @@ static bool LinkerArgsContainSharedObject(Vector* linker_args) {
   return false;
 }
 
+/* True when -lname names a shared library in dir (libname.so). */
+static bool DirectoryHasSharedLibrary(const char* dir, const char* name) {
+  if (dir == NULL || dir[0] == '\0' || name == NULL || name[0] == '\0') {
+    return false;
+  }
+  String path;
+  StringInit(&path, "");
+  StringPrintf(&path, "%s/lib%s.so", dir, name);
+  bool found = PathIsFile(path.value);
+  StringDestruct(&path);
+  return found;
+}
+
+/* -lgpio is a dynamic link when libgpio.so is in the library directory,
+ * even though the argument itself does not end in .so. */
+static bool LinkerArgsRequestSharedLibrary(Vector* linker_args,
+                                           const char* lib_dir) {
+  if (LinkerArgsContainSharedObject(linker_args)) {
+    return true;
+  }
+  if (lib_dir == NULL || lib_dir[0] == '\0') {
+    return false;
+  }
+  for (size_t i = 1; i < linker_args->length; i++) {
+    const char* arg = linker_args->value.p[i];
+    if (arg[0] == '-' && arg[1] == 'l' && arg[2] != '\0' &&
+        DirectoryHasSharedLibrary(lib_dir, arg + 2)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 static void AddDefaultRuntime(Vector* linker_args, Vector* owned_paths,
                               Vector* compiler_options,
                               DriverResources* resources) {
+  /* Self-hosted cc looks up -lgpio in /lib. The Bazel driver points this
+   * at the sandbox directory that holds libcdaveos.so. */
+  if (resources->lib_dir.length > 0) {
+    String* flag = NewEmptyString();
+    StringPrintf(flag, "-L%s", resources->lib_dir.value);
+    VectorAppend(owned_paths, flag);
+    VectorAppend(linker_args, flag->value);
+  }
+  bool link_shared = LinkerArgsRequestSharedLibrary(
+      linker_args, resources->lib_dir.length > 0 ? resources->lib_dir.value
+                                                 : NULL);
   if (VectorContainsCString(linker_args, "-shared") ||
       VectorContainsCString(linker_args, "-r") ||
       VectorContainsCString(linker_args, "--relocatable")) {
@@ -998,8 +1042,7 @@ static void AddDefaultRuntime(Vector* linker_args, Vector* owned_paths,
    */
   if (runtime->os == kTargetOSDaveOS) {
     if (nostdlib || VectorContainsCString(linker_args, "-dynamic") ||
-        VectorContainsCString(linker_args, "-pie") ||
-        LinkerArgsContainSharedObject(linker_args)) {
+        VectorContainsCString(linker_args, "-pie") || link_shared) {
       EnsureDaveOsInterpreter(linker_args);
     } else if (!VectorContainsCString(linker_args, "-static")) {
       VectorAppend(linker_args, (void*)"-static");
@@ -1037,7 +1080,9 @@ static void AddDefaultRuntime(Vector* linker_args, Vector* owned_paths,
   }
 
   bool dynamic = VectorContainsCString(linker_args, "-dynamic") ||
-                 VectorContainsCString(linker_args, "-pie");
+                 VectorContainsCString(linker_args, "-pie") ||
+                 (link_shared &&
+                  !VectorContainsCString(linker_args, "-static"));
   if (dynamic) {
     if (VectorContainsCString(linker_args, "-static")) {
       fprintf(stderr,
