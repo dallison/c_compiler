@@ -1302,15 +1302,47 @@ static TargetInstruction* FloatingPointVariableRegister(AARCH64Generator* g, int
 
 // Add immediate to the src.  If it fits in 12 bits we can use an addi
 // instruction, otherwise load the immediate and use an add instruction.
+//
+// A value such as 0x4c10 fits in two 12-bit chunks but not one.  Emitting
+// `add sp, sp, xN` for that case is wrong: the shifted-register encoding
+// treats register 31 as XZR, so the instruction becomes `add xzr, xzr, xN`
+// and the stack adjustment is dropped.  The by-value copy that follows then
+// writes over the callee-saved registers at [sp].
 static TargetInstruction* AddImmediate(AARCH64Generator* g, TargetInstruction* src,
                                        int64_t immed) {
   if (immed == 0) {
     return src;
   }
+  if (!IsAddSubImmediate(immed) && immed != INT64_MIN) {
+    uint64_t magnitude = (uint64_t)(immed < 0 ? -immed : immed);
+    if (magnitude > 0xfff && magnitude <= 0xffffff) {
+      int64_t sign = immed < 0 ? -1 : 1;
+      int64_t hi = (int64_t)(magnitude & ~0xfffULL) * sign;
+      int64_t lo = (int64_t)(magnitude & 0xfffULL) * sign;
+      TargetInstruction* mid = AddImmediate(g, src, hi);
+      return AddImmediate(g, mid, lo);
+    }
+  }
   TargetInstruction* immed_inst =
       GetIntConstant(g, NULL, kTargetType64Bit, immed);
   if (IsAddSubImmediate(immed)) {
     return Emit(g, CopyInstructionSize(NewInstruction2(AARCH64_OP(add), src, immed_inst), 0));
+  }
+  // Huge constants still need a register add.  That form cannot name SP, so
+  // copy SP through a general register and move the result back.
+  if ((AARCH64Opcode)src->opcode == AARCH64_OP(sp)) {
+    TargetInstruction* movi =
+        Emit(g, SetInstructionSize(
+                    NewInstruction1(AARCH64_OP(mov), immed_inst), kSize64Bit));
+    TargetInstruction* current_sp = Emit(
+        g, CopyInstructionSize(NewInstruction1(AARCH64_OP(mov), src), 0));
+    TargetInstruction* sum = Emit(
+        g, SetInstructionSize(
+               NewInstruction2(AARCH64_OP(add), current_sp, movi), kSize64Bit));
+    TargetInstruction* set_sp = Emit(
+        g, CopyInstructionSize(NewInstruction1(AARCH64_OP(mov), sum), 0));
+    set_sp->dest = src;
+    return set_sp;
   }
   TargetInstruction* movi =
       Emit(g, SetInstructionSize(

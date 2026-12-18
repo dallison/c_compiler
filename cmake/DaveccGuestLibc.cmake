@@ -114,7 +114,6 @@ set(DAVECC_GUEST_LIBC_COMMON_C
   libc/stacktrace.c
   libc/syscall.c
   libc/tmpfile.c
-  libc/time.c
   libc/threads.c
   libc/ungetc.c
   libc/acos.c
@@ -159,9 +158,10 @@ set(DAVECC_GUEST_LIBC_DYNAMIC_CRT
   libc/guest_heap.c
   libc/strerror.c
   libc/threads.c
-  libc/time.c
 )
-set(DAVECC_GUEST_LIBC_DYNAMIC_CRT_CXX)
+set(DAVECC_GUEST_LIBC_DYNAMIC_CRT_CXX
+  libc/time.cc
+)
 
 function(davecc_guest_libc archive target_triple)
   cmake_parse_arguments(ARG "NO_CXX;SHARED" "" "CFLAGS;RUNTIME;SHARED_RUNTIME;SOURCES;EXTRA_C;EXCLUDE;SHARED_EXCLUDE" ${ARGN})

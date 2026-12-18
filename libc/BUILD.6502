@@ -48,7 +48,7 @@ fputc.c fputs.c fread.c free.c free_sized.c fseek.c ftoa.c fwrite.c getenv.c get
 memccpy.c memchr.c memcmp.c memcpy.c memmove.c memset.c memset_explicit.c modf.c perror.c posix.c printf.c printf_common.c printf_literal.c printf_long.c printf_simple.c qsort.c rand.c realloc.c \
 scanf.c sincos.c stdio.c strcat.c strchr.c strcmp.c strcpy.c strcspn.c strdup.c strerror.c strings.c strlen.c \
 strncat.c strncmp.c strncpy.c strpbrk.c strrchr.c strspn.c strstr.c strtod.c strtok.c strtol.c strtoll.c \
-strtoul.c strtoull.c time.c ungetc.c )
+strtoul.c strtoull.c ungetc.c )
 
 libc_objfiles=()
 srcfiles=()

@@ -502,7 +502,6 @@ LIBC_SRCS = [
     "libc/stacktrace.c",
     "libc/syscall.c",
     "libc/tmpfile.c",
-    "libc/time.c",
     "libc/vdso_daveos.c",
     "libc/cxx_tls.c",
     "libc/cxx_tls_stubs.c",
@@ -532,8 +531,11 @@ LINUX_DYNAMIC_CRT_SRCS = [
     "libc/linux_tls.c",
     "libc/strerror.c",
     "libc/threads.c",
-    "libc/time.c",
     "libc/unwind_api.c",
+]
+
+LINUX_DYNAMIC_CRT_CXX_SRCS = [
+    "libc/time.cc",
 ]
 
 cc_library(
@@ -2153,7 +2155,6 @@ libc_srcs=(
   "libc/stacktrace.c"
   "libc/syscall.c"
   "libc/tmpfile.c"
-  "libc/time.c"
   "libc/threads.c"
   "libc/ungetc.c"
   "libc/guest_heap.c"
@@ -2361,7 +2362,6 @@ libc_srcs=(
   "libc/stacktrace.c"
   "libc/syscall.c"
   "libc/tmpfile.c"
-  "libc/time.c"
   "libc/threads.c"
   "libc/ungetc.c"
   "libc/guest_heap.c"
@@ -2565,7 +2565,6 @@ libc_srcs=(
   "libc/stacktrace.c"
   "libc/syscall.c"
   "libc/tmpfile.c"
-  "libc/time.c"
   "libc/ungetc.c"
   "libc/acos.c"
   "libc/asin.c"
@@ -2774,7 +2773,6 @@ libc_srcs=(
   "libc/stacktrace.c"
   "libc/syscall.c"
   "libc/tmpfile.c"
-  "libc/time.c"
   "libc/threads.c"
   "libc/guest_heap.c"
   "libc/ungetc.c"
@@ -2996,7 +2994,6 @@ libc_srcs=(
   "libc/stacktrace.c"
   "libc/syscall.c"
   "libc/tmpfile.c"
-  "libc/time.c"
   "libc/threads.c"
   "libc/guest_heap.c"
   "libc/ungetc.c"
@@ -3250,7 +3247,6 @@ libc_srcs=(
   "libc/stacktrace.c"
   "libc/syscall.c"
   "libc/tmpfile.c"
-  "libc/time.c"
   "libc/ungetc.c"
   "libc/acos.c"
   "libc/asin.c"
@@ -3480,6 +3476,7 @@ linux_dynamic_runtime(
            src not in ["libc/cxx_guard.c", "libc/eh_arm.c"]
     ] + ["libc/dynamic_libc_lifecycle.c"],
     crt_sources = LINUX_DYNAMIC_CRT_SRCS,
+    crt_cxx_sources = LINUX_DYNAMIC_CRT_CXX_SRCS,
     libc_cxx_srcs = LIBC_CXX_SRCS,
     output_dir = "libc/aarch64",
 )
@@ -3547,6 +3544,7 @@ linux_dynamic_runtime(
            src not in ["libc/cxx_guard.c", "libc/eh_arm.c"]
     ] + ["libc/dynamic_libc_lifecycle.c"],
     crt_sources = LINUX_DYNAMIC_CRT_SRCS,
+    crt_cxx_sources = LINUX_DYNAMIC_CRT_CXX_SRCS,
     libc_cxx_srcs = LIBC_CXX_SRCS,
     output_dir = "libc",
 )
@@ -3575,6 +3573,7 @@ linux_dynamic_runtime(
         "arm support/eh_unwind.s",
         "libc/eh_personality.c",
     ],
+    crt_cxx_sources = LINUX_DYNAMIC_CRT_CXX_SRCS,
     libc_cxx_srcs = LIBC_CXX_SRCS,
     output_dir = "libc/arm",
 )
@@ -3598,6 +3597,7 @@ linux_dynamic_runtime(
            src not in ["libc/cxx_guard.c", "libc/eh_arm.c"]
     ] + ["libc/dynamic_libc_lifecycle.c"],
     crt_sources = LINUX_DYNAMIC_CRT_SRCS,
+    crt_cxx_sources = LINUX_DYNAMIC_CRT_CXX_SRCS,
     libc_cxx_srcs = LIBC_CXX_SRCS,
     output_dir = "libc/riscv",
 )
@@ -3815,7 +3815,6 @@ libc_srcs=(
   "libc/stacktrace.c"
   "libc/syscall.c"
   "libc/tmpfile.c"
-  "libc/time.c"
   "libc/threads.c"
   "libc/guest_heap.c"
   "libc/ungetc.c"
@@ -4023,7 +4022,11 @@ INTERPRETER_DYNAMIC_CRT_SRCS = [
     "libc/guest_heap.c",
     "libc/strerror.c",
     "libc/threads.c",
-    "libc/time.c",
+]
+
+# TLS abbrev buffer in time.cc must stay local-exec in the CRT, not the DSO.
+INTERPRETER_DYNAMIC_CRT_CXX_SRCS = [
+    "libc/time.cc",
 ]
 
 guest_libc_shared(
@@ -4043,6 +4046,7 @@ guest_libc_shared(
     libc_cxx_srcs = LIBC_CXX_SRCS,
     exclude = INTERPRETER_LIBC_SHARED_EXCLUDE_CFI + ["libc/abs.c"],
     crt_srcs = INTERPRETER_DYNAMIC_CRT_SRCS,
+    crt_cxx_srcs = INTERPRETER_DYNAMIC_CRT_CXX_SRCS,
 )
 
 guest_libc_shared(
@@ -4063,6 +4067,7 @@ guest_libc_shared(
     libc_cxx_srcs = LIBC_CXX_SRCS,
     exclude = INTERPRETER_LIBC_SHARED_EXCLUDE,
     crt_srcs = INTERPRETER_DYNAMIC_CRT_SRCS,
+    crt_cxx_srcs = INTERPRETER_DYNAMIC_CRT_CXX_SRCS,
 )
 
 guest_libc_shared(
@@ -4081,6 +4086,7 @@ guest_libc_shared(
     libc_cxx_srcs = LIBC_CXX_SRCS,
     exclude = INTERPRETER_LIBC_SHARED_EXCLUDE_CFI,
     crt_srcs = INTERPRETER_DYNAMIC_CRT_SRCS,
+    crt_cxx_srcs = INTERPRETER_DYNAMIC_CRT_CXX_SRCS,
 )
 
 guest_libc_shared(
@@ -4106,6 +4112,7 @@ guest_libc_shared(
         if src != "libc/eh_arm.c"
     ],
     crt_srcs = INTERPRETER_DYNAMIC_CRT_SRCS,
+    crt_cxx_srcs = INTERPRETER_DYNAMIC_CRT_CXX_SRCS,
 )
 
 guest_libc_shared(
@@ -4123,6 +4130,7 @@ guest_libc_shared(
     libc_cxx_srcs = LIBC_CXX_SRCS,
     exclude = INTERPRETER_LIBC_SHARED_EXCLUDE_CFI,
     crt_srcs = INTERPRETER_DYNAMIC_CRT_SRCS,
+    crt_cxx_srcs = INTERPRETER_DYNAMIC_CRT_CXX_SRCS,
 )
 
 guest_libc_shared(
@@ -4141,6 +4149,7 @@ guest_libc_shared(
     libc_cxx_srcs = LIBC_CXX_SRCS,
     exclude = INTERPRETER_LIBC_SHARED_EXCLUDE_CFI,
     crt_srcs = INTERPRETER_DYNAMIC_CRT_SRCS,
+    crt_cxx_srcs = INTERPRETER_DYNAMIC_CRT_CXX_SRCS,
 )
 
 guest_libc_shared(
@@ -4153,6 +4162,7 @@ guest_libc_shared(
     libc_cxx_srcs = LIBC_CXX_SRCS,
     exclude = INTERPRETER_LIBC_SHARED_EXCLUDE + ["libc/eh_frame.c"],
     crt_srcs = INTERPRETER_DYNAMIC_CRT_SRCS,
+    crt_cxx_srcs = INTERPRETER_DYNAMIC_CRT_CXX_SRCS,
 )
 
 # DaveOS shared libc: TLS/errno/heap stay in libcdaveos_crt.a (local-exec);
@@ -4181,6 +4191,7 @@ guest_libc_shared(
     libc_cxx_srcs = LIBC_CXX_SRCS,
     exclude = DAVEOS_LIBC_SHARED_EXCLUDE,
     crt_srcs = INTERPRETER_DYNAMIC_CRT_SRCS,
+    crt_cxx_srcs = INTERPRETER_DYNAMIC_CRT_CXX_SRCS,
     # The DSO carries the CRT (heap, errno, threads, time) and the glibc-ABI
     # entry so Linux-linked programs need no DaveOS-specific crt.
     # TLS is general-dynamic (DaveCC's only non-local-exec model: every access

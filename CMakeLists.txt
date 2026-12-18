@@ -906,7 +906,6 @@ davecc_guest_libc(libcxtensa.a esp32
     libc/strtoull.c
     libc/tan.c
     libc/threads.c
-    libc/time.c
     libc/wchar.c
 )
 

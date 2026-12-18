@@ -13,6 +13,7 @@ extern "C" {
 #endif
 
 int gettimeofday(struct timeval* tv, void* tz);
+int settimeofday(const struct timeval* tv, const void* tz);
 
 #if defined(__DAVECC_DAVEOS__)
 #define ITIMER_REAL 0

@@ -695,6 +695,14 @@ int gettimeofday(struct timeval* tv, void* tz) {
   return Fail(syscall(SYS_gettimeofday, tv, tz));
 }
 
+int settimeofday(const struct timeval* tv, const void* tz) {
+  if (tv != NULL && (tv->tv_usec < 0 || tv->tv_usec >= 1000000L)) {
+    errno = EINVAL;
+    return -1;
+  }
+  return Fail(syscall(SYS_settimeofday, tv, tz));
+}
+
 int epoll_create(int size) {
   (void)size;
   return epoll_create1(0);

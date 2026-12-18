@@ -171,7 +171,6 @@ libc_srcs=(
   "libc/stacktrace.c"
   "libc/syscall.c"
   "libc/tmpfile.c"
-  "libc/time.c"
   "libc/threads.c"
   "libc/ungetc.c"
   "libc/acos.c"

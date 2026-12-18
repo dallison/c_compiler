@@ -102,15 +102,21 @@ def linux_dynamic_runtime(
         dso_sources,
         crt_sources,
         libc_cxx_srcs,
-        output_dir):
+        output_dir,
+        crt_cxx_sources = []):
     support_commands = "\n".join([
         '"$$davecc" "$${dso_cflags[@]}" "%s" -o "$$work/dso_support_%d.o"' % (source, index)
         for index, source in enumerate(support_sources)
     ])
+    dso_cxx_srcs = [
+        src
+        for src in libc_cxx_srcs
+        if src not in crt_cxx_sources
+    ]
     native.genrule(
         name = name,
         srcs = depset(direct =
-            dso_sources + crt_sources + libc_cxx_srcs +
+            dso_sources + crt_sources + crt_cxx_sources + libc_cxx_srcs +
             [":libc_headers", syscall_source, clone_source, startup_source,
              "c_compiler/support/fp_extended.c",
              "c_compiler/support/fp_extended.h",
@@ -168,8 +174,16 @@ done
   "$$startup_source" -o "$$out_dir/%s_linux_dynamic_start.o"
 
 for src in %s; do
-  obj="$$work/crt_$$(basename "$${src%%.c}").o"
-  "$$davecc" "$${crt_cflags[@]}" "$$src" -o "$$obj"
+  case "$$src" in
+    *.c)
+      obj="$$work/crt_$$(basename "$${src%%.c}").o"
+      "$$davecc" "$${crt_cflags[@]}" "$$src" -o "$$obj"
+      ;;
+    *.cc)
+      obj="$$work/crt_cxx_$$(basename "$${src%%.cc}").o"
+      "$$davecc" "$${crt_cflags[@]}" -std=c++20 "$$src" -o "$$obj"
+      ;;
+  esac
 done
 
 "$$davecc" -target %s-unknown-linux-davecc -nostdlib -shared \
@@ -190,10 +204,11 @@ rm -f "$$crt_archive"
             startup_source,
             support_commands,
             " ".join(["'%s'" % source
-                      for source in dso_sources + libc_cxx_srcs]),
+                      for source in dso_sources + dso_cxx_srcs]),
             architecture,
             architecture,
-            " ".join(["'%s'" % source for source in crt_sources]),
+            " ".join(["'%s'" % source
+                      for source in crt_sources + crt_cxx_sources]),
             architecture,
         ),
     )
