@@ -211,15 +211,7 @@ static bool BitFieldReadAwaitsPromotion(ASTNode* node) {
 // Contract: Returns replacement constant or NULL without mutating when folding
 // is unsafe (dependent, unbound automatic, consteval observation, address use).
 ASTNode* FoldConstantExpression(ASTNode* node) {
-  // Every analyzed node is offered for folding, so the checks that walk the
-  // whole subtree come after the constant-time ones.
-  if (compiler->current_function != NULL &&
-      compiler->current_function->info.function.prototype.length != 0) {
-    // A function body is analyzed before any invocation binds its formals.
-    // Even a subtree that does not retain a reliable parent link to an
-    // argument identifier must not be frozen from placeholder argument data.
-    return NULL;
-  }
+  // Leaf nodes are already as simple as they can be; skip them.
   switch (node->op) {
     case AST_OP(number):
     case AST_OP(charconst):
