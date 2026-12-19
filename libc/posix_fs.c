@@ -87,6 +87,7 @@ static void CopyStatus(struct stat* output, const DaveWireStatus* input) {
   output->st_nlink = (uint32_t)input->hard_link_count;
   output->st_uid = input->uid;
   output->st_gid = input->gid;
+  output->st_rdev = input->rdev;
   output->st_size = (int64_t)input->size;
   output->st_blksize = 4096;
   output->st_blocks = (input->size + 511) / 512;

@@ -40,6 +40,12 @@ static size_t env_table_tombstones = 0;
 
 // The environ pointer for which env_table was last built.
 static char** env_cached_environ = NULL;
+// Shells often rebuild the environ vector in place: same `environ` pointer
+// and entry count, but newly allocated "NAME=value" strings. Snapshot every
+// entry pointer — malloc can reuse the old front address alone, which would
+// fool a front-only check while PATH's bucket still dangles.
+static char** env_cached_entries = NULL;
+static size_t env_cached_count = 0;
 
 // Libc-owned copy of environ, allocated on the first setenv/putenv/unsetenv.
 static char** env_owned = NULL;
@@ -62,6 +68,39 @@ static void env_table_clear(void) {
   env_table_count = 0;
   env_table_tombstones = 0;
   env_cached_environ = NULL;
+  free(env_cached_entries);
+  env_cached_entries = NULL;
+  env_cached_count = 0;
+}
+
+static size_t env_count(char** env) {
+  size_t count = 0;
+  if (env == NULL) {
+    return 0;
+  }
+  while (env[count] != NULL) {
+    count++;
+  }
+  return count;
+}
+
+static int env_cache_is_current(void) {
+  if (environ != env_cached_environ) {
+    return 0;
+  }
+  if (environ == NULL) {
+    return env_cached_count == 0;
+  }
+  size_t count = env_count(environ);
+  if (count != env_cached_count || (count > 0 && env_cached_entries == NULL)) {
+    return 0;
+  }
+  for (size_t i = 0; i < count; i++) {
+    if (environ[i] != env_cached_entries[i]) {
+      return 0;
+    }
+  }
+  return 1;
 }
 
 static int env_table_rehash(size_t new_cap) {
@@ -158,14 +197,10 @@ static int env_cache_rebuild(void) {
   }
   env_table_clear();
   if (environ == NULL) {
-    env_cached_environ = NULL;
     return 1;
   }
 
-  size_t count = 0;
-  while (environ[count] != NULL) {
-    count++;
-  }
+  size_t count = env_count(environ);
   size_t cap = 64;
   while (cap * 7 < (count + 1) * 10) {
     cap *= 2;
@@ -189,7 +224,20 @@ static int env_cache_rebuild(void) {
       }
     }
   }
+  free(env_cached_entries);
+  env_cached_entries = NULL;
+  if (count > 0) {
+    env_cached_entries = (char**)malloc(count * sizeof(char*));
+    if (env_cached_entries == NULL) {
+      env_table_clear();
+      return 0;
+    }
+    for (size_t i = 0; i < count; i++) {
+      env_cached_entries[i] = environ[i];
+    }
+  }
   env_cached_environ = environ;
+  env_cached_count = count;
   return 1;
 }
 
@@ -201,12 +249,7 @@ static int env_ensure_owned(void) {
     return 1;
   }
 
-  size_t count = 0;
-  if (environ != NULL) {
-    while (environ[count] != NULL) {
-      count++;
-    }
-  }
+  size_t count = env_count(environ);
   size_t cap = count < 16 ? 32 : count * 2;
   if (cap <= count) {
     cap = count + 1;
@@ -239,6 +282,7 @@ static int env_grow_owned(void) {
   env_owned = arr;
   env_owned_cap = new_cap;
   environ = arr;
+  /* Entry pointers are unchanged; only the array storage moved. */
   env_cached_environ = arr;
   return 1;
 }
@@ -282,7 +326,7 @@ char* getenv(const char* var) {
     return NULL;
   }
   size_t requested_length = strlen(var);
-  if (environ != env_cached_environ) {
+  if (!env_cache_is_current()) {
     if (!env_cache_rebuild()) {
       return getenv_linear(var, requested_length);
     }
@@ -291,6 +335,16 @@ char* getenv(const char* var) {
   EnvBucket* b = env_table_find(var, requested_length, h);
   if (b == NULL) {
     return NULL;
+  }
+  /* Full in-place rebuilds are caught above; also reject a single stale slot. */
+  if (b->slot >= env_cached_count || environ[b->slot] != b->entry) {
+    if (!env_cache_rebuild()) {
+      return getenv_linear(var, requested_length);
+    }
+    b = env_table_find(var, requested_length, h);
+    if (b == NULL) {
+      return NULL;
+    }
   }
   return b->entry + b->name_len + 1;
 #else

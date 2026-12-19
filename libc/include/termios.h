@@ -193,18 +193,33 @@ struct termios {
 #define VERASE 2
 #define VKILL 3
 #define VEOF 4
+#define VSTART 8
+#define VSTOP 9
 #define VSUSP 10
+#define VEOL 11
 #define IGNBRK 0000001
 #define BRKINT 0000002
+#define IGNPAR 0000004
 #define PARMRK 0000010
+#define INPCK 0000020
 #define ISTRIP 0000040
 #define IXON 0002000
+#define IXANY 0004000
+#define IXOFF 0010000
 #define OPOST 0000001
 #define ONLCR 0000004
 #define CSIZE 0000060
+#define CS5 0000000
+#define CS6 0000020
+#define CS7 0000040
 #define CS8 0000060
 #define CREAD 0000200
 #define PARENB 0000400
+#define PARODD 0001000
+#define NOFLSH 0000200
+#define TOSTOP 0000400
+#define ONOCR 0000020
+#define CSIDE 0000000 /* unused placeholder */
 
 #define B0 0
 #define B50 50

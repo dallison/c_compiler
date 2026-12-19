@@ -3,9 +3,14 @@
 
 #include <time.h>
 
+#ifndef _DAVECC_SUSECONDS_T_DEFINED
+#define _DAVECC_SUSECONDS_T_DEFINED
+typedef long suseconds_t;
+#endif
+
 struct timeval {
   time_t tv_sec;
-  long tv_usec;
+  suseconds_t tv_usec;
 };
 
 #ifdef __cplusplus

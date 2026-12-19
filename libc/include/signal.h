@@ -105,9 +105,14 @@ typedef struct {
 #define SA_SIGINFO 0x00000004
 #define SA_ONSTACK 0x00000008
 #define SA_RESETHAND 0x00000010
+/* Accepted by userland; kernel currently ignores these bits. */
+#define SA_NOCLDSTOP 0x00000020
+#define SA_NOCLDWAIT 0x00000040
 #define SS_ONSTACK 0x0001
 #define SS_DISABLE 0x0002
 #elif defined(__DAVECC_NATIVE_LINUX__)
+#define SA_NOCLDSTOP 0x00000001
+#define SA_NOCLDWAIT 0x00000002
 #define SA_SIGINFO 0x00000004
 #define SA_ONSTACK 0x08000000
 #define SA_RESTART 0x10000000
@@ -118,6 +123,7 @@ typedef struct {
 #define SA_RESETHAND 0x0004
 #define SA_NODEFER 0x0010
 #define SA_SIGINFO 0x0040
+#define SA_NOCLDSTOP 0x0008
 #endif
 
 typedef struct {

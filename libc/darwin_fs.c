@@ -254,6 +254,7 @@ static void CopyStat(DaveWireStatus* output, const DarwinStat* value) {
   output->mode = value->mode;
   output->uid = (uint16_t)value->uid;
   output->gid = (uint16_t)value->gid;
+  output->rdev = (uint32_t)value->rdev;
 }
 
 static int64_t CopyFile(const char* source, const char* destination, int mode) {

@@ -2341,4 +2341,57 @@ const char* gai_strerror(int error) {
   }
 }
 
+int getnameinfo(const struct sockaddr* addr, socklen_t addrlen, char* host,
+                socklen_t hostlen, char* serv, socklen_t servlen, int flags) {
+  char tmp[64];
+  uint16_t port = 0;
+  (void)flags;
+  if (addr == NULL) {
+    return EAI_FAMILY;
+  }
+  if (addr->sa_family == AF_INET) {
+    const struct sockaddr_in* in;
+    if (addrlen < (socklen_t)sizeof(struct sockaddr_in)) {
+      return EAI_FAMILY;
+    }
+    in = (const struct sockaddr_in*)addr;
+    if (host != NULL && hostlen > 0) {
+      if (inet_ntop(AF_INET, &in->sin_addr, tmp, sizeof(tmp)) == NULL) {
+        return EAI_SYSTEM;
+      }
+      if (strlen(tmp) >= (size_t)hostlen) {
+        return EAI_OVERFLOW;
+      }
+      memcpy(host, tmp, strlen(tmp) + 1);
+    }
+    port = ntohs(in->sin_port);
+  } else if (addr->sa_family == AF_INET6) {
+    const struct sockaddr_in6* in6;
+    if (addrlen < (socklen_t)sizeof(struct sockaddr_in6)) {
+      return EAI_FAMILY;
+    }
+    in6 = (const struct sockaddr_in6*)addr;
+    if (host != NULL && hostlen > 0) {
+      if (inet_ntop(AF_INET6, &in6->sin6_addr, tmp, sizeof(tmp)) == NULL) {
+        return EAI_SYSTEM;
+      }
+      if (strlen(tmp) >= (size_t)hostlen) {
+        return EAI_OVERFLOW;
+      }
+      memcpy(host, tmp, strlen(tmp) + 1);
+    }
+    port = ntohs(in6->sin6_port);
+  } else {
+    return EAI_FAMILY;
+  }
+  if (serv != NULL && servlen > 0) {
+    int n = snprintf(tmp, sizeof(tmp), "%u", (unsigned)port);
+    if (n < 0 || (size_t)n >= (size_t)servlen) {
+      return EAI_OVERFLOW;
+    }
+    memcpy(serv, tmp, (size_t)n + 1);
+  }
+  return 0;
+}
+
 #endif

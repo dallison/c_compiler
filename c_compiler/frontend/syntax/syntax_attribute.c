@@ -214,7 +214,63 @@ bool SyntaxAttributeIsReflectable(const Attribute* attr) {
 
 // Returns true for attributes that may appear on types but are not implemented.
 static bool IsUnsupportedTypeAttribute(const char* name) {
-  return strcmp(name, "mode") == 0;
+  (void)name;
+  return false;
+}
+
+// GNU machine modes used by LibTomMath and other portability code.
+// QI/HI/SI/DI/TI map to 8/16/32/64/128-bit integers; preserve signedness.
+static TypeRecord* TypeForGnuMode(const char* mode_name, TypeRecord* base) {
+  if (mode_name == NULL) {
+    return NULL;
+  }
+  Type type = kTypeInt;
+  if (strcmp(mode_name, "QI") == 0 || strcmp(mode_name, "__QI__") == 0 ||
+      strcmp(mode_name, "byte") == 0) {
+    type = kTypeChar;
+  } else if (strcmp(mode_name, "HI") == 0 || strcmp(mode_name, "__HI__") == 0) {
+    type = kTypeShort;
+  } else if (strcmp(mode_name, "SI") == 0 || strcmp(mode_name, "__SI__") == 0) {
+    type = kTypeInt;
+  } else if (strcmp(mode_name, "DI") == 0 || strcmp(mode_name, "__DI__") == 0 ||
+             strcmp(mode_name, "word") == 0) {
+    type = kTypeLongLong;
+  } else if (strcmp(mode_name, "TI") == 0 || strcmp(mode_name, "__TI__") == 0) {
+    type = kTypeInt128;
+  } else {
+    return NULL;
+  }
+  if (base != NULL && TypeIsPrimitive(base) &&
+      (base->type & kTypeUnsigned) != 0) {
+    type |= kTypeUnsigned;
+  } else if (base != NULL && TypeIsPrimitive(base) &&
+             (base->type & kTypeSigned) != 0) {
+    type |= kTypeSigned;
+  }
+  return NewTypeRecordWithSize(type, kQualPlain);
+}
+
+static void ApplyModeAttribute(Syntax* syntax, Symbol* sym) {
+  Attribute* mode = AttributeListFind(SymbolAttributes(sym), "mode");
+  if (mode == NULL) {
+    return;
+  }
+  if (AttributeArgCount(mode) != 1) {
+    SyntaxError(syntax, "'mode' attribute requires a single machine-mode name");
+    return;
+  }
+  const char* mode_name = AttributeArgString(mode, 0);
+  if (sym->type == NULL || !TypeIsPrimitive(sym->type)) {
+    SyntaxError(syntax, "'mode' attribute applies only to integer types");
+    return;
+  }
+  TypeRecord* replacement = TypeForGnuMode(mode_name, sym->type);
+  if (replacement == NULL) {
+    SyntaxError(syntax, "unsupported 'mode' attribute argument '%s'",
+                mode_name != NULL ? mode_name : "");
+    return;
+  }
+  SymbolSetType(sym, replacement);
 }
 
 // Parse an __attribute__((...)) clause list, appending parsed Attribute* to
@@ -746,13 +802,16 @@ void SyntaxApplyDeclarationAttributes(Syntax* syntax, Symbol* sym) {
   ApplyVectorTypeAttribute(syntax, sym);
 
   // Function-behavior flags (also meaningful on forward declarations).
+  // GCC also allows noreturn on function-pointer variables (e.g. Dropbear's
+  // `_dropbear_exit`); treat those as noreturn callees when called.
   if (AttributeListHas(SymbolAttributes(sym), "noreturn")) {
-    if (!TypeIsFunction(sym->type) ||
+    if ((!TypeIsFunction(sym->type) && !TypeIsFunctionPointer(sym->type)) ||
         StorageIs(sym->storage, STO(typedef))) {
       SyntaxError(syntax, "'noreturn' attribute applies only to functions");
     }
     sym->flags.noreturn = true;
   }
+  ApplyModeAttribute(syntax, sym);
   if (AttributeListHas(SymbolAttributes(sym), "always_inline")) {
     sym->flags.always_inline = true;
   }

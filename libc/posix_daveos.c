@@ -1463,6 +1463,10 @@ int ttyname_r(int fd, char* buf, size_t buflen) {
   if (fstat(fd, &st) == 0) {
     if (st.st_rdev == 1) {
       path = "/dev/console";
+    } else if (st.st_rdev == 3) {
+      path = "/dev/tty";
+    } else if (st.st_rdev == 6) {
+      path = "/dev/ptmx";
     } else if (st.st_rdev >= 256) {
       snprintf(tmp, sizeof(tmp), "/dev/pts/%u", (unsigned)(st.st_rdev - 256));
       path = tmp;

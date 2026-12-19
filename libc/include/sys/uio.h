@@ -12,6 +12,13 @@
 extern "C" {
 #endif
 
+#ifndef IOV_MAX
+#define IOV_MAX 1024
+#endif
+#ifndef UIO_MAXIOV
+#define UIO_MAXIOV IOV_MAX
+#endif
+
 struct iovec {
   void* iov_base;
   size_t iov_len;

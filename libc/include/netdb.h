@@ -46,6 +46,14 @@ struct addrinfo {
 #define EAI_SYSTEM -11
 #define EAI_OVERFLOW -12
 
+#define NI_NUMERICHOST 1
+#define NI_NUMERICSERV 2
+#define NI_NOFQDN 4
+#define NI_NAMEREQD 8
+#define NI_DGRAM 16
+#define NI_MAXHOST 1025
+#define NI_MAXSERV 32
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -56,6 +64,8 @@ int getaddrinfo(const char* node, const char* service,
                 const struct addrinfo* hints, struct addrinfo** result);
 void freeaddrinfo(struct addrinfo* result);
 const char* gai_strerror(int error);
+int getnameinfo(const struct sockaddr* addr, socklen_t addrlen, char* host,
+                socklen_t hostlen, char* serv, socklen_t servlen, int flags);
 
 #ifdef __cplusplus
 }

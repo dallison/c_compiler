@@ -14,6 +14,7 @@ typedef struct {
   uint32_t mode;
   uint16_t uid;
   uint16_t gid;
+  uint32_t rdev;
 } DaveWireStatus;
 
 int64_t __davecc_linux_fs_service(int operation, intptr_t first,
