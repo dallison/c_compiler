@@ -367,6 +367,9 @@ a64_entry:
   sub x2, x3, #7
   subs x3, x4, #8
   cmp x3, #9
+  cmp w9, w7, uxth
+  cmp w9, w7, sxth
+  add x0, x1, w2, uxtw
   cmn x4, #10
   adc x5, x6, x7
   adcs x6, x7, x8
@@ -509,6 +512,7 @@ EOF
 
 run_shared_case aarch64 full "$aarch64asm" "$aarch64dasm" "$work/aarch64.s" \
   '^a64_entry:' 'add ' 'adds ' 'sub ' 'subs ' 'cmp ' 'cmn ' 'adc ' 'adcs ' \
+  'cmp w9, w7, uxth' 'cmp w9, w7, sxth' 'add x0, x1, w2, uxtw' \
   'sbc ' 'sbcs ' 'mul ' 'mneg ' 'sdiv ' 'udiv ' 'smulh ' 'umulh ' 'and ' \
   'ands ' 'orr ' 'eor ' 'bic ' 'bics ' 'orn ' 'eon ' 'movz ' \
   'movk ' 'movn ' 'lslv ' 'lsrv ' 'asrv ' 'csel ' 'csinc ' 'csinv ' \

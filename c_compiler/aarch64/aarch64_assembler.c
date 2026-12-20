@@ -759,6 +759,8 @@ static Operand GetOperand(AARCH64Assembler* assembler) {
   // # is optional but encouraged.  GNU as also accepts #(expr) and #NAME.
   if (LexLookingAt(&ASM.lex, TOK(number)) ||
       LexLookingAt(&ASM.lex, TOK(lparen)) ||
+      LexLookingAt(&ASM.lex, TOK(minus)) ||
+      LexLookingAt(&ASM.lex, TOK(plus)) ||
       LookingAtBareConstantImmediate(assembler)) {
     op.type = kIntImmediate;
   } else if (LexLookingAt(&ASM.lex, TOK(fnumber))) {
@@ -921,6 +923,80 @@ static void AssembleAddSubShiftedRegister(AARCH64Assembler* assembler,
   AARCH64EmitAddSubShiftedRegister(&ASMO, rd, rn, op2, op != 0, s != 0);
 }
 
+// ADD/SUB extended register: `add w0, w1, w2, uxth` / `cmp w0, w1, sxth`.
+static bool LookingAtAddSubExtend(AARCH64Assembler* assembler, int* option) {
+  if (!LexLookingAt(&ASM.lex, TOK(identifier))) {
+    return false;
+  }
+  const char* name = ASM.lex.spelling.value;
+  if (StringEqualCaseBlind(&ASM.lex.spelling, "UXTB")) {
+    *option = 0;
+  } else if (StringEqualCaseBlind(&ASM.lex.spelling, "UXTH")) {
+    *option = 1;
+  } else if (StringEqualCaseBlind(&ASM.lex.spelling, "UXTW")) {
+    *option = 2;
+  } else if (StringEqualCaseBlind(&ASM.lex.spelling, "UXTX")) {
+    *option = 3;
+  } else if (StringEqualCaseBlind(&ASM.lex.spelling, "SXTB")) {
+    *option = 4;
+  } else if (StringEqualCaseBlind(&ASM.lex.spelling, "SXTH")) {
+    *option = 5;
+  } else if (StringEqualCaseBlind(&ASM.lex.spelling, "SXTW")) {
+    *option = 6;
+  } else if (StringEqualCaseBlind(&ASM.lex.spelling, "SXTX")) {
+    *option = 7;
+  } else {
+    (void)name;
+    return false;
+  }
+  return true;
+}
+
+static bool ParseAddSubExtend(AARCH64Assembler* assembler, Register rd,
+                              Register rm, int* option, int* amount) {
+  bool dest64 = rd.kind == kX;
+  bool rm64 = rm.kind == kX;
+  // UXTX/SXTX take an X source; the other extends take a W source.
+  if (*option == 3 || *option == 7) {
+    if (!rm64) {
+      AssemblerError(&ASM, "UXTX/SXTX require a 64-bit source register");
+      return false;
+    }
+  } else if (rm64) {
+    AssemblerError(&ASM, "Extend source register must be 32-bit");
+    return false;
+  }
+  if (!dest64 && (*option == 3 || *option == 7)) {
+    AssemblerError(&ASM, "UXTX/SXTX require a 64-bit destination");
+    return false;
+  }
+  LexNextToken(&ASM.lex);
+  *amount = 0;
+  if (LexLookingAt(&ASM.lex, TOK(hash)) ||
+      LexLookingAt(&ASM.lex, TOK(number))) {
+    LexMatch(&ASM.lex, TOK(hash));
+    *amount = (int)AssemblerEvaluateExpression(&ASM);
+  }
+  if (*amount < 0 || *amount > 4) {
+    AssemblerError(&ASM, "Extend shift amount must be 0..4");
+    return false;
+  }
+  return true;
+}
+
+static void AssembleAddSubExtendedRegister(AARCH64Assembler* assembler,
+                                           Register* rd, Register* rn,
+                                           Register* rm, int option, int amount,
+                                           int opcode, int s) {
+  int sf = rd->kind == kX;
+  AssemblerEmitWord(
+      &ASM, ASMO.current_section,
+      ((uint32_t)sf << 31) | ((uint32_t)opcode << 30) | ((uint32_t)s << 29) |
+          (0x59u << 21) | ((uint32_t)rm->num << 16) | ((uint32_t)option << 13) |
+          ((uint32_t)amount << 10) | ((uint32_t)rn->num << 5) |
+          (uint32_t)rd->num);
+}
+
 static void AssembleAddSub(AARCH64Assembler* assembler, int opcode, int s, bool one_operand) {
   Register rd;
   if (!one_operand) {
@@ -983,13 +1059,27 @@ static void AssembleAddSub(AARCH64Assembler* assembler, int opcode, int s, bool 
   Operand src2 = GetOperand(assembler);
   switch (src2.type) {
     case kRegister:
-      if (!CheckRegWidths(assembler, &rd, &src2.reg)) {
-        return;
-      }
       if (LexMatch(&ASM.lex, TOK(comma))) {
+        int extend_option = -1;
+        int extend_amount = 0;
+        if (LookingAtAddSubExtend(assembler, &extend_option)) {
+          if (!ParseAddSubExtend(assembler, rd, src2.reg, &extend_option,
+                                 &extend_amount)) {
+            return;
+          }
+          AssembleAddSubExtendedRegister(assembler, &rd, &rn, &src2.reg,
+                                         extend_option, extend_amount, opcode,
+                                         s);
+          break;
+        }
+        if (!CheckRegWidths(assembler, &rd, &src2.reg)) {
+          return;
+        }
         if (!GetShift(assembler, &src2, rd.kind == kX ? 63 : 31)) {
           return;
         }
+      } else if (!CheckRegWidths(assembler, &rd, &src2.reg)) {
+        return;
       }
       AssembleAddSubShiftedRegister(assembler, &rd, &rn, &src2, rd.kind == kX, opcode, s);
       break;
@@ -1646,6 +1736,12 @@ static void AssembleShiftRight(AARCH64Assembler* assembler, int opc) {
   Register  rn = GetRegister(assembler);
   CheckRegWidths(assembler, &rd, &rn);
   NeedComma(assembler);
+  // ASR/LSR with a register count are the preferred spellings of ASRV/LSRV.
+  if (LexLookingAt(&ASM.lex, TOK(identifier)) &&
+      !LookingAtBareConstantImmediate(assembler)) {
+    AssembleShiftRegister(assembler, opc == 0 ? 10 : 9, rd, rn);
+    return;
+  }
   LexMatch(&ASM.lex, TOK(hash));
   bool is_64bit = rd.kind == kX;
   int64_t shift = AssemblerEvaluateExpression(&ASM);
@@ -1812,6 +1908,12 @@ static void AssembleExtendAlias(AARCH64Assembler* assembler, int opc,
     AssemblerError(&ASM, "Expected 64-bit destination");
     return;
   }
+  // SXTB/SXTH/UXTB/UXTH accept W or X destinations; SXTW requires X.
+  // The source is the corresponding W register.
+  if (rn.kind != kW && rn.kind != kX) {
+    AssemblerError(&ASM, "Expected integer source register");
+    return;
+  }
   int sf = rd.kind == kX;
   int n = sf;
   AssembleBitFieldMove(assembler, opc, &rd, &rn, sf, n, 0, imms);
@@ -1830,11 +1932,11 @@ static void Assemble_sbxth(AARCH64Assembler* assembler) {
 }
 
 static void Assemble_sxtb(AARCH64Assembler* assembler) {
-  AssembleExtendAlias(assembler, 0, 7, true);
+  AssembleExtendAlias(assembler, 0, 7, false);
 }
 
 static void Assemble_sxth(AARCH64Assembler* assembler) {
-  AssembleExtendAlias(assembler, 0, 15, true);
+  AssembleExtendAlias(assembler, 0, 15, false);
 }
 
 static void Assemble_sxtw(AARCH64Assembler* assembler) {

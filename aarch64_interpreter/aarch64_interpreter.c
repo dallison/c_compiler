@@ -583,6 +583,68 @@ static bool ExecuteAddSubReg(AARCH64Interpreter* interpreter, uint32_t insn) {
   return true;
 }
 
+static bool ExecuteAddSubExtended(AARCH64Interpreter* interpreter,
+                                  uint32_t insn) {
+  bool sf = (insn >> 31) & 1;
+  bool op = (insn >> 30) & 1;
+  bool s = (insn >> 29) & 1;
+  int rm = (insn >> 16) & 0x1f;
+  int option = (insn >> 13) & 7;
+  int imm3 = (insn >> 10) & 7;
+  int rn = (insn >> 5) & 0x1f;
+  int rd = insn & 0x1f;
+  if (imm3 > 4) {
+    return false;
+  }
+  uint64_t lhs = ReadSp(interpreter, rn);
+  uint64_t rhs = ReadX(interpreter, rm);
+  switch (option) {
+    case 0:
+      rhs &= 0xff;
+      break;
+    case 1:
+      rhs &= 0xffff;
+      break;
+    case 2:
+      rhs &= 0xffffffffULL;
+      break;
+    case 3:
+      break;
+    case 4:
+      rhs = (uint64_t)SignExtend64(rhs & 0xff, 8);
+      break;
+    case 5:
+      rhs = (uint64_t)SignExtend64(rhs & 0xffff, 16);
+      break;
+    case 6:
+      rhs = (uint64_t)SignExtend64(rhs & 0xffffffffULL, 32);
+      break;
+    case 7:
+      break;
+  }
+  rhs <<= imm3;
+  if (!sf) {
+    lhs &= 0xffffffff;
+    rhs &= 0xffffffff;
+  }
+  uint64_t result;
+  if (s) {
+    if (op) {
+      SetAddSubFlags(interpreter, lhs, ~rhs, 1, sf, &result);
+    } else {
+      SetAddSubFlags(interpreter, lhs, rhs, 0, sf, &result);
+    }
+    WriteX(interpreter, rd, result);
+    return true;
+  }
+  result = op ? (lhs - rhs) : (lhs + rhs);
+  if (!sf) {
+    result &= 0xffffffff;
+  }
+  WriteSp(interpreter, rd, result);
+  return true;
+}
+
 static uint64_t LowOnes(int n) {
   return (n >= 64) ? ~0ULL : ((1ULL << n) - 1);
 }
@@ -1519,6 +1581,9 @@ static bool ExecuteInstruction(AARCH64Interpreter* interpreter, uint32_t insn,
   }
   if ((insn & 0x1F200000) == 0x0B000000) {
     return ExecuteAddSubReg(interpreter, insn);
+  }
+  if ((insn & 0x1F200000) == 0x0B200000) {
+    return ExecuteAddSubExtended(interpreter, insn);
   }
   if ((insn & 0x1F800000) == 0x12800000) {
     return ExecuteMoveWide(interpreter, insn);

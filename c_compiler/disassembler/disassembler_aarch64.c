@@ -555,7 +555,40 @@ bool DAsmDisassembleAArch64(const void* bytes, size_t length, uint64_t address,
                hw * 16);
     return true;
   }
-  if ((inst & 0x1f000000u) == 0x0b000000u) {
+  if ((inst & 0x1f200000u) == 0x0b200000u) {
+    bool sf = (inst >> 31) != 0;
+    bool sub = (inst >> 30) & 1;
+    bool set_flags = (inst >> 29) & 1;
+    int rd = inst & 0x1f;
+    int rn = (inst >> 5) & 0x1f;
+    int rm = (inst >> 16) & 0x1f;
+    int option = (inst >> 13) & 7;
+    int amount = (inst >> 10) & 7;
+    static const char* extends[] = {"uxtb", "uxth", "uxtw", "uxtx",
+                                    "sxtb", "sxth", "sxtw", "sxtx"};
+    bool rm64 = option == 3 || option == 7;
+    const char* op = sub ? (set_flags ? "subs" : "sub")
+                         : (set_flags ? "adds" : "add");
+    if (set_flags && rd == 31) {
+      if (amount == 0) {
+        DAsmFormat(out, "%s %s, %s, %s", sub ? "cmp" : "cmn",
+                   XReg(rn, sf, true), XReg(rm, rm64, false), extends[option]);
+      } else {
+        DAsmFormat(out, "%s %s, %s, %s #%d", sub ? "cmp" : "cmn",
+                   XReg(rn, sf, true), XReg(rm, rm64, false), extends[option],
+                   amount);
+      }
+    } else if (amount == 0) {
+      DAsmFormat(out, "%s %s, %s, %s, %s", op, XReg(rd, sf, !set_flags),
+                 XReg(rn, sf, true), XReg(rm, rm64, false), extends[option]);
+    } else {
+      DAsmFormat(out, "%s %s, %s, %s, %s #%d", op, XReg(rd, sf, !set_flags),
+                 XReg(rn, sf, true), XReg(rm, rm64, false), extends[option],
+                 amount);
+    }
+    return true;
+  }
+  if ((inst & 0x1f200000u) == 0x0b000000u) {
     bool sf = (inst >> 31) != 0;
     bool sub = (inst >> 30) & 1;
     bool set_flags = (inst >> 29) & 1;

@@ -109,6 +109,37 @@ run_case memory_array_and_clobbers 0 \
   '  return x == 2 ? 0 : 1;' \
   '}'
 
+# Dropbear sntrup761 uses AArch64 extended-asm forms the assembler must accept:
+# sxth on W registers, register-count asr/lsl, cmp with uxth/sxth, and a bare
+# negative logical immediate.
+run_case sntrup_kex_asm 0 \
+  'int main(void) {' \
+  '  short x = -2;' \
+  '  short y;' \
+  '  __asm__ volatile ("sbfx %w0,%w1,15,1" : "=r"(y) : "r"(x));' \
+  '  if (y != -1) return 1;' \
+  '  short v = -8;' \
+  '  short s = 1;' \
+  '  __asm__ volatile ("sxth %w0,%w0\n asr %w0,%w0,%w1" : "+&r"(v) : "r"(s));' \
+  '  if (v != -4) return 2;' \
+  '  unsigned int u = 0x1234abcd;' \
+  '  unsigned int z;' \
+  '  __asm__ volatile ("and %w0,%w1,65535\n cmp %w0,%w2,uxth\n cset %w0,eq" : "=r"(z) : "r"(u), "r"(0xabcdu) : "cc");' \
+  '  if (z != 1) return 3;' \
+  '  int n = 0x0000ffff;' \
+  '  int m;' \
+  '  __asm__ volatile ("sxth %w0,%w1\n cmp %w0,%w2,sxth\n csel %w0,%w0,%w2,lt" : "=r"(m) : "r"(n), "r"(-1) : "cc");' \
+  '  if (m != -1) return 4;' \
+  '  unsigned int bits = 1;' \
+  '  unsigned int ctz;' \
+  '  __asm__ volatile ("orr %w0,%w1,-65536\n rbit %w0,%w0\n clz %w0,%w0" : "=r"(ctz) : "r"(bits));' \
+  '  if (ctz != 0) return 5;' \
+  '  long wide = 0x100;' \
+  '  __asm__ volatile ("asr %0,%1,63" : "=r"(wide) : "r"(wide));' \
+  '  if (wide != 0) return 6;' \
+  '  return 0;' \
+  '}'
+
 # Register outputs overwrite their C lvalues even without a "memory" clobber.
 run_optimized_case output_replaces_initializer \
   'int main(void) {' \
