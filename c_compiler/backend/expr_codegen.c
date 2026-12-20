@@ -3523,6 +3523,15 @@ static IRNode* GenerateAssignment(Generator* gen, BinaryASTNode* node) {
     // The value of the assignment is the value the bit-field now holds.
     return ExtractBitfieldValue(gen, value, bitfield);
   }
+  if (TypeIsStructOrUnion(node->left->type) ||
+      TypeUsesLongDoubleRepresentation(node->left->type) ||
+      TypeIsInt128(node->left->type) || TypeIsVector(node->left->type) ||
+      TypeIsMemberPointerAggregate(node->left->type)) {
+    // A struct expression yields the object, not the source address used by
+    // the memcpy.  Returning that address made `a = b = c` take the address
+    // of the address and copy the wrong bytes.
+    return dest;
+  }
   return result_address_needed ? dest : value;
 }
 

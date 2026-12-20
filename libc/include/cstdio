@@ -44,6 +44,7 @@ using ::vsscanf;
 using ::fgetc;
 using ::fgets;
 using ::fputc;
+using ::putc;
 using ::fputs;
 using ::getc;
 using ::getchar;

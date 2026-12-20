@@ -53,3 +53,4 @@ strtok_r
 write
 strnlen
 memalignment
+putc

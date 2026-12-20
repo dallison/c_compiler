@@ -188,6 +188,7 @@ int fgetc(FILE *stream);
 char *fgets(char * restrict s, int n,
      FILE * restrict stream);
 int fputc(int c, FILE *stream);
+int putc(int c, FILE *stream);
 int fputs(const char * restrict s,
      FILE * restrict stream);
 int getc(FILE *stream);

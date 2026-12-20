@@ -11,6 +11,8 @@
 
 #include "asm_module.h"
 
+struct Assembler;
+
 typedef enum {
   kAARCH64FixupNone,
   kAARCH64FixupRelocationOnly,
@@ -32,6 +34,9 @@ typedef struct {
   // Optional symbolic spelling for instructions whose encoded immediate is
   // intentionally zero until the linker applies a relocation; NULL if absent.
   char* symbolic_text;
+  // Set during long-branch relaxation when this known target is out of the
+  // instruction's immediate range and the branch can be expanded.
+  bool needs_relax;
 } AARCH64ProgramInstruction;
 
 const AsmModuleTargetOps* AARCH64ProgramTargetOps(void);
@@ -44,5 +49,10 @@ void AARCH64ProgramEmitFixup(AsmModule* module, uint32_t word,
                              const char* symbol, int32_t addend,
                              bool force_relocation,
                              const char* symbolic_text);
+
+// Expands tbz/tbnz, cbz/cbnz, and b.cond whose local targets sit outside the
+// instruction immediate.  Leaves `assembler` reset for a later object emit.
+bool AARCH64ProgramRelaxLongBranches(AsmModule* module,
+                                     struct Assembler* assembler);
 
 #endif /* aarch64_program_h */

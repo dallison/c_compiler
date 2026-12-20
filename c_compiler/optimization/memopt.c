@@ -556,10 +556,13 @@ static void CrossBlockLoadCSE(Generator* gen) {
   VectorInit(&loads);
   HashMap ids;
   HashMapInit(&ids, 64);
+  HashMap seen_linear;
+  HashMapInit(&seen_linear, 128);
   int linear = 0;
   for (IRNode* node = GeneratorFirstInstruction(gen); node != NULL;
        node = IRNext(node)) {
     int here = linear++;
+    HashMapInsert(&seen_linear, (uint64_t)(uintptr_t)node, here);
     if (node->block == NULL) {
       continue;
     }
@@ -584,7 +587,10 @@ static void CrossBlockLoadCSE(Generator* gen) {
          location.kind == kIRMemoryExtern)) {
       IRNode* val = StoredValue(node);
       if (val != NULL && val->type != NULL && !TypeIsVolatile(val->type) &&
-          !IRIsVariable(val) && (IRIsConstant(val) || val->block != NULL)) {
+          !IRIsVariable(val) &&
+          (IRIsConstant(val) ||
+           (val->block != NULL &&
+            HashMapFind(&seen_linear, (uint64_t)(uintptr_t)val, -1) >= 0))) {
         LoadInfo* info = calloc(1, sizeof(LoadInfo));
         info->load = node;
         info->value = val;
@@ -596,6 +602,7 @@ static void CrossBlockLoadCSE(Generator* gen) {
       }
     }
   }
+  HashMapDestruct(&seen_linear);
   int num_loads = (int)loads.length;
   if (num_loads == 0) {
     HashMapDestruct(&ids);

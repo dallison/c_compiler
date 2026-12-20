@@ -441,6 +441,95 @@ __attribute__((noinline)) int fast_tail_duplicate(MemoptParent* p, int slow) {
   return p->flag;
 }
 
+// `if (cond) { goto label; ... }` is not a single goto.  The label can sit
+// inside a later statement of the same compound, which Vim's xdiff does.
+__attribute__((noinline)) int goto_into_following_loop(int flags, int n) {
+  int i = 0;
+  if (flags) {
+    goto skip;
+    while (i < n) {
+    skip:
+      i++;
+    }
+  }
+  return i;
+}
+
+struct chained_assign_pair {
+  long a;
+  long b;
+};
+
+__attribute__((noinline)) int chained_struct_assignment(void) {
+  struct chained_assign_pair cursor;
+  struct chained_assign_pair pos;
+  struct chained_assign_pair orig;
+  cursor.a = 3;
+  cursor.b = 4;
+  orig = pos = cursor;
+  pos.a = 9;
+  if (orig.a != 3 || orig.b != 4 || pos.a != 9 || pos.b != 4) {
+    return 1;
+  }
+  return 0;
+}
+
+__attribute__((noinline)) int assigned_pointer_index(const char *cmd) {
+  const char *p = cmd;
+  return (p = cmd + 1)[0] == 'x' && p[1] == 'y' ? 1 : 0;
+}
+
+__attribute__((noinline)) int rotated_while_ascii_upper(unsigned char *p) {
+  unsigned char *p2 = p;
+  int c;
+  while ((c = *p2) != 0) {
+    if (c >= 'a' && c <= 'z') {
+      *p2 = (unsigned char)(c - ('a' - 'A'));
+    }
+    p2++;
+  }
+  return (int)(p2 - p);
+}
+
+static unsigned long preheader_hoist_bits[16];
+
+__attribute__((noinline)) int preheader_hoist_step(int maxfd,
+                                                   unsigned long *bits,
+                                                   long *tvp,
+                                                   int *retries) {
+  if (*retries > 0) {
+    (*retries)--;
+    return -1;
+  }
+  long bonus = tvp != 0 ? tvp[0] + tvp[1] : 0;
+  return maxfd + (int)(bits[0] & 0xffUL) + (int)bonus;
+}
+
+__attribute__((noinline)) int fallthrough_preheader_hoist(int fd, long wait_ms,
+                                                          int retries) {
+  long tv[2];
+  long *tvp;
+  if (wait_ms >= 0) {
+    tv[0] = wait_ms / 1000;
+    tv[1] = (wait_ms % 1000) * 1000;
+    tvp = tv;
+  } else {
+    tvp = 0;
+  }
+retry:
+  for (int i = 0; i < 16; i++) {
+    preheader_hoist_bits[i] = 0;
+  }
+  if (fd >= 0 && fd < 1024) {
+    preheader_hoist_bits[fd / 64] |= 1UL << (fd % 64);
+  }
+  int r = preheader_hoist_step(fd + 1, preheader_hoist_bits, tvp, &retries);
+  if (r == -1) {
+    goto retry;
+  }
+  return r;
+}
+
 int main(void) {
   int result = 0;
   int checkpoint_input = 31;
@@ -522,6 +611,29 @@ int main(void) {
       fast_tail_duplicate(&parent, 1) != 43 ||
       field.owed != 23) {
     result |= 64;
+  }
+  if (goto_into_following_loop(0, 3) != 0 ||
+      goto_into_following_loop(1, 0) != 1 ||
+      goto_into_following_loop(1, 1) != 1 ||
+      goto_into_following_loop(1, 3) != 3) {
+    result |= 16;
+  }
+  if (chained_struct_assignment() != 0) {
+    result |= 32;
+  }
+  if (assigned_pointer_index("axyz") != 1 ||
+      assigned_pointer_index("abc") != 0) {
+    result |= 4;
+  }
+  unsigned char upper_buf[8] = "term";
+  if (rotated_while_ascii_upper(upper_buf) != 4 ||
+      upper_buf[0] != 'T' || upper_buf[1] != 'E' ||
+      upper_buf[2] != 'R' || upper_buf[3] != 'M' || upper_buf[4] != 0) {
+    result |= 2;
+  }
+  if (fallthrough_preheader_hoist(3, 1002, 1) != (4 + 8 + 1 + 2000) ||
+      fallthrough_preheader_hoist(3, -1, 1) != (4 + 8)) {
+    result |= 1;
   }
   return result;
 }

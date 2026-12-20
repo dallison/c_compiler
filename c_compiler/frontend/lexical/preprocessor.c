@@ -499,22 +499,26 @@ static void PredefineMacros(Preprocessor* p) {
   char* now_string = ctime(&now);
   // now_string is of the form: Thu Nov 24 18:22:48 1986\n\0
   //                            ^   ^   ^  ^        ^
-  //                            0   4   8  10       18
+  //                            0   4   8  11       20
 
-  // __DATE__ is defined to be of the form: Mmm dd yyyy
+  // __DATE__ is a string literal of the form: "Mmm dd yyyy"
   String date_value;
-  StringInitFromSegment(&date_value, &now_string[4], 4);  // Including space.
+  StringInit(&date_value, "\"");
+  StringAppendSegment(&date_value, &now_string[4], 4);  // Including space.
   StringAppendSegment(&date_value, &now_string[8], 3);    // Including space.
-  StringAppendSegment(&date_value, &now_string[18], 4);
+  StringAppendSegment(&date_value, &now_string[20], 4);
+  StringAppendChar(&date_value, '"');
   PreprocessorDefineMacro(p, "__DATE__", date_value.value);
   StringDestruct(&date_value);
 
-  // __TIME__ is of the form: hh:mm:ss
+  // __TIME__ is a string literal of the form: "hh:mm:ss"
   // It is the time when the translation unit was translated, not the
   // time when the macro is replaced.  In other words, this does not
   // change during the compilation.
   String time_value;
-  StringInitFromSegment(&time_value, &now_string[10], 8);
+  StringInit(&time_value, "\"");
+  StringAppendSegment(&time_value, &now_string[11], 8);
+  StringAppendChar(&time_value, '"');
   PreprocessorDefineMacro(p, "__TIME__", time_value.value);
   StringDestruct(&time_value);
 

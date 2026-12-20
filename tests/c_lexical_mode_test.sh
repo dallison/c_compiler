@@ -473,3 +473,20 @@ expect_fail_with c23_register_address \
   "Cannot take the address of a register object" \
   'int main(void) { return *(int *)&(register int){1}; }' \
   -std=c23
+
+# __DATE__ is "Mmm dd yyyy" and __TIME__ is "hh:mm:ss".
+expect_compile predefined_date_time_strings \
+  'const char *date = __DATE__;
+const char *time = __TIME__;
+const char *stamp = __DATE__ " " __TIME__;
+int main(void) {
+  return date[3] == 32 && date[6] == 32 &&
+                 date[7] >= 48 && date[7] <= 57 &&
+                 date[10] >= 48 && date[10] <= 57 && date[11] == 0 &&
+                 time[2] == 58 && time[5] == 58 && time[8] == 0 &&
+                 stamp[11] == 32 && stamp[12] >= 48 && stamp[12] <= 57 &&
+                 stamp[20] == 0
+             ? 0
+             : 1;
+}' \
+  -std=c11

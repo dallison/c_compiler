@@ -450,11 +450,12 @@ void CheckForVarUse(IRNode* read, ASTNode* node) {
     case AST_OP(lshifteq):
     case AST_OP(rshifteq):
     case AST_OP(rshifteql):
-    case AST_OP(rshifteqa): {
-      BinaryASTNode* b = (BinaryASTNode*)node;
-      CheckForVarUse(read, b->left);
+    case AST_OP(rshifteqa):
+      // The value of an assignment is the stored value, not a read of the
+      // destination variable.  `(p = skipwhite(p))[0]` loads through that
+      // pointer; marking the load as a use of `p` left SSA unable to find
+      // the variable node on the address chain.
       break;
-    }
     case AST_OP(preinc):
     case AST_OP(predec): {
       UnaryASTNode* n = (UnaryASTNode*)node;

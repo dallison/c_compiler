@@ -8,6 +8,8 @@
 
 #include "codemotion.h"
 
+#include <stdlib.h>
+
 #include "alias.h"
 #include "loop_info.h"
 
@@ -111,8 +113,108 @@ static bool IsFoldedAddressOffset(IRNode* inst) {
   return true;
 }
 
+static int* BuildBlockLinearPositions(Generator* gen, size_t* num_blocks_out) {
+  size_t num_blocks = gen->basic_blocks.length;
+  *num_blocks_out = num_blocks;
+  if (num_blocks == 0) {
+    return NULL;
+  }
+  int* positions = malloc(num_blocks * sizeof(int));
+  for (size_t i = 0; i < num_blocks; i++) {
+    positions[i] = -1;
+  }
+  int next_pos = 0;
+  for (IRNode* inst = GeneratorFirstInstruction(gen); inst != NULL;
+       inst = IRNext(inst)) {
+    if (inst->block == NULL) {
+      continue;
+    }
+    size_t id = (size_t)inst->block->block_id;
+    if (id < num_blocks && positions[id] < 0) {
+      positions[id] = next_pos++;
+    }
+  }
+  return positions;
+}
+
+static int BlockLinearPos(const int* positions, size_t num_blocks,
+                          const BasicBlock* block) {
+  if (positions == NULL || block == NULL) {
+    return -1;
+  }
+  size_t id = (size_t)block->block_id;
+  return id < num_blocks ? positions[id] : -1;
+}
+
+static bool InputNeedsLinearPrecedence(IRNode* input) {
+  if (input == NULL || IRIsConstant(input) || input->block == NULL) {
+    return false;
+  }
+  switch (input->opcode) {
+    case IR_OP(localvar):
+    case IR_OP(externvar):
+    case IR_OP(argument):
+    case IR_OP(staticvar):
+    case IR_OP(tempvar):
+    case IR_OP(ssavar):
+    case IR_OP(phi):
+    case IR_OP(label):
+    case IR_OP(named_label):
+      return false;
+    default:
+      return true;
+  }
+}
+
+// Backends lower IR in a single forward walk of the linear instruction list,
+// so moving |inst| to |target| must keep every expression input ahead of
+// |target| and (when |check_outputs|) every reachable user at or after |target|.
+static bool MovePreservesLinearOrder(const int* positions, size_t num_blocks,
+                                     IRNode* inst, const BasicBlock* target,
+                                     bool allow_same_input_block,
+                                     bool allow_same_output_block,
+                                     bool check_outputs) {
+  int target_pos = BlockLinearPos(positions, num_blocks, target);
+  if (target_pos < 0) {
+    return false;
+  }
+  for (size_t i = 0; i < inst->inputs.length; i++) {
+    IRNode* input = inst->inputs.value.p[i];
+    if (!InputNeedsLinearPrecedence(input)) {
+      continue;
+    }
+    int in_pos = BlockLinearPos(positions, num_blocks, input->block);
+    if (in_pos < 0) {
+      return false;
+    }
+    if (allow_same_input_block ? (in_pos > target_pos)
+                               : (in_pos >= target_pos)) {
+      return false;
+    }
+  }
+  if (check_outputs) {
+    for (size_t i = 0; i < inst->outputs.length; i++) {
+      IRNode* user = inst->outputs.value.p[i];
+      if (user == NULL || user->block == NULL || user->block->is_unreachable ||
+          user->opcode == IR_OP(phi)) {
+        continue;
+      }
+      int user_pos = BlockLinearPos(positions, num_blocks, user->block);
+      if (user_pos < 0) {
+        return false;
+      }
+      if (allow_same_output_block ? (target_pos > user_pos)
+                                  : (target_pos >= user_pos)) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
 static bool IsHoistCandidate(Generator* gen, const LoopInfo* loop,
                              LoopMemoryEffects effects, Set* moved,
+                             const int* block_positions, size_t num_blocks,
                              IRNode* inst) {
   if (IsFoldedAddressOffset(inst)) {
     return false;
@@ -131,6 +233,13 @@ static bool IsHoistCandidate(Generator* gen, const LoopInfo* loop,
       SetContains(moved, inst) ||
       (!IRIsLoad(inst) && !IRIsExpression(inst)) ||
       !IsLoopInvariant(loop, inst) || UsesVLAStorage(inst)) {
+    return false;
+  }
+  if (!MovePreservesLinearOrder(block_positions, num_blocks, inst,
+                                loop->preheader,
+                                /*allow_same_input_block=*/true,
+                                /*allow_same_output_block=*/false,
+                                /*check_outputs=*/true)) {
     return false;
   }
   // A load is only invariant if nothing in the loop can write the location it
@@ -152,7 +261,14 @@ static bool IsHoistCandidate(Generator* gen, const LoopInfo* loop,
 static void HoistToPreheader(Generator* gen, const LoopInfo* loop,
                              IRNode* inst) {
   BasicBlock* preheader = loop->preheader;
-  BasicBlockMoveInstructionBefore(gen, inst, preheader->end_code);
+  if (IRIsBranch(preheader->end_code)) {
+    BasicBlockMoveInstructionBefore(gen, inst, preheader->end_code);
+  } else {
+    // A fallthrough preheader has no branch terminator (and may consist solely
+    // of a merge label).  Append after end_code so branches to the label and
+    // initializers already in the preheader run before the hoisted instruction.
+    BasicBlockMoveInstructionAfter(gen, inst, preheader->end_code);
+  }
 }
 
 // GVN keeps identical `base + small constant` nodes apart so that each can
@@ -178,7 +294,9 @@ static IRNode* FindHoistedTwin(const LoopInfo* loop, Set* moved,
   return NULL;
 }
 
-static bool HoistLoopInvariants(Generator* gen, LoopInfo* loop, Set* moved) {
+static bool HoistLoopInvariants(Generator* gen, LoopInfo* loop, Set* moved,
+                                const int* block_positions,
+                                size_t num_blocks) {
   // Nested loops are eligible: inner preheaders sit inside the parent, so an
   // invariant moved inward can be considered again for the enclosing loop.
   // A per-loop `moved` set (not a function-wide one) is what makes that work.
@@ -201,7 +319,8 @@ static bool HoistLoopInvariants(Generator* gen, LoopInfo* loop, Set* moved) {
            !BasicBlockIsEmpty(block) && inst != BasicBlockEnd(block);
            inst = next) {
         next = IRNext(inst);
-        if (IsHoistCandidate(gen, loop, effects, moved, inst)) {
+        if (IsHoistCandidate(gen, loop, effects, moved, block_positions,
+                             num_blocks, inst)) {
           IRNode* twin = FindHoistedTwin(loop, moved, inst);
           if (twin != NULL) {
             GeneratorReplaceInstruction(gen, inst, twin);
@@ -221,6 +340,8 @@ static bool HoistLoopInvariants(Generator* gen, LoopInfo* loop, Set* moved) {
 }
 
 void CodeMotionOptimization(Generator* gen) {
+  size_t num_blocks = 0;
+  int* block_positions = BuildBlockLinearPositions(gen, &num_blocks);
   int max_depth = 0;
   for (size_t i = 0; i < gen->loops.length; i++) {
     LoopInfo* loop = gen->loops.value.p[i];
@@ -237,11 +358,12 @@ void CodeMotionOptimization(Generator* gen) {
       if (loop->depth == depth) {
         Set moved;
         SetInitForPointers(&moved);
-        HoistLoopInvariants(gen, loop, &moved);
+        HoistLoopInvariants(gen, loop, &moved, block_positions, num_blocks);
         SetDestruct(&moved);
       }
     }
   }
+  free(block_positions);
 }
 
 typedef struct {
@@ -249,6 +371,8 @@ typedef struct {
   Map ssa_versions;
   Map pooled_vars;
   Set incdec_symbols;
+  int* block_positions;
+  size_t num_blocks;
   bool changed;
 } SinkContext;
 
@@ -647,7 +771,13 @@ static void SinkInstructionsInBlock(BasicBlock* block, void* data) {
     // bypassed on any exit path, or verify a valid non-cyclic region.
     while (cand != NULL && cand != block) {
       IRNode* insert_pos = BlockSinkInsertPos(cand);
-      if (insert_pos != NULL && HasBypassPathToExit(gen, block, cand)) {
+      if (insert_pos != NULL &&
+          MovePreservesLinearOrder(ctx->block_positions, ctx->num_blocks, inst,
+                                   cand,
+                                   /*allow_same_input_block=*/false,
+                                   /*allow_same_output_block=*/true,
+                                   /*check_outputs=*/!is_ssa_store) &&
+          HasBypassPathToExit(gen, block, cand)) {
         Vector between;
         VectorInit(&between);
         bool region_ok = CollectBlocksBetween(gen, block, cand, &between);
@@ -742,6 +872,7 @@ bool CodeSinkingOptimization(Generator* gen) {
 
   SinkContext ctx;
   ctx.gen = gen;
+  ctx.block_positions = BuildBlockLinearPositions(gen, &ctx.num_blocks);
   ctx.changed = false;
   MapInitForPointerKeys(&ctx.ssa_versions);
   MapInitForPointerKeys(&ctx.pooled_vars);
@@ -789,5 +920,6 @@ bool CodeSinkingOptimization(Generator* gen) {
   SetDestruct(&ctx.incdec_symbols);
   MapDestruct(&ctx.pooled_vars);
   MapDestruct(&ctx.ssa_versions);
+  free(ctx.block_positions);
   return ctx.changed;
 }

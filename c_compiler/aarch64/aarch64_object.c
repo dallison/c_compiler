@@ -58,9 +58,20 @@ bool AARCH64ObjectModuleOpen(AARCH64ObjectModule* module, String* src_file,
   return true;
 }
 
+static bool RelaxProgramBranches(AARCH64ObjectModule* module) {
+  if (!module->owns_assembler) {
+    return true;
+  }
+  return AARCH64ProgramRelaxLongBranches(&module->program,
+                                         &module->assembler.base);
+}
+
 bool AARCH64ObjectModuleFinalize(AARCH64ObjectModule* module) {
   if (module->failed || module->program.failed ||
       module->program.operations.length == 0) {
+    return false;
+  }
+  if (!RelaxProgramBranches(module)) {
     return false;
   }
 
@@ -70,6 +81,9 @@ bool AARCH64ObjectModuleFinalize(AARCH64ObjectModule* module) {
 
 bool AARCH64ObjectModuleWriteAssembly(AARCH64ObjectModule* module, FILE* out) {
   if (module->failed || module->program.failed) {
+    return false;
+  }
+  if (!RelaxProgramBranches(module)) {
     return false;
   }
   return AsmModuleWriteText(&module->program, out);

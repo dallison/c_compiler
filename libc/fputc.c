@@ -57,6 +57,10 @@ int fputc(int c, FILE* stream) {
   return (unsigned char)c;
 }
 
+int putc(int c, FILE* stream) {
+  return fputc(c, stream);
+}
+
 int putchar(int c) {
   return fputc(c, stdout);
 }

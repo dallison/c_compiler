@@ -1973,9 +1973,14 @@ static ASTNode* CheckSingleBranch(ASTNode* stmt, ASTOpcode opcode) {
   }
   if (stmt->op == AST_OP(compound)) {
     CompoundStatementASTNode* c = (CompoundStatementASTNode*)stmt;
-    if (c->statements->length >= 1) {
-      stmt = c->statements->value.p[0];
+    // A compound is a single branch only when that branch is its sole
+    // statement.  `{ goto skip; while (...) { skip: ... } }` starts with a
+    // goto and still has to emit the loop; treating it as `if (cond) goto`
+    // dropped the label and left the branch dangling.
+    if (c->statements->length != 1) {
+      return NULL;
     }
+    stmt = c->statements->value.p[0];
   }
   if (stmt->op == opcode) {
     return stmt;
