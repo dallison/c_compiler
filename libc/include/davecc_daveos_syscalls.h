@@ -265,6 +265,11 @@ long daveos_clone(unsigned long flags, void* child_stack, int* parent_tid,
 /* pty master only: slave index (TIOCGPTN) and slave lock (TIOCSPTLCK). */
 #define DAVEOS_TIOCGPTN 0x80045430UL
 #define DAVEOS_TIOCSPTLCK 0x40045431UL
+/* Loop-device ioctls (Linux numbers). SET_FD takes a backing file fd. */
+#define DAVEOS_LOOP_SET_FD 0x4C00u
+#define DAVEOS_LOOP_CLR_FD 0x4C01u
+#define DAVEOS_LOOP_SET_PATH 0x4C10u /* arg: user path of the backing file */
+#define DAVEOS_LOOP_GET_PATH 0x4C11u /* arg: user buffer, 64 bytes */
 
 #ifndef DAVEOS_TERMIOS_STRUCT
 #define DAVEOS_TERMIOS_STRUCT
