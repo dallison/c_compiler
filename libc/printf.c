@@ -242,7 +242,7 @@ STATIC void FixFloatPrecision(ConversionFormat* fmt, size_t max) {
   if (fmt->precision == kWidthDefault) {
     fmt->precision = 6;
   }
-  if (fmt->precision <= 0) {
+  if (fmt->precision < 0) {
     fmt->precision = 6;
   }
   if (fmt->precision > max) {

@@ -104,7 +104,9 @@ STATIC void FixFloat(struct FloatPrinter* printer, double f) {
 
 
 // Write 0.00000 with precision number of digits after the point.
+// Precision 0 writes "0" with no decimal point (C %f / %e).
 STATIC char* WriteZero(int precision, char* buf, size_t size) {
+  const int start_precision = precision;
   char* end = buf + size - 1;
   char* p = end;
   *p-- = '\0';
@@ -112,7 +114,9 @@ STATIC char* WriteZero(int precision, char* buf, size_t size) {
      *p-- = '0';
      --precision;
    }
-   *p-- = '.';
+   if (start_precision > 0) {
+     *p-- = '.';
+   }
    *p-- = '0';
    return p + 1;
 }
@@ -155,24 +159,33 @@ STATIC char* PrintFixedPoint(struct FloatPrinter* printer, int precision, char* 
   __Round(printer->fx);
   
   // Write the whole number in decimal, putting a decimal point
-  // in the appropriate place.
+  // in the appropriate place.  Precision 0 omits the point.
+  const int start_precision = precision;
   bool point_printed = false;
+  bool wrote_digit = false;
   while (!__IsZeroHalf(&printer->fx[FIXED_SIZE_WHOLE_PART])) {
-    if (precision == 0) {
+    if (precision == 0 && start_precision > 0) {
       *p-- = '.';
       point_printed = true;
     }
     uint8_t r = __DivModBy10Half(&printer->fx[FIXED_SIZE_WHOLE_PART]);
     *p-- = r + '0';
+    wrote_digit = true;
     --precision;
   }
   // Write any leading zeroes.
   for (uint8_t i = 0; i < leading_zeroes; i++) {
     *p-- = '0';
   }
+  // A missing decimal means the integer part is still needed.  Precision 0
+  // already wrote that integer, so only values smaller than 1 need a leading 0.
   if (!point_printed) {
-    *p-- = '.';
-    *p-- = '0';
+    if (start_precision > 0) {
+      *p-- = '.';
+    }
+    if (!wrote_digit || start_precision > 0) {
+      *p-- = '0';
+    }
   }
   if (printer->sign) {
     *p-- = '-';
@@ -269,8 +282,9 @@ STATIC char* PrintFixedPointScientific(struct FloatPrinter* printer, int precisi
   *end-- = '\0';
   char* p = WriteExponent(exp, end);
   *p-- = 'e';
+  const int start_precision = precision;
   while (!__IsZeroHalf(&printer->fx[FIXED_SIZE_WHOLE_PART])) {
-    if (precision == 0) {
+    if (precision == 0 && start_precision > 0) {
       *p-- = '.';
     }
     uint8_t r = __DivModBy10Half(&printer->fx[FIXED_SIZE_WHOLE_PART]);
