@@ -1495,11 +1495,16 @@ static ASTNode* ParseSizeof(Syntax* syntax, TokenClass followers) {
     assert(size != -1);
     result = NewSizeofASTNodeWithKnownSize(size,
                                            syntax->lex->current_token_location);
+  } else if (has_brackets) {
+    // `sizeof(unary)` and `sizeof(expr, expr)` parenthesize a full expression.
+    // The opening '(' is already consumed; parse the expression and let the
+    // closing ')' be consumed below.  Reusing found_open_paren here made a
+    // nested '(' such as `sizeof(*(p))` steal the sizeof parentheses.
+    ASTNode* expr =
+        SyntaxParseExpression(syntax, followers | TC(closebra));
+    result = NewSizeofASTNodeWithExpression(expr,
+                                            syntax->lex->current_token_location);
   } else {
-    if (has_brackets) {
-      syntax->found_open_paren = true;
-      has_brackets = false;
-    }
     ASTNode* expr = ParseUnaryExpression(syntax, followers);
     result = NewSizeofASTNodeWithExpression(expr,
                                             syntax->lex->current_token_location);
@@ -1549,11 +1554,14 @@ static ASTNode* ParseAlignof(Syntax* syntax, TokenClass followers) {
     assert(alignment != -1);
     result = NewAlignofASTNodeWithKnownAlignment(
         alignment, syntax->lex->current_token_location);
+  } else if (has_brackets) {
+    // Same parenthesis rule as sizeof: a nested '(' must not consume the
+    // alignof closing parenthesis.
+    ASTNode* expr =
+        SyntaxParseExpression(syntax, followers | TC(closebra));
+    result = NewAlignofASTNodeWithExpression(
+        expr, syntax->lex->current_token_location);
   } else {
-    if (has_brackets) {
-      syntax->found_open_paren = true;
-      has_brackets = false;
-    }
     ASTNode* expr = ParseUnaryExpression(syntax, followers);
     result = NewAlignofASTNodeWithExpression(
         expr, syntax->lex->current_token_location);

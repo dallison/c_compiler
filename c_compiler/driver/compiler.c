@@ -1298,15 +1298,23 @@ static void InitScalar(ASTNode* expr, ASTNode* subinit, int offset,
   }
 }
 
-static void InitArray(ASTNode* expr, ASTNode* subinit, int offset,
+static void InitArray(ASTNode* expr, TypeRecord* dest_type, int offset,
                       Vector* initializers) {
-  TypeRecordCalculateSize(expr->type);
+  // The destination array size is authoritative.  A string literal's own type
+  // includes the terminating NUL, and TypeRecordCalculateSize would restore
+  // that length after semantic analysis narrowed the literal to an exact-fit
+  // array (`char a[3] = "abc"`).  Emitting the NUL would extend the object
+  // past its declared size and overwrite the next static member.
+  if (dest_type == NULL) {
+    dest_type = expr->type;
+  }
+  TypeRecordCalculateSize(dest_type);
   Initializer* init_out = calloc(1, sizeof(Initializer));
   ConstantASTNode* string_node = (ConstantASTNode*)expr;
   init_out->type = kInitTypeMemory;
   init_out->offset = offset;
   BufferInit(&init_out->value.memory);
-  size_t memory_size = expr->type->size;
+  size_t memory_size = (size_t)dest_type->size;
   size_t length;
   if (TypeIsInt(expr->type)) {
     // Wide string literal, string length includes 0 at end.
@@ -1505,7 +1513,8 @@ static void ExpandBracedInitializer(BracedInitializerASTNode* init,
       ASTNode* initval = InitCompoundLiteral(designated_init->init);
       ExpandBracedInitializer((BracedInitializerASTNode*)initval, offset, initializers);
     } else if (TypeIsArray(designated_init->base.type)) {
-      InitArray(designated_init->init, subinit, offset, initializers);
+      InitArray(designated_init->init, designated_init->base.type, offset,
+                initializers);
     } else {
       // Whole struct is not possible at static level since they
       // are not compile-time constants.
@@ -1619,7 +1628,16 @@ static ASTNode* CompilerRegisterConstexprStatic(Symbol* symbol,
   if (init != NULL && init->op == AST_OP(expr_init)) {
     init = ((ExpressionInitializerASTNode*)init)->expr;
   }
+  bool cxx_core_constant =
+      CompilerIsCXX() &&
+      (symbol->flags.is_constexpr || symbol->flags.is_constinit);
+  if (cxx_core_constant) {
+    compiler->cxx_core_constant_depth++;
+  }
   ASTNode* simplified = AnalyzeInitializer(symbol->type, init, true);
+  if (cxx_core_constant) {
+    compiler->cxx_core_constant_depth--;
+  }
   if (simplified == NULL || simplified->op != AST_OP(braced_init)) {
     return NULL;
   }
@@ -4028,8 +4046,18 @@ static void CompileDeclarationNode(Syntax* syntax, ASTNode* node) {
                 if (initializer == NULL) {
                   initializer = decl->initializer;
                 }
+                bool cxx_core_constant =
+                    CompilerIsCXX() &&
+                    (decl->symbol->flags.is_constexpr ||
+                     decl->symbol->flags.is_constinit);
+                if (cxx_core_constant) {
+                  compiler->cxx_core_constant_depth++;
+                }
                 ASTNode* simplified_init = AnalyzeInitializer(
                     decl->symbol->type, initializer, true);
+                if (cxx_core_constant) {
+                  compiler->cxx_core_constant_depth--;
+                }
                 // This is an initialized static variable.  The initializer has
                 // been simplified to a braced initializer containing only
                 // designated initializers.
@@ -5128,6 +5156,7 @@ static void InitBasic(Compiler* compiler, const char* filename) {
   compiler->constexpr_codegen_recover = false;
   compiler->immediate_function_context_depth = 0;
   compiler->constant_evaluation_required_depth = 0;
+  compiler->cxx_core_constant_depth = 0;
   compiler->speculative_constant_fold_depth = 0;
   compiler->save_ir = false;
   compiler->save_ast = false;

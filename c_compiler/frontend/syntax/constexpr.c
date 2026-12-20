@@ -8823,16 +8823,53 @@ static bool EvaluateConstexprAddressValue(ConstEvalContext* ctx, ASTNode* node,
     if (source_pointee != NULL && TypeIsVoid(source_pointee) &&
         target_pointee != NULL && !TypeIsVoid(target_pointee) &&
         !establishes_allocated_type && !lowers_placement_new) {
-      TypeRecord* address_type = ConstexprAddressPointeeType(ctx, *result);
-      if (!CompilerCXXAtLeast(kLanguageStandardCXX26) ||
-          address_type == NULL ||
-          !TypeEqualIgnoringTopLevelQualifierMask(
-              target_pointee, address_type,
-              kQualConst | kQualVolatile | kQualRestrict)) {
-        ReportConstexprPlacementFailure(
-            node, "constexpr conversion from void pointer requires an object "
-                  "of similar type");
-        return false;
+      // C constant initializers, and C++ static initializers, may convert a
+      // constant address through void*.  A C++ core constant expression may
+      // do that only from C++26, and only when the object type matches.
+      bool core_constant =
+          CompilerIsCXX() && compiler->cxx_core_constant_depth > 0;
+      bool null_address =
+          result->is_address && result->ivalue == 0 &&
+          result->address_binding == NULL && result->address_slot == NULL &&
+          result->address_object == NULL && result->heap_block == NULL;
+      if (core_constant) {
+        TypeRecord* address_type = ConstexprAddressPointeeType(ctx, *result);
+        if (address_type == NULL && result->address_object != NULL) {
+          TypeRecord* object_type = result->address_object->type;
+          if (object_type != NULL) {
+            address_type = TypeIsFixedArray(object_type) &&
+                                   object_type->next != NULL
+                               ? object_type->next
+                               : object_type;
+          }
+        }
+        // File-scope objects are named by a binding the current evaluation
+        // context does not own.  The binding still records the object's type.
+        if (address_type == NULL && result->address_binding != NULL) {
+          ConstexprBinding* binding = result->address_binding;
+          if (binding->address_type != NULL) {
+            address_type = binding->address_type;
+          } else if (binding->symbol != NULL && binding->symbol->type != NULL) {
+            TypeRecord* type = binding->symbol->type;
+            address_type =
+                (TypeIsPointer(type) || TypeIsReference(type)) &&
+                        type->next != NULL
+                    ? type->next
+                    : type;
+          }
+        }
+        bool similar =
+            address_type != NULL &&
+            TypeEqualIgnoringTopLevelQualifierMask(
+                target_pointee, address_type,
+                kQualConst | kQualVolatile | kQualRestrict);
+        if (!CompilerCXXAtLeast(kLanguageStandardCXX26) ||
+            (!null_address && !similar)) {
+          ReportConstexprPlacementFailure(
+              node, "constexpr conversion from void pointer requires an object "
+                    "of similar type");
+          return false;
+        }
       }
     }
     if (establishes_allocated_type && target_pointee != NULL) {

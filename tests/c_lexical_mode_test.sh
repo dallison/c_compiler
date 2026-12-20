@@ -60,6 +60,50 @@ expect_fail_with() {
   fi
 }
 
+expect_compile directive_multiline_block_comment \
+  '#if 1 /* start
+end */
+int value = 1;
+#endif /* comment starts
+        * and continues */
+int main(void) { return value - 1; }' \
+  -std=c11
+
+expect_compile directive_multiline_comment_trailing_code \
+  '#define VALUE 1 /* start
+end */ int main(void) { return VALUE - 1; }' \
+  -std=c11
+
+# Directive names stop at the first non-identifier character.  A skipped
+# group must keep its own #else/#endif even when a nested #if has no space.
+expect_compile directive_if_without_space \
+  '#define VALUE 1
+#if(1)
+#if!0
+int value = VALUE;
+#endif
+#endif
+#if 0
+#if(1)
+#define VALUE 2
+#else
+#define VALUE 3
+#endif
+#endif
+#if 0
+int unused;
+#elif(1)
+int chosen = 1;
+#endif
+int main(void) { return value + chosen - 2; }' \
+  -std=c11
+
+printf '%s\n' 'int header_value = 7;' > "$WORK/nospace.h"
+expect_compile directive_include_without_space \
+  '#include<nospace.h>
+int main(void) { return header_value - 7; }' \
+  -std=c11 -I "$WORK"
+
 expect_compile c89_version \
   '#ifdef __STDC_VERSION__
 #error C89 must not define __STDC_VERSION__

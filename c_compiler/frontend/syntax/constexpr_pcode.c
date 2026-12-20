@@ -4392,7 +4392,8 @@ static bool MeasureConstexprPCodeStaticCost(ASTNode* node, void* data,
       node->op == AST_OP(builtin_source_function) ||
       node->op == AST_OP(builtin_source_pretty_function) ||
       (node->op >= AST_OP(builtin_va_start) &&
-       node->op <= AST_OP(builtin_is_constant_evaluated))) {
+       node->op <= AST_OP(builtin_is_constant_evaluated)) ||
+      node->op == AST_OP(builtin_types_compatible_p)) {
     measurement->ast_safe = false;
   }
   switch (node->op) {
@@ -5614,6 +5615,11 @@ static PCodeVMStatus ConstexprPCodeEscapeStartLifetime(
   if (size == CONSTEXPR_PCODE_PLACEMENT_NEW_FORBIDDEN_MARKER) {
     return ConstexprPCodeTypingFailure(
         runtime, "placement new is not permitted in this constant expression");
+  }
+  if (size == CONSTEXPR_PCODE_VOID_POINTER_CAST_FORBIDDEN_MARKER) {
+    return ConstexprPCodeTypingFailure(
+        runtime, "cast from void pointer is not allowed in a constant "
+                 "expression");
   }
   if (size == CONSTEXPR_PCODE_BIT_CAST_FORBIDDEN_MARKER) {
     return ConstexprPCodeTypingFailure(

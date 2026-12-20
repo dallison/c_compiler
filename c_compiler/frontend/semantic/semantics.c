@@ -216,6 +216,7 @@ static bool NodeIsCompilerGenerated(ASTNode* node) {
     case AST_OP(builtin_unreachable):
     case AST_OP(builtin_is_constant_evaluated):
     case AST_OP(builtin_alloca):
+    case AST_OP(builtin_types_compatible_p):
       return true;
     case AST_OP(label): {
       LabelASTNode* label = (LabelASTNode*)node;
@@ -2868,6 +2869,12 @@ void SemanticAnalyzeVariableDefinition(Syntax* syntax,
   }
   bool must_be_constant = node->symbol->flags.is_constexpr ||
                           node->symbol->flags.is_constinit;
+  // Pointer constants are evaluated after the initializer is analyzed, so the
+  // core-constant context has to cover both.
+  bool cxx_core_constant = must_be_constant && CompilerIsCXX();
+  if (cxx_core_constant) {
+    compiler->cxx_core_constant_depth++;
+  }
   if (must_be_constant) {
     ASTNode* copy =
         SingleSameClassCopyInitializer(node->symbol->type, node->initializer);
@@ -2876,12 +2883,27 @@ void SemanticAnalyzeVariableDefinition(Syntax* syntax,
       ASTNodeReplaceChild((ASTNode*)node, 1, copy, true);
     }
   }
-  if (compiler->current_function == NULL &&
-      TypeIsArray(node->symbol->type) &&
-      node->symbol->type->info.array.is_flexible) {
-    node->initializer =
-        AnalyzeInitializer(node->symbol->type, node->initializer,
-                           must_be_constant);
+  // `T a[] = {...}` gets its bound from the initializer. Later constant
+  // expressions in the same scope, including `sizeof(a)`, need that bound.
+  // A block-scope declaration stores `a = {...}`; analyze the initializer
+  // value and leave that `init` wrapper in place for later body analysis.
+  if (TypeIsArray(node->symbol->type) &&
+      node->symbol->type->info.array.is_flexible &&
+      node->initializer != NULL) {
+    ASTNode* value = node->initializer;
+    bool wrapped = value->op == AST_OP(init);
+    if (wrapped) {
+      value = ((BinaryASTNode*)value)->right;
+    }
+    if (value != NULL) {
+      ASTNode* analyzed =
+          AnalyzeInitializer(node->symbol->type, value, must_be_constant);
+      if (wrapped) {
+        ASTNodeReplaceChild(node->initializer, 1, analyzed, true);
+      } else {
+        node->initializer = analyzed;
+      }
+    }
   }
   bool object_initializer =
       (TypeIsFixedArray(node->symbol->type) ||
@@ -2946,9 +2968,15 @@ void SemanticAnalyzeVariableDefinition(Syntax* syntax,
   if (!object_initializer) {
     if (!SemanticDeduceAutoType(node->symbol, node->initializer,
                                 (ASTNode*)node)) {
+      if (cxx_core_constant) {
+        compiler->cxx_core_constant_depth--;
+      }
       return;
     }
     if (TypeContainsAuto(node->symbol->type)) {
+      if (cxx_core_constant) {
+        compiler->cxx_core_constant_depth--;
+      }
       return;
     }
     if (must_be_constant && TypeIsReference(node->symbol->type) &&
@@ -3063,4 +3091,7 @@ void SemanticAnalyzeVariableDefinition(Syntax* syntax,
     }
   }
   ASTNodeSetType((ASTNode*)node, node->symbol->type);
+  if (cxx_core_constant) {
+    compiler->cxx_core_constant_depth--;
+  }
 }

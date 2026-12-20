@@ -320,7 +320,11 @@ static int AsmReadKeys(TargetInstruction* inst, int* keys, int max_keys) {
   int n = 0;
   for (int i = 0; i < asm_inst->num_operands && n < max_keys; i++) {
     bool is_output = (size_t)i < outputs->length;
-    if (is_output && !((AsmOperand*)outputs->value.p[i])->is_readwrite) {
+    AsmOperand* operand = is_output ? (AsmOperand*)outputs->value.p[i]
+                                    : (AsmOperand*)asm_inst->asm_node->inputs.value.p[i - outputs->length];
+    // A memory operand's register holds the address, which the asm reads
+    // even for a write-only "=m" output.
+    if (is_output && !operand->is_readwrite && !AsmOperandUsesMemory(operand)) {
       continue;
     }
     int num = asm_inst->reg_nums[i];

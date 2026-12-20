@@ -3130,7 +3130,19 @@ static void GenerateAsm(Generator* gen, AsmASTNode* node) {
   }
   for (size_t i = 0; i < node->inputs.length; i++) {
     AsmOperand* operand = node->inputs.value.p[i];
-    VectorAppend(&inputs, GenerateExpression(gen, operand->expr));
+    if (AsmOperandUsesMemory(operand)) {
+      int old_flags = operand->expr->flags;
+      operand->expr->flags |= kASTNeedAddress;
+      IRNode* address = GenerateExpression(gen, operand->expr);
+      operand->expr->flags = old_flags;
+      Symbol* symbol = IRGetVariableSymbol(address);
+      if (symbol != NULL) {
+        symbol->flags.address_taken = true;
+      }
+      VectorAppend(&inputs, address);
+    } else {
+      VectorAppend(&inputs, GenerateExpression(gen, operand->expr));
+    }
   }
   IRNode* asm_ir = GeneratorEmit(gen, NewIR(IR_OP(asm)));
   asm_ir->aux = node;

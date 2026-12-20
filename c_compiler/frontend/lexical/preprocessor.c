@@ -2637,13 +2637,99 @@ static void Detokenize(Preprocessor* p, String* tokens, String* text) {
 // Returns index after comment close (or eol).
 static size_t SkipToEndOfComment(String* line, size_t pos) {
   while (pos < line->length) {
-    if (line->value[pos] == '*' && line->value[pos+1] == '/') {
+    if (pos + 1 < line->length && line->value[pos] == '*' &&
+        line->value[pos + 1] == '/') {
       pos += 2;
       break;
     }
     pos++;
   }
   return pos;
+}
+
+// True when `line` ends inside a block comment.  Directives are one logical
+// line, so a comment that starts on `#endif /*` and continues on the next
+// physical line is still open here.
+static bool LineEndsInOpenBlockComment(String* line) {
+  bool in_block = false;
+  size_t i = 0;
+  while (i < line->length) {
+    char ch = line->value[i];
+    if (in_block) {
+      if (ch == '*' && i + 1 < line->length && line->value[i + 1] == '/') {
+        in_block = false;
+        i += 2;
+        continue;
+      }
+      i++;
+      continue;
+    }
+    if (ch == '/' && i + 1 < line->length && line->value[i + 1] == '/') {
+      return false;
+    }
+    if (ch == '/' && i + 1 < line->length && line->value[i + 1] == '*') {
+      in_block = true;
+      i += 2;
+      continue;
+    }
+    if (ch == '"' || ch == '\'') {
+      char quote = ch;
+      i++;
+      while (i < line->length) {
+        if (line->value[i] == '\\' && i + 1 < line->length) {
+          i += 2;
+          continue;
+        }
+        if (line->value[i] == quote) {
+          i++;
+          break;
+        }
+        i++;
+      }
+      continue;
+    }
+    i++;
+  }
+  return in_block;
+}
+
+// A directive is one logical line, but a block comment on that line may
+// continue onto later physical lines.  Append the comment text so the
+// directive parser sees a closed comment, and hand any code after `*/`
+// back to the lexer as the next source line.
+static void SpliceOpenDirectiveComment(Preprocessor* p, String* line) {
+  if (p->lex == NULL || p->lex->source == NULL) {
+    return;
+  }
+  while (LineEndsInOpenBlockComment(line) && !SourceEof(p->lex->source)) {
+    String next;
+    StringInit(&next, NULL);
+    SourceReadLine(p->lex->source, &next);
+    size_t close = SkipToEndOfComment(&next, 0);
+    bool closed = close >= 2 && close <= next.length &&
+                  next.value[close - 2] == '*' && next.value[close - 1] == '/';
+    StringAppendChar(line, ' ');
+    if (!closed) {
+      StringAppendSegment(line, next.value, next.length);
+      StringDestruct(&next);
+      continue;
+    }
+    StringAppendSegment(line, next.value, close);
+    size_t tail = close;
+    while (tail < next.length &&
+           (next.value[tail] == ' ' || next.value[tail] == '\t')) {
+      tail++;
+    }
+    if (tail < next.length) {
+      StringSet(&p->lex->pending_source_line, &next.value[close]);
+      p->lex->has_pending_source_line = true;
+    }
+    StringDestruct(&next);
+    return;
+  }
+  if (LineEndsInOpenBlockComment(line)) {
+    PreprocessorError(p, "Unterminated comment");
+  }
 }
 
 // This skips spaces and tabs, but not newlines.  Comments are also skipped.
@@ -4869,13 +4955,26 @@ bool PreprocessorParseDirective(Preprocessor* p, String* line) {
     return false;
   }
   pos += directive_digraph ? 2 : 1;
+
+  // Pull continuation lines of a block comment onto this directive before
+  // skipping the comment or tokenizing the command.  `#define` otherwise
+  // reads those lines into the replacement text and loses whatever follows
+  // `*/`.
+  if (LineEndsInOpenBlockComment(line)) {
+    SpliceOpenDirectiveComment(p, line);
+  }
+
   pos = SkipSpacesAndComments(p, pos, line, NULL);
 
   String command_name = {0};
 
-  // Read directive (command) name.  This must start with a letter.
-  if (pos < line->length && isalpha((unsigned char)line->value[pos])) {
-    while (pos < line->length && !isspace((unsigned char)line->value[pos])) {
+  // Directive names are identifiers, so `#if(1)`, `#if!0`, and
+  // `#include<stdio.h>` end the name at the first non-identifier character.
+  if (pos < line->length &&
+      (isalpha((unsigned char)line->value[pos]) || line->value[pos] == '_')) {
+    while (pos < line->length &&
+           (isalnum((unsigned char)line->value[pos]) ||
+            line->value[pos] == '_')) {
       StringAppendChar(&command_name, line->value[pos]);
       pos++;
     }
@@ -4914,7 +5013,7 @@ bool PreprocessorParseDirective(Preprocessor* p, String* line) {
 
   // Run the command parser.
   command(p, line, pos);
-  
+
   StringDestruct(&command_name);
   return true;
 }

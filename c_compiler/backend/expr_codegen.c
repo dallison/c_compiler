@@ -2807,8 +2807,12 @@ static IRNode* GeneratePointerScale(Generator* gen, PtrScaleASTNode* node) {
 }
 
 static IRNode* InitArrayWithString(Generator* gen, ASTNode* node, IRNode* destaddr,
-                      IRNode* value, ASTNode* init) {
-  size_t memory_size = init->type->size;
+                      IRNode* value, ASTNode* init, TypeRecord* dest_type) {
+  // Copy into the destination array, not the string literal.  The literal
+  // includes a terminating NUL; an exact-fit array (`char a[3] = "abc"`)
+  // stores only the characters.
+  size_t memory_size = dest_type != NULL ? (size_t)dest_type->size
+                                         : (size_t)init->type->size;
   size_t length;
   ConstantASTNode* string_node = (ConstantASTNode*)init;
   if (TypeIsInt(init->type)) {
@@ -3042,7 +3046,8 @@ static void GenerateBracedInitializer(Generator* gen, ASTNode* node,
         }
     } else if (TypeIsArray(designated_init->base.type)) {
       // Init of an array with a string literal.
-      write = InitArrayWithString(gen, node, destaddr, value, designated_init->init);
+      write = InitArrayWithString(gen, node, destaddr, value, designated_init->init,
+                                  designated_init->base.type);
     } else {
       // If this is zero inside a real braced initializer we
       // can omit the store because the memory will already be zero:
@@ -5036,12 +5041,17 @@ static void GenerateConstexprPointerCastMarker(Generator* gen,
                    ((VectorASTNode*)allocation)->children != NULL &&
                    ((VectorASTNode*)allocation)->children->length > 1;
   if (!GeneratorTypesConstexprObjects(gen)) {
-    // Before C++26 only std::construct_at may place an object.
+    // Before C++26 a void-pointer conversion is not a constant expression,
+    // and only std::construct_at may place an object.
     if (placement &&
         IsReservedPlacementAllocationFunction(allocation_function) &&
         !GeneratorIsInStdConstructAt(gen)) {
       GenerateConstexprLifetimeMarker(
           gen, result, CONSTEXPR_PCODE_PLACEMENT_NEW_FORBIDDEN_MARKER, 0,
+          cast->base.location);
+    } else if (!new_expression && CompilerIsCXX()) {
+      GenerateConstexprLifetimeMarker(
+          gen, result, CONSTEXPR_PCODE_VOID_POINTER_CAST_FORBIDDEN_MARKER, 0,
           cast->base.location);
     }
     return;
@@ -8534,6 +8544,23 @@ IRNode* GenerateExpression(Generator* gen, ASTNode* node) {
               : NULL;
       int value =
           arg != NULL && EvaluateIntegerExpression(arg, &ignored) ? 1 : 0;
+      result = GeneratorGetIntConstant(gen, vector_node->base.type, value);
+      break;
+    }
+
+    case AST_OP(builtin_types_compatible_p): {
+      int value = 0;
+      if (vector_node->children != NULL && vector_node->children->length == 2) {
+        ASTNode* left_type = vector_node->children->value.p[0];
+        ASTNode* right_type = vector_node->children->value.p[1];
+        if (left_type != NULL && right_type != NULL &&
+            left_type->type != NULL && right_type->type != NULL) {
+          value = TypeCompatibleIgnoringTopLevelQualifiers(left_type->type,
+                                                           right_type->type)
+                      ? 1
+                      : 0;
+        }
+      }
       result = GeneratorGetIntConstant(gen, vector_node->base.type, value);
       break;
     }

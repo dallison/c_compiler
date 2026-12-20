@@ -1810,6 +1810,15 @@ static ASTNode* CXXSingleSameClassElement(INode* inode,
 
 static bool InitializeINode(INode* inode, ASTNode* init_expr, bool constants_only) {
   switch (init_expr->op) {
+    case AST_OP(init): {
+      // A block-scope declaration stores `name = initializer`. Initialize the
+      // object from the initializer value, not from the declaration wrapper.
+      ASTNode* value = ((BinaryASTNode*)init_expr)->right;
+      if (value == NULL) {
+        return false;
+      }
+      return InitializeINode(inode, value, constants_only);
+    }
     case AST_OP(expr_init): {
       inode->num_initializers++;
       ExpressionInitializerASTNode* expr_init = (ExpressionInitializerASTNode*)init_expr;

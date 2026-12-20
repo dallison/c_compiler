@@ -442,7 +442,9 @@ static ASTNode* EvaluateStaticAssertExpression(ASTNode* expr) {
   // The operand is interpreted by the constant evaluator, which rejects the
   // body a call is replaced with once it is inlined.
   compiler->constant_evaluation_required_depth++;
+  compiler->cxx_core_constant_depth++;
   cloned = AnalyzeExpression(cloned);
+  compiler->cxx_core_constant_depth--;
   compiler->constant_evaluation_required_depth--;
   if (cloned == NULL) {
     ASTNodeDelete(cloned);
@@ -666,7 +668,9 @@ int SyntaxEvaluateDeferredStaticAssert(ASTNode* node, bool* dependent) {
   }
   ASTNodeVisit(cloned, ClearStaticAssertExprAnalysis, 0, NULL);
   compiler->constant_evaluation_required_depth++;
+  compiler->cxx_core_constant_depth++;
   cloned = AnalyzeExpression(cloned);
+  compiler->cxx_core_constant_depth--;
   compiler->constant_evaluation_required_depth--;
   if (cloned != NULL && !ExpressionIsTemplateDependent(cloned)) {
     cloned = StaticAssertConvertToBool(cloned);

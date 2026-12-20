@@ -150,6 +150,7 @@ static bool IsPrintable(TargetInstruction* inst) {
     case AARCH64_OP(r5):
     case AARCH64_OP(r6):
     case AARCH64_OP(r7):
+    case AARCH64_OP(r8):
     case AARCH64_OP(r9):
     case AARCH64_OP(d0):
     case AARCH64_OP(d1):
@@ -880,11 +881,15 @@ static void PrintAsmOperand(FILE* fp, AARCH64AsmInstruction* inst, int index,
     return;
   }
   char buf[32];
-  fprintf(fp, "%s",
-          AARCH64RegisterNameFromNum(inst->reg_nums[index],
-                                     inst->is_fp[index] ? kAARCH64RegTypeFloat
-                                                        : kAARCH64RegTypeInt,
-                                     size, buf, sizeof(buf)));
+  const char* reg = AARCH64RegisterNameFromNum(
+      inst->reg_nums[index],
+      inst->is_fp[index] ? kAARCH64RegTypeFloat : kAARCH64RegTypeInt, size, buf,
+      sizeof(buf));
+  if (AsmOperandUsesMemory(GetAsmOperand(inst, index))) {
+    fprintf(fp, "[%s]", reg);
+    return;
+  }
+  fprintf(fp, "%s", reg);
 }
 
 static int FindAsmLabelByName(AARCH64AsmInstruction* inst, const char* name,
@@ -1934,6 +1939,8 @@ static int ProgramRegNum(TargetInstruction* inst) {
     case AARCH64_OP(r7):
     case AARCH64_OP(d7):
       return 7;
+    case AARCH64_OP(r8):
+      return 8;
     case AARCH64_OP(r9):
       return 9;
     case AARCH64_OP(structreturn):

@@ -614,13 +614,20 @@ static void MergeWithPreviousExternalDeclaration(TypeParser* parser,
     MergeCXXContractAssertions(syntax, old_sym, sym);
     CheckMatchingConstexprConsteval(syntax, old_sym->type, sym->type);
     // Symbol declaration is the same type as the definition, make sure
-    // the linkage matches.
-    Storage old_storage = old_sym->storage & ~STO(extern);
-    Storage new_storage = sym->storage & ~STO(extern);
-
-    if (old_storage != new_storage) {
-      SyntaxError(syntax, "Symbol %s redeclared with different linkage",
-                  sym->name.value);
+    // the linkage matches. A function prototype with internal linkage may
+    // be followed by a definition that omits `static`; GCC and Clang keep
+    // the internal linkage. The reverse, and any object mismatch, stays
+    // an error.
+    bool old_static = StorageIs(old_sym->storage, STO(static));
+    bool new_static = StorageIs(sym->storage, STO(static));
+    if (old_static != new_static) {
+      if (old_static && !new_static && TypeIsFunction(sym->type) &&
+          TypeIsFunction(old_sym->type)) {
+        sym->storage |= STO(static);
+      } else {
+        SyntaxError(syntax, "Symbol %s redeclared with different linkage",
+                    sym->name.value);
+      }
     }
     sym->flags.is_defined = true;
   }

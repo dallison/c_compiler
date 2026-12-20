@@ -10,6 +10,7 @@
 #include "compiler.h"
 #include "type_compare.h"
 #include <assert.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <inttypes.h>
 
@@ -100,10 +101,87 @@ static void* FindValue(void* entry, void* value) {
   return NULL;
 }
 
+typedef struct {
+  IRNode* inst;
+  int32_t value_number;
+} NumberedInstruction;
+
+static size_t HashNumbered(void* value, HashTable* table, HashMode mode) {
+  (void)table;
+  IRNode* inst = mode == kHashInsert ? ((NumberedInstruction*)value)->inst
+                                     : (IRNode*)value;
+  return (size_t)((uintptr_t)inst >> 4);
+}
+
+static bool InsertNumbered(void* entry, void* value, void** parent) {
+  Vector* buckets = entry;
+  if (buckets == NULL) {
+    buckets = NewVector();
+    *parent = buckets;
+  }
+  NumberedInstruction* numbered = value;
+  for (size_t i = 0; i < buckets->length; i++) {
+    NumberedInstruction* existing = buckets->value.p[i];
+    if (existing->inst == numbered->inst) {
+      existing->value_number = numbered->value_number;
+      free(numbered);
+      return true;
+    }
+  }
+  VectorAppend(buckets, numbered);
+  return true;
+}
+
+static void* FindNumbered(void* entry, void* value) {
+  Vector* buckets = entry;
+  if (buckets == NULL) {
+    return NULL;
+  }
+  IRNode* inst = value;
+  for (size_t i = 0; i < buckets->length; i++) {
+    NumberedInstruction* numbered = buckets->value.p[i];
+    if (numbered->inst == inst) {
+      return numbered;
+    }
+  }
+  return NULL;
+}
+
+static void DeleteNumberedList(void* list, void* data) {
+  (void)data;
+  Vector* vec = list;
+  for (size_t i = 0; i < vec->length; i++) {
+    free(vec->value.p[i]);
+  }
+  VectorDelete(vec);
+}
+
+static void* CopyNumberedList(void* list) {
+  Vector* from = list;
+  Vector* to = NewVector();
+  for (size_t i = 0; i < from->length; i++) {
+    NumberedInstruction* src = from->value.p[i];
+    NumberedInstruction* copy = malloc(sizeof(NumberedInstruction));
+    *copy = *src;
+    VectorAppend(to, copy);
+  }
+  return to;
+}
+
+static void RememberValueNumber(ValueSet* set, IRNode* inst,
+                                int32_t value_number) {
+  NumberedInstruction* numbered = malloc(sizeof(NumberedInstruction));
+  numbered->inst = inst;
+  numbered->value_number = value_number;
+  HashTableInsert(&set->numbered, numbered);
+}
+
 void ValueSetInit(ValueSet* opt) {
   opt->next_value_number = 1;
   HashTableInit(&opt->values, "values", 111, HashInstruction, InsertValue,
                 FindValue);
+  HashTableInit(&opt->numbered, "numbered", 111, HashNumbered, InsertNumbered,
+                FindNumbered);
 }
 
 ValueSet* NewValueSet() {
@@ -124,9 +202,11 @@ static void DeleteValueList(void* list, void* data) {
 void ValueSetDelete(ValueSet* set) {
   // Delete all bucket lists held in the hash table.
   HashTableTraverse(&set->values, DeleteValueList, NULL);
+  HashTableTraverse(&set->numbered, DeleteNumberedList, NULL);
 
   // Delete the hash table itself.
   HashTableDestruct(&set->values);
+  HashTableDestruct(&set->numbered);
 }
 
 static COMPILER_UNUSED bool CanPoolFromDominator(Generator* gen, BasicBlock* block) {
@@ -241,7 +321,7 @@ static bool IsFoldableAddressOffset(IRNode* inst) {
 // `ssa_loads` enables LoadsSSAValue.  Exception edges are not in the CFG, so in
 // a function with handlers a landing pad can read a variable whose SSA version
 // is stale; the reload there must stay a real read.
-static uint64_t CalculateInstructionKey(HashTable* table, IRNode* inst,
+static uint64_t CalculateInstructionKey(ValueSet* set, IRNode* inst,
                                         bool ssa_loads) {
   uint32_t id;
   
@@ -377,16 +457,17 @@ static uint64_t CalculateInstructionKey(HashTable* table, IRNode* inst,
   int32_t op_values[2] = {0, 0};
   size_t n = inst->inputs.length > 2 ? 2 : inst->inputs.length;
   
-  // Get the values for the operands.
+  // Get the values for the operands.  Each operand was numbered when it was
+  // visited, so the key does not rewalk the operand's expression tree.
   for (size_t i = 0; i < n; i++) {
     IRNode* input = inst->inputs.value.p[i];
-    int64_t input_key = CalculateInstructionKey(table, input, ssa_loads);
-    Value* v = HashTableSearch(table, (void*)input_key);
-    if (v == NULL) {
+    NumberedInstruction* numbered =
+        input == NULL ? NULL : HashTableSearch(&set->numbered, input);
+    if (numbered == NULL) {
       // Operand is not available in this block's value set yet.
       return (uint64_t)inst->id + last_ir_opcode;
     }
-    op_values[i] = v->value_number;
+    op_values[i] = numbered->value_number;
   }
 
   // If the instruction is commutative we sort the two operand
@@ -585,13 +666,13 @@ static bool HasCallBetweenDominatorAndUse(Generator* gen, BlockLayout* layout,
 // If the instruction isn't found, add a new entry in the hash
 // table with the next value.
 static Value* LookupValueEntry(ValueSet* set, IRNode* inst, bool ssa_loads) {
-  uint64_t key = CalculateInstructionKey(&set->values, inst, ssa_loads);
+  uint64_t key = CalculateInstructionKey(set, inst, ssa_loads);
   Value* value = HashTableSearch(&set->values, (void*)key);
-  if (value != NULL) {
-    return value;
+  if (value == NULL) {
+    value = NewValue(key, set->next_value_number++, inst);
+    HashTableInsert(&set->values, value);
   }
-  value = NewValue(key, set->next_value_number++, inst);
-  HashTableInsert(&set->values, value);
+  RememberValueNumber(set, inst, value->value_number);
   return value;
 }
 
@@ -718,6 +799,8 @@ static void DoGlobalValueNumbering(Generator* gen, BlockLayout* layout,
       block->optimizer_data = set;
       if (dominator_value_set != NULL) {
         HashTableCopy(&set->values, &dominator_value_set->values, CopyValueList);
+        HashTableCopy(&set->numbered, &dominator_value_set->numbered,
+                      CopyNumberedList);
         set->next_value_number = dominator_value_set->next_value_number;
       }
     }

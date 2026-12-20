@@ -652,6 +652,12 @@ typedef struct Compiler {
   // runtime folding for context-sensitive constructs such as `if consteval`.
   int constant_evaluation_required_depth;
 
+  // Nonzero while analyzing a C++ context that requires a core constant
+  // expression, such as a constexpr initializer. Static initializers can
+  // convert a constant address through void* even when that conversion is
+  // not a core constant expression.
+  int cxx_core_constant_depth;
+
   // Nonzero while semantic analysis speculatively folds an expression whose
   // value is not required at compile time. A throw reached there means the
   // expression is not foldable, not that the program is ill-formed.

@@ -1895,9 +1895,11 @@ static void AnalyzeStaticAssert(StaticAssertASTNode* node) {
   ASTNodeVisit(expr, ClearStaticAssertAnalysis, 0, NULL);
   expr = CXXFoldIsSameVExpression(expr);
   compiler->constant_evaluation_required_depth++;
+  compiler->cxx_core_constant_depth++;
   if ((expr->flags & kASTAnalyzed) == 0) {
     expr = AnalyzeExpression(expr);
   }
+  compiler->cxx_core_constant_depth--;
   compiler->constant_evaluation_required_depth--;
   if (expr == NULL) {
     ASTNodeDelete(expr);
@@ -1937,8 +1939,7 @@ static void AnalyzeStaticAssert(StaticAssertASTNode* node) {
 }
 
 static bool AsmOutputHasAddress(ASTNode* node) {
-  if (node == NULL || TypeIsConst(node->type) || TypeIsFunction(node->type) ||
-      TypeIsArray(node->type)) {
+  if (node == NULL || TypeIsConst(node->type) || TypeIsFunction(node->type)) {
     return false;
   }
   switch (node->op) {
@@ -2117,6 +2118,9 @@ static void AnalyzeAsmStatement(AsmASTNode* node) {
     if (!IsSupportedAsmConstraint(operand->constraint.value, true)) {
       SemanticError(&node->base, "Unsupported %s asm output constraint '%s'",
                     AsmTargetName(), operand->constraint.value);
+    }
+    if (TypeIsArray(operand->expr->type) && !AsmOperandUsesMemory(operand)) {
+      SemanticError(operand->expr, "asm output operand must be an assignable lvalue");
     }
   }
   for (size_t i = 0; i < node->inputs.length; i++) {

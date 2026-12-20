@@ -512,6 +512,17 @@ void AnalyzeBuiltinTerminator(VectorASTNode* node) {
 }
 
 // Contract: Result bool prvalue; folding uses enclosing constant context elsewhere.
+void AnalyzeBuiltinTypesCompatibleP(VectorASTNode* node) {
+  if (node->children == NULL || node->children->length != 2 ||
+      ((ASTNode*)node->children->value.p[0])->type == NULL ||
+      ((ASTNode*)node->children->value.p[1])->type == NULL) {
+    SemanticError((ASTNode*)node,
+                  "__builtin_types_compatible_p requires two type names");
+  }
+  ASTNodeSetType(&node->base, NewTypeRecordWithSize(kTypeInt, kQualPlain));
+  node->base.value_category = kValueCategoryPrvalue;
+}
+
 void AnalyzeBuiltinIsConstantEvaluated(VectorASTNode* node) {
   ASTNodeSetType(&node->base,
                  NewTypeRecordWithSize(kTypeBool, kQualPlain));

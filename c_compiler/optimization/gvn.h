@@ -36,6 +36,10 @@ typedef struct {
   // The value table.  This is a hash table of pointers to
   // Vector of Value structs.
   HashTable values;
+  // Value number already assigned to each instruction in this set.
+  // Operand keys read this instead of recomputing the operand's key,
+  // which walked shared expression DAGs exponentially.
+  HashTable numbered;
   int32_t next_value_number;
 } ValueSet;
 

@@ -179,7 +179,7 @@ struct daveos_netif {
   unsigned addr;
   unsigned netmask;
   unsigned gateway;
-  unsigned flags; /* bit0 = configured/up */
+  unsigned flags; /* IFF_* values from net/if.h */
 };
 
 /* One interface for DAVEOS_NETIF_LIST. Matches DaveOsIfList. */
@@ -288,7 +288,9 @@ struct DaveOsTermios {
 #define DAVEOS_PID_CAP 4194304
 #define DAVEOS_THREADS_CAP 4194304
 #define DAVEOS_PID_MAX_DEFAULT 32768
+#ifndef DAVEOS_THREADS_MAX_DEFAULT
 #define DAVEOS_THREADS_MAX_DEFAULT 16384 /* floor for the RAM-derived default */
+#endif
 #define DAVEOS_NOFILE_SOFT_DEFAULT 1024
 #define DAVEOS_NR_OPEN_DEFAULT 65536
 #define DAVEOS_NR_OPEN_MAX 1048576

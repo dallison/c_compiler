@@ -400,6 +400,8 @@ const char* ASTOpcodeName(ASTOpcode op) {
       return "builtin_is_constant_evaluated";
     case AST_OP(builtin_alloca):
       return "builtin_alloca";
+    case AST_OP(builtin_types_compatible_p):
+      return "builtin_types_compatible_p";
 
     case AST_OP(cast):
       return "cast";
@@ -4888,6 +4890,33 @@ ASTNode* NewAsmASTNode(String* text, bool is_volatile,
   VectorInit(&node->labels);
   VectorInit(&node->label_nodes);
   return (ASTNode*)node;
+}
+
+bool AsmOperandUsesMemory(const AsmOperand* operand) {
+  if (operand == NULL || operand->constraint.value == NULL) {
+    return false;
+  }
+  bool saw_memory = false;
+  bool saw_register = false;
+  for (const char* p = operand->constraint.value; *p != '\0'; p++) {
+    switch (*p) {
+      case 'm':
+        saw_memory = true;
+        break;
+      case 'r':
+      case 'g':
+      case 'w':
+      case 'a':
+      case 'b':
+      case 'c':
+      case 'd':
+        saw_register = true;
+        break;
+      default:
+        break;
+    }
+  }
+  return saw_memory && !saw_register;
 }
 
 bool AsmASTNodeClobbersMemory(const AsmASTNode* node) {

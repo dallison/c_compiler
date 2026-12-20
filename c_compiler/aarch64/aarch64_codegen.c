@@ -662,6 +662,7 @@ bool AARCH64IsFixedRegister(TargetInstruction* inst) {
     case AARCH64_OP(r5):
     case AARCH64_OP(r6):
     case AARCH64_OP(r7):
+    case AARCH64_OP(r8):
     case AARCH64_OP(fp):
     case AARCH64_OP(sp):
     case AARCH64_OP(lr):
@@ -4125,6 +4126,43 @@ static TargetInstruction* LowerVectorOperation(AARCH64Generator* g,
   return SetLoweredNode(node, store);
 }
 
+static bool AsmClobberHitsRegister(AsmASTNode* node, int reg) {
+  if (node == NULL) {
+    return false;
+  }
+  for (size_t i = 0; i < node->clobbers.length; i++) {
+    String* clobber = node->clobbers.value.p[i];
+    if (clobber == NULL || clobber->value == NULL || clobber->length < 2) {
+      continue;
+    }
+    char kind = clobber->value[0];
+    if (kind != 'x' && kind != 'w') {
+      continue;
+    }
+    char* end = NULL;
+    long num = strtol(clobber->value + 1, &end, 10);
+    if (end != clobber->value + 1 && *end == '\0' && num == reg) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Operand registers must stay out of the asm clobber list.  The template is
+// allowed to overwrite a clobbered register, so an operand placed there is lost.
+static int AllocateAsmRegister(AsmASTNode* node, unsigned* used) {
+  static const int order[] = {9, 8, 7, 6, 5, 4, 3, 2, 1, 0,
+                              10, 11, 12, 13, 14, 15};
+  for (size_t i = 0; i < sizeof(order) / sizeof(order[0]); i++) {
+    int reg = order[i];
+    if ((*used & (1u << reg)) == 0 && !AsmClobberHitsRegister(node, reg)) {
+      *used |= 1u << reg;
+      return reg;
+    }
+  }
+  return 9;
+}
+
 static TargetInstruction* LowerAsm(AARCH64Generator* g, IRNode* node) {
   g->moves_sp = true;
   // The first argument is a literal containing the assembly language.
@@ -4157,21 +4195,26 @@ static TargetInstruction* LowerAsm(AARCH64Generator* g, IRNode* node) {
 
   size_t ir_index = 1;
   int operand_index = 0;
+  unsigned used_regs = 0;
   TargetInstruction* output_regs[AARCH64_MAX_ASM_OPERANDS] = {0};
+  bool memory_output[AARCH64_MAX_ASM_OPERANDS] = {0};
   for (size_t i = 0; i < asm_node->outputs.length; i++, operand_index++) {
     AsmOperand* operand = asm_node->outputs.value.p[i];
     IRNode* addr_node = node->inputs.value.p[ir_index++];
-    int reg_num = 9 - (int)i;
-    if (reg_num < 0) {
-      reg_num = 9;
-    }
+    int reg_num = AllocateAsmRegister(asm_node, &used_regs);
     TargetInstruction* reg =
         EmitSymbol(g, NewInstruction((AARCH64Opcode)(AARCH64_OP(r0) + reg_num)));
     asm_inst->reg_nums[operand_index] = reg_num;
     asm_inst->is_fp[operand_index] = false;
     asm_inst->sizes[operand_index] = operand->expr->type->size <= 4 ? kSize32Bit : kSize64Bit;
     output_regs[i] = reg;
-    if (operand->is_readwrite) {
+    memory_output[i] = AsmOperandUsesMemory(operand);
+    if (memory_output[i]) {
+      // The register holds the operand address.  The template names the
+      // memory with [reg], and the object may be wider than one register.
+      asm_inst->sizes[operand_index] = kSize64Bit;
+      SetDestOrMove(g, Materialize(g, addr_node), reg, AARCH64_OP(mov));
+    } else if (operand->is_readwrite) {
       TargetInstruction* loaded = Load(g, addr_node, AARCH64_OP(ldr),
                                        asm_inst->sizes[operand_index]);
       SetDestOrMove(g, loaded, reg, AARCH64_OP(mov));
@@ -4181,7 +4224,7 @@ static TargetInstruction* LowerAsm(AARCH64Generator* g, IRNode* node) {
   for (size_t i = 0; i < asm_node->inputs.length; i++, operand_index++) {
     AsmOperand* operand = asm_node->inputs.value.p[i];
     IRNode* input_node = node->inputs.value.p[ir_index++];
-    int reg_num = (int)i;
+    int reg_num = AllocateAsmRegister(asm_node, &used_regs);
     TargetInstruction* reg =
         EmitSymbol(g, NewInstruction((AARCH64Opcode)(AARCH64_OP(r0) + reg_num)));
     asm_inst->reg_nums[operand_index] = reg_num;
@@ -4190,7 +4233,11 @@ static TargetInstruction* LowerAsm(AARCH64Generator* g, IRNode* node) {
     if (strchr(operand->constraint.value, 'i') != NULL && IRIsIntConst(input_node)) {
       asm_inst->reg_nums[operand_index] = INT_MIN;
       asm_inst->immediate_values[operand_index] = IRIntConstValue(input_node);
+      used_regs &= ~(1u << reg_num);
       continue;
+    }
+    if (AsmOperandUsesMemory(operand)) {
+      asm_inst->sizes[operand_index] = kSize64Bit;
     }
     SetDestOrMove(g, Materialize(g, input_node), reg, AARCH64_OP(mov));
   }
@@ -4198,6 +4245,9 @@ static TargetInstruction* LowerAsm(AARCH64Generator* g, IRNode* node) {
   TargetInstruction* result = Emit(g, &asm_inst->base);
   for (size_t i = 0; i < asm_node->outputs.length; i++) {
     AsmOperand* operand = asm_node->outputs.value.p[i];
+    if (memory_output[i]) {
+      continue;
+    }
     IRNode* addr_node = node->inputs.value.p[1 + i];
     Store(g, addr_node, output_regs[i], AARCH64_OP(str),
           operand->expr->type->size <= 4 ? kSize32Bit : kSize64Bit, false);

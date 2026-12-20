@@ -415,6 +415,9 @@ inline bool TypeIsUnknown(TypeRecord* type) {
 bool TemplateArgumentVectorContainsErroneous(Vector* args);
 
 bool TypeEqual(TypeRecord* t1, TypeRecord* t2);
+// C compatible types, ignoring only the top-level qualifiers of each operand.
+// Used by `__builtin_types_compatible_p`.
+bool TypeCompatibleIgnoringTopLevelQualifiers(TypeRecord* t1, TypeRecord* t2);
 // Non-allocating variants for comparisons that intentionally ignore one
 // top-level property while preserving strict comparison of the remaining type.
 bool TypeEqualIgnoringTopLevelQualifierMask(TypeRecord* t1, TypeRecord* t2,

@@ -156,6 +156,7 @@ typedef enum {
   AST_OP(builtin_constant_p),
   AST_OP(builtin_is_constant_evaluated),
   AST_OP(builtin_alloca),
+  AST_OP(builtin_types_compatible_p),
 
   AST_OP(cast),   // Cast AST node token.
   AST_OP(label),  // Label AST node.
@@ -1097,6 +1098,9 @@ typedef struct {
 
 ASTNode* NewAsmASTNode(String* text, bool is_volatile, SourceLocation location);
 bool AsmASTNodeClobbersMemory(const AsmASTNode* node);
+// True when the constraint names memory and no register class, so the
+// operand is passed as an address rather than a value.
+bool AsmOperandUsesMemory(const AsmOperand* operand);
 
 // Goto.
 typedef struct {

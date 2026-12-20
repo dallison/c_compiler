@@ -1974,6 +1974,66 @@ bool TypeEqual(TypeRecord* t1, TypeRecord* t2) {
   }
 }
 
+static bool ArrayBoundIsIncomplete(TypeRecord* type) {
+  return type->info.array.is_flexible ||
+         (!type->info.array.is_vla && !type->info.array.is_dependent_bound &&
+          type->info.array.size.fixed <= 0);
+}
+
+static bool QualifiersMatchIgnoringRestrict(TypeRecord* t1, TypeRecord* t2) {
+  return ((GetQualifiers(t1) ^ GetQualifiers(t2)) & ~kQualRestrict) == 0;
+}
+
+// Compatible types at one declarator level.  Qualifiers other than restrict
+// stay significant, including on pointed-to and array element types.
+static bool TypesCompatibleAtLevel(TypeRecord* t1, TypeRecord* t2) {
+  if (t1 == NULL || t2 == NULL) {
+    return t1 == t2;
+  }
+  if (t1->declarator != t2->declarator) {
+    return false;
+  }
+  if (!QualifiersMatchIgnoringRestrict(t1, t2)) {
+    return false;
+  }
+  switch (t1->declarator) {
+    case kDeclArray:
+      if (!TypesCompatibleAtLevel(t1->next, t2->next)) {
+        return false;
+      }
+      if (ArrayBoundIsIncomplete(t1) || ArrayBoundIsIncomplete(t2)) {
+        return true;
+      }
+      return TypeArrayBoundsEqual(&t1->info.array, &t2->info.array);
+    case kDeclPointer:
+    case kDeclReference:
+    case kDeclRValueReference:
+      return TypesCompatibleAtLevel(t1->next, t2->next);
+    case kDeclPrimitive:
+      if (TypeIsEnum(t1) || TypeIsEnum(t2)) {
+        return TypeIsEnum(t1) && TypeIsEnum(t2) &&
+               t1->info.enum_info != NULL &&
+               t1->info.enum_info == t2->info.enum_info;
+      }
+      return TypeEqual(t1, t2);
+    default:
+      return TypeEqual(t1, t2);
+  }
+}
+
+bool TypeCompatibleIgnoringTopLevelQualifiers(TypeRecord* t1, TypeRecord* t2) {
+  if (t1 == NULL || t2 == NULL) {
+    return t1 == t2;
+  }
+  TypeRecordQualifierOverlay left_overlay;
+  TypeRecordQualifierOverlay right_overlay;
+  TypeRecord* left =
+      TypeRecordOverlayQualifiers(&left_overlay, t1, kQualPlain);
+  TypeRecord* right =
+      TypeRecordOverlayQualifiers(&right_overlay, t2, kQualPlain);
+  return TypesCompatibleAtLevel(left, right);
+}
+
 bool TypeEqualIgnoringTopLevelQualifierMask(TypeRecord* t1, TypeRecord* t2,
                                              Qualifiers ignored) {
   if (t1 == NULL || t2 == NULL) {

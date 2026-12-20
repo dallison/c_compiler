@@ -67,6 +67,48 @@ run_optimized_case multiply_by_15 \
   '  return x * 15 == 105 ? 0 : 1;' \
   '}'
 
+# Named operands with the AArch64 %x modifier. This sequence leaves an x8
+# fixed-register pseudo that the emitter must treat like the other ABI registers.
+run_case named_x_modifier 0 \
+  'int main(void) {' \
+  '  unsigned long x = 1;' \
+  '  unsigned long s;' \
+  '  __asm__ volatile ("neg %x[s], %x[x]\n\t"' \
+  '                    "orr %x[x], %x[s], %x[x]\n\t"' \
+  '                    "asr %x[x], %x[x], 63\n\t"' \
+  '                    : [s] "=&r" (s), [x] "+&r" (x) : : );' \
+  '  return x == ~0ul ? 0 : 1;' \
+  '}'
+
+# Memory operands are addresses, including array lvalues, and operand
+# registers must avoid the asm clobber list.
+run_case memory_array_and_clobbers 0 \
+  'int main(void) {' \
+  '  unsigned long buf[2];' \
+  '  unsigned long *p;' \
+  '  unsigned long c;' \
+  '  unsigned long b;' \
+  '  buf[0] = 1;' \
+  '  buf[1] = 2;' \
+  '  p = buf;' \
+  '  c = 0;' \
+  '  b = 40;' \
+  '  __asm__ volatile (' \
+  '    "ldr x4, [%x1]\n\t"' \
+  '    "add x4, x4, %x3\n\t"' \
+  '    "str x4, [%x1]\n\t"' \
+  '    : "+r"(c), "+r"(p), "+m"(*(unsigned long (*)[2])buf)' \
+  '    : "r"(b), "m"(*(const unsigned long (*)[2])buf)' \
+  '    : "x4", "x5", "x6", "x7", "cc", "memory");' \
+  '  if (buf[0] != 41 || buf[1] != 2 || p != buf) return 1;' \
+  '  unsigned long x = 1;' \
+  '  __asm__ volatile ("ldr x4, %1\n\t"' \
+  '                    "add x4, x4, #1\n\t"' \
+  '                    "str x4, %0"' \
+  '                    : "=m"(x) : "m"(x) : "x4", "memory");' \
+  '  return x == 2 ? 0 : 1;' \
+  '}'
+
 # Register outputs overwrite their C lvalues even without a "memory" clobber.
 run_optimized_case output_replaces_initializer \
   'int main(void) {' \

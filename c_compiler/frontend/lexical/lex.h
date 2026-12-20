@@ -69,6 +69,10 @@ typedef struct Lex {
   
   bool preprocessor_mode;  // Running in preprocessor mode.
   bool in_comment;         // We are inside a multi-line comment.
+  // Tail of a source line after a block comment that started on a
+  // preprocessor directive and closed on a later line.
+  bool has_pending_source_line;
+  String pending_source_line;
   bool assembler_mode;     // Running in assembler mode.
   // In assembler mode `$` is either a hex prefix (`$ff`, 6502 syntax) or, by
   // default, GNU x86 syntax's immediate marker, which is skipped and recorded

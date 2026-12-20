@@ -449,6 +449,23 @@ bool EvaluateIntegerExpressionInContext(ConstEvalContext* ctx,
       return true;
     }
 
+    case AST_OP(builtin_types_compatible_p): {
+      if (vector_node->children == NULL || vector_node->children->length != 2) {
+        return false;
+      }
+      ASTNode* left_type = vector_node->children->value.p[0];
+      ASTNode* right_type = vector_node->children->value.p[1];
+      if (left_type == NULL || right_type == NULL || left_type->type == NULL ||
+          right_type->type == NULL) {
+        return false;
+      }
+      *result = TypeCompatibleIgnoringTopLevelQualifiers(left_type->type,
+                                                         right_type->type)
+                    ? 1
+                    : 0;
+      return true;
+    }
+
     case AST_OP(builtin_is_constant_evaluated):
       // Keep the builtin in function bodies so runtime and constant evaluation
       // can disagree.  Fold only in an actual constant-evaluation context.

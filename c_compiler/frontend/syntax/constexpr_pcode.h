@@ -32,6 +32,8 @@
 // destination's, which takes on the source's active member.
 #define CONSTEXPR_PCODE_UNION_COPY_SOURCE_MARKER UINT64_C(0xfffffff3)
 #define CONSTEXPR_PCODE_UNION_COPY_MARKER UINT64_C(0xfffffff2)
+// Before C++26, converting a void pointer to an object pointer.
+#define CONSTEXPR_PCODE_VOID_POINTER_CAST_FORBIDDEN_MARKER UINT64_C(0xfffffff1)
 
 typedef enum {
   kConstexprPCodeEligible,

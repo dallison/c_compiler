@@ -405,3 +405,117 @@ for fn in is_ascii plus_one; do
     exit 1
   fi
 done
+
+# __builtin_types_compatible_p ignores top-level qualifiers, treats arrays as
+# distinct from pointers, and accepts an incomplete array bound.
+types_compatible_src="$WORK/types_compatible.c"
+cat >"$types_compatible_src" <<'EOF2'
+enum E { kE };
+typedef int MyInt;
+_Static_assert(__builtin_types_compatible_p(int, const int), "qual");
+_Static_assert(__builtin_types_compatible_p(MyInt, int), "typedef");
+_Static_assert(!__builtin_types_compatible_p(int[4], int *), "decay");
+_Static_assert(__builtin_types_compatible_p(int[4], int[4]), "same");
+_Static_assert(!__builtin_types_compatible_p(int[4], int[5]), "bound");
+_Static_assert(__builtin_types_compatible_p(int[], int[4]), "incomplete");
+_Static_assert(!__builtin_types_compatible_p(enum E, int), "enum");
+_Static_assert(!__builtin_types_compatible_p(const int *, int *), "pointee");
+#if !__has_builtin(__builtin_types_compatible_p)
+#error missing __builtin_types_compatible_p
+#endif
+int array_len(void) {
+  int values[3];
+  return (int)(sizeof(values) / sizeof(values[0])) +
+         __builtin_types_compatible_p(__typeof__(values),
+                                      __typeof__(&(values)[0]));
+}
+EOF2
+"$ROOT/$DAVECC" -target x86_64 -std=c11 -S "$types_compatible_src" \
+    -o "$WORK/types_compatible.s" >"$WORK/types_compatible.out" 2>&1
+if [[ -s "$WORK/types_compatible.out" ]]; then
+  echo "types_compatible: unexpected diagnostics" >&2
+  sed 's/^/  /' "$WORK/types_compatible.out" >&2
+  exit 1
+fi
+
+# sizeof(expr) owns its parentheses, including when the operand starts with a
+# unary operator and a nested parenthesis: sizeof(*(p)).
+sizeof_paren_src="$WORK/sizeof_paren.c"
+cat >"$sizeof_paren_src" <<'EOF2'
+int values[4];
+_Static_assert(sizeof(*(values)) == sizeof(int), "deref");
+_Static_assert(sizeof(-(values[0])) == sizeof(int), "minus");
+_Static_assert(sizeof(&(values[0])) == sizeof(int *), "addr");
+_Static_assert(sizeof((values, values[0])) == sizeof(int), "comma");
+int paren_sizeof(void) {
+  int *p = values;
+  return (int)(sizeof(*(p)) + sizeof(*p) + sizeof(values) / sizeof(*(values)));
+}
+EOF2
+"$ROOT/$DAVECC" -target x86_64 -std=c11 -S "$sizeof_paren_src" \
+    -o "$WORK/sizeof_paren.s" >"$WORK/sizeof_paren.out" 2>&1
+if [[ -s "$WORK/sizeof_paren.out" ]]; then
+  echo "sizeof_paren: unexpected diagnostics" >&2
+  sed 's/^/  /' "$WORK/sizeof_paren.out" >&2
+  exit 1
+fi
+
+# A block-scope array with a deduced bound is complete after its initializer,
+# so sizeof of that array is an integer constant expression.
+deduced_bound_src="$WORK/deduced_bound.c"
+cat >"$deduced_bound_src" <<'EOF2'
+void deduced_bound(void) {
+  const unsigned short sigs[] = {1, 2, 0};
+  static const unsigned char magic[] = {'D', 'O', 'W', 'N', 'G', 'R', 'D', 1};
+  _Static_assert(sizeof(sigs) / sizeof(sigs[0]) == 3, "sigs");
+  _Static_assert(sizeof(magic) == 8, "magic");
+  enum { count = sizeof(sigs) / sizeof(sigs[0]) };
+  (void)count;
+}
+EOF2
+"$ROOT/$DAVECC" -target x86_64 -std=c11 -S "$deduced_bound_src" \
+    -o "$WORK/deduced_bound.s" >"$WORK/deduced_bound.out" 2>&1
+if [[ -s "$WORK/deduced_bound.out" ]]; then
+  echo "deduced_bound: unexpected diagnostics" >&2
+  sed 's/^/  /' "$WORK/deduced_bound.out" >&2
+  exit 1
+fi
+
+# A C constant initializer may convert a constant address through void*,
+# including the null pointer written as NULL.
+void_cast_src="$WORK/void_cast.c"
+cat >"$void_cast_src" <<'EOF2'
+#include <stddef.h>
+static int value = 3;
+static int *from_object = (int *)(void *)&value;
+static int *from_null = (int *)NULL;
+int read_void_cast(void) { return *from_object + (from_null != 0); }
+EOF2
+"$ROOT/$DAVECC" -target x86_64 -std=c11 -S "$void_cast_src" \
+    -o "$WORK/void_cast.s" >"$WORK/void_cast.out" 2>&1
+if [[ -s "$WORK/void_cast.out" ]]; then
+  echo "void_cast: unexpected diagnostics" >&2
+  sed 's/^/  /' "$WORK/void_cast.out" >&2
+  exit 1
+fi
+
+# A static function prototype may be followed by a definition that omits
+# static. The definition keeps internal linkage.
+static_proto_src="$WORK/static_proto.c"
+cat >"$static_proto_src" <<'EOF2'
+static int hidden(void);
+int hidden(void) { return 7; }
+int use_hidden(void) { return hidden(); }
+EOF2
+"$ROOT/$DAVECC" -target x86_64 -std=c11 -S "$static_proto_src" \
+    -o "$WORK/static_proto.s" >"$WORK/static_proto.out" 2>&1
+if [[ -s "$WORK/static_proto.out" ]]; then
+  echo "static_proto: unexpected diagnostics" >&2
+  sed 's/^/  /' "$WORK/static_proto.out" >&2
+  exit 1
+fi
+if ! grep -Eq '(^|[[:space:]])hidden:' "$WORK/static_proto.s" &&
+   ! grep -q 'hidden' "$WORK/static_proto.s"; then
+  echo "static_proto: missing hidden" >&2
+  exit 1
+fi

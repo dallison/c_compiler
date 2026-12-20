@@ -1126,6 +1126,12 @@ static ASTNode* AnalyzeSymbolBackedInitialization(ASTNode* node,
       ((symbol->flags.is_constexpr || symbol->flags.is_constinit) &&
        !symbol->is_constexpr_representable);
   ApplyMemberPointerConstantSymbolValue(symbol, init);
+  bool cxx_core_constant =
+      CompilerIsCXX() &&
+      (symbol->flags.is_constexpr || symbol->flags.is_constinit);
+  if (cxx_core_constant) {
+    compiler->cxx_core_constant_depth++;
+  }
   ASTNode* simplified_init =
       AnalyzeInitializer(node->type, init, requires_constant_initializer);
   ASTNodeReplaceChild(node, 1, simplified_init, true);
@@ -1145,6 +1151,10 @@ static ASTNode* AnalyzeSymbolBackedInitialization(ASTNode* node,
             "constexpr variable initializer is not a constant expression");
       }
     }
+  }
+
+  if (cxx_core_constant) {
+    compiler->cxx_core_constant_depth--;
   }
 
   bool link_time_constant = InitializerIsLinkTimeConstant(simplified_init);

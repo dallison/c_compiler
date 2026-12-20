@@ -183,6 +183,29 @@ __attribute__((noinline)) int sroa_pair(int a, int b) {
   return v[0] + v[1];
 }
 
+// A shared unrolled mix.  GVN used to recompute each operand key by walking
+// the operand tree, which made a function like this take minutes at -O2.
+__attribute__((noinline)) unsigned gvn_shared_mix(unsigned seed) {
+  unsigned w[16];
+  for (int i = 0; i < 16; i++) {
+    w[i] = seed + (unsigned)i * 0x9e3779b9u;
+  }
+  unsigned a = seed, b = seed ^ 1u, c = seed ^ 2u, d = seed ^ 3u, e = seed ^ 4u;
+  for (int t = 0; t < 64; t++) {
+    unsigned temp = w[(t - 3) & 15] ^ w[(t - 8) & 15] ^ w[(t - 14) & 15] ^
+                    w[t & 15];
+    w[t & 15] = (temp << 1) | (temp >> 31);
+    unsigned f = (b & c) | (~b & d);
+    unsigned next = ((a << 5) | (a >> 27)) + f + e + w[t & 15];
+    e = d;
+    d = c;
+    c = (b << 30) | (b >> 2);
+    b = a;
+    a = next;
+  }
+  return a ^ b ^ c ^ d ^ e;
+}
+
 volatile long long gvn_volatile_dividend = -17;
 
 // Both divisions take the volatile operand's type; GVN must still tell them
@@ -477,7 +500,7 @@ int main(void) {
       sroa_pair(5, 6) != 11 || sroa_named_return(7).x != 507 ||
       sroa_named_return(7).y != 7 || dense_switch(5) != 37 ||
       dense_switch(0) != 17 || dense_switch(11) != 71 ||
-      gvn_volatile_divisions() != 0) {
+      gvn_volatile_divisions() != 0 || gvn_shared_mix(1) != gvn_shared_mix(1)) {
     result |= 8;
   } else if (checkpoint_order(&checkpoint_input) != 62) {
     result |= 8;

@@ -1986,6 +1986,8 @@ static void InitCommon(Lex* lex, Preprocessor* preprocessor) {
   lex->current_token = TOK(bad);
   lex->current_greatereq_is_split = false;
   StringInit(&lex->line, NULL);
+  StringInit(&lex->pending_source_line, NULL);
+  lex->has_pending_source_line = false;
   StringInit(&lex->spelling, NULL);
   StringInit(&lex->literal_spelling, NULL);
   StringInit(&lex->suffix, NULL);
@@ -2250,6 +2252,7 @@ void LexDestruct(Lex* lex) {
 
   LexWillChangeLine(lex);
   StringDestruct(&lex->line);
+  StringDestruct(&lex->pending_source_line);
   StringDestruct(&lex->spelling);
   StringDestruct(&lex->literal_spelling);
   StringDestruct(&lex->suffix);
@@ -2845,13 +2848,19 @@ void LexReadLine(Lex* lex) {
 
   // Outer loop: terminates when we have a valid line.  Iterates on EOF
   // from a nested include file.
-  while (!SourceEof(lex->source)) {
+  while (!SourceEof(lex->source) || lex->has_pending_source_line) {
     // Reads lines until we get one that is not a preprocessor command.
-    while (!SourceEof(lex->source)) {
+    while (!SourceEof(lex->source) || lex->has_pending_source_line) {
       // Read a line into the 'line' string.  This terminates
       // at an unescaped newline character or the end of file.  It also replaces
       // trigraphs.
-      ReadUTF8SourceLine(lex);
+      if (lex->has_pending_source_line) {
+        StringSetString(&lex->line, &lex->pending_source_line);
+        lex->has_pending_source_line = false;
+        StringClear(&lex->pending_source_line);
+      } else {
+        ReadUTF8SourceLine(lex);
+      }
 
       // Check for preprocessing directive.
       bool directive =
@@ -3089,4 +3098,6 @@ void LexRewind(Lex* lex) {
   lex->current_token = TOK(bad);
   lex->current_greatereq_is_split = false;
   StringSet(&lex->line, "");
+  lex->has_pending_source_line = false;
+  StringClear(&lex->pending_source_line);
 }

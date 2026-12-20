@@ -18,6 +18,7 @@
 #include "expr_evaluator.h"
 #include "expr_parser.h"
 #include "expr_semantics.h"
+#include "init_semantics.h"
 #include "semantics.h"
 #include "statement_parser.h"
 #include "symbol_table.h"
@@ -921,6 +922,34 @@ static void AppendLocalVariableDeclaration(TypeParser* parser,
                         : kLocalStaticInitConstant;
   }
   VectorAppend(declarations, decl);
+  // `T a[] = {...}` is complete only after the initializer is counted.
+  // static_assert and enum values later in the block are evaluated while
+  // the body is still being parsed, so the bound has to be known now.
+  // An explicit specialization is written `template <>` and keeps an empty
+  // parameter list, but the body is concrete. Complete the bound there the
+  // same way as in an ordinary function. A primary template or partial
+  // specialization still has parameters, and the initializer may be dependent.
+  if (initializer != NULL && sym != NULL && TypeIsArray(sym->type) &&
+      sym->type->info.array.is_flexible &&
+      !syntax->parsing_template_declaration &&
+      !ExpressionIsTemplateDependent(initializer)) {
+    // The declaration stores `a = {...}`. Count only the initializer value,
+    // and do it on a clone so later analysis still sees the parsed tree.
+    ASTNode* value = initializer;
+    if (value->op == AST_OP(init)) {
+      value = ((BinaryASTNode*)value)->right;
+    }
+    if (value != NULL && value->op == AST_OP(expr_init)) {
+      value = ((ExpressionInitializerASTNode*)value)->expr;
+    }
+    ASTNode* cloned =
+        value != NULL ? ASTNodeClone(value, IdentityCloneNode, NULL, NULL)
+                      : NULL;
+    if (cloned != NULL) {
+      ASTNode* counted = AnalyzeInitializer(sym->type, cloned, false);
+      ASTNodeDelete(counted);
+    }
+  }
   // Fold a const scalar (and constexpr / constinit) at the declaration so
   // a later constant use in this block can see the value.  Do not do that
   // when the initializer is still template-dependent: member access such
@@ -942,7 +971,7 @@ static void AppendLocalVariableDeclaration(TypeParser* parser,
       (TypeContainsAuto(sym->type) ||
        (CompilerIsCXX() && sym->type->declarator == kDeclArray &&
         sym->type->info.array.is_flexible && initializer != NULL)) &&
-      syntax->current_template_parameters == NULL &&
+      !syntax->parsing_template_declaration &&
       (initializer == NULL ||
        !ASTNodeAny(initializer, InitializerNamesUndeducedAuto, sym));
   if (eager_const_value || eager_auto) {

@@ -69,6 +69,7 @@ static struct Intrinsic {
     {"__builtin_prefetch", AST_OP(builtin_prefetch), 3},
     {"__builtin_start_lifetime", AST_OP(builtin_start_lifetime), 1},
     {"__builtin_trap", AST_OP(builtin_trap), 0},
+    {"__builtin_types_compatible_p", AST_OP(builtin_types_compatible_p), 2},
     {"__builtin_unreachable", AST_OP(builtin_unreachable), 0},
     {"__builtin_va_arg", AST_OP(builtin_va_arg), 2},
     {"__builtin_va_copy", AST_OP(builtin_va_copy), 2},
@@ -629,9 +630,11 @@ ASTNode* VarargsIntrinsic(Syntax* syntax, ASTNode* left,
     Vector* actuals = NewVector();
     while (!LexLookingAt(syntax->lex, TOK(rparen))) {
       ASTNode* actual;
-      // Special case: __builtin_va_arg has a type as its second arg.
-      if (intrinsic->opcode == AST_OP(builtin_va_arg) &&
-          actuals->length == 1) {
+      // __builtin_va_arg takes a type as its second argument.
+      // __builtin_types_compatible_p takes a type for both arguments.
+      if ((intrinsic->opcode == AST_OP(builtin_va_arg) &&
+           actuals->length == 1) ||
+          intrinsic->opcode == AST_OP(builtin_types_compatible_p)) {
         TypeParser parser;
         TypeParserInit(&parser, syntax->lex, syntax, STO(implicit), kParsingBlockScope);
         TypeRecord* type = TypeParserParseType(&parser, true);

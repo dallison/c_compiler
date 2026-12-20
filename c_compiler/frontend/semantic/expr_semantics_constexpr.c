@@ -377,6 +377,27 @@ static Symbol* StaticAddressTargetFromExpression(ASTNode* expression) {
   return NULL;
 }
 
+// A core constant expression cannot treat `&x` as an object pointer merely
+// because a cast chain reaches the address.  `(int *)(void *)&x` has to be
+// evaluated, and before C++26 that void-pointer conversion is not constant.
+static bool ExpressionConvertsVoidPointerToObject(ASTNode* expression) {
+  while (expression != NULL && expression->op == AST_OP(cast)) {
+    CastASTNode* cast = (CastASTNode*)expression;
+    TypeRecord* target = cast->cast_type != NULL ? cast->cast_type
+                                                 : expression->type;
+    TypeRecord* source = cast->expr != NULL ? cast->expr->type : NULL;
+    if (target != NULL && TypeIsPointer(target) && target->next != NULL &&
+        !TypeIsVoid(target->next) && !TypeIsFunction(target->next) &&
+        source != NULL &&
+        (TypeIsPointer(source) || TypeIsNullPointer(source)) &&
+        source->next != NULL && TypeIsVoid(source->next)) {
+      return true;
+    }
+    expression = cast->expr;
+  }
+  return false;
+}
+
 // Contract: Analyzes `initializer`, may mutate `symbol` (`value_set`,
 // `value.other`, `constexpr_initializer` clone). May replace nodes under
 // `expression` when pointer folding succeeds. Does not own `initializer`.
@@ -415,11 +436,18 @@ bool SemanticEvaluatePointerConstantForSymbol(Symbol* symbol,
       expression = AnalyzeExpression(synthesized);
     }
   }
+  ASTNode* converted = expression;
   if (expression->op == AST_OP(cast)) {
     expression = AnalyzeExpression(((CastASTNode*)expression)->expr);
   }
-  if (expression->op == AST_OP(string) ||
-      expression->op == AST_OP(string_wide)) {
+  bool evaluate_void_conversion =
+      CompilerIsCXX() &&
+      (symbol->flags.is_constexpr || symbol->flags.is_constinit) &&
+      ExpressionConvertsVoidPointerToObject(converted);
+  if (evaluate_void_conversion) {
+    expression = converted;
+  } else if (expression->op == AST_OP(string) ||
+             expression->op == AST_OP(string_wide)) {
     ASTNode* clone = ASTNodeClone(expression, IdentityCloneNode, NULL, NULL);
     ASTNodeDelete(SymbolExtraOf(symbol)->constexpr_initializer);
     SymbolMutableExtra(symbol)->constexpr_initializer = clone;
@@ -429,10 +457,13 @@ bool SemanticEvaluatePointerConstantForSymbol(Symbol* symbol,
   }
   // `value.other` names only the object; the initializer keeps the exact
   // address (`&table[3]`) for the constant evaluator.
-  Symbol* target = StaticAddressTargetFromExpression(expression);
-  if (target == NULL && expression->op == AST_OP(address)) {
-    target = StaticAddressTargetFromSubobject(
-        ((UnaryASTNode*)expression)->sub, true);
+  Symbol* target = NULL;
+  if (!evaluate_void_conversion) {
+    target = StaticAddressTargetFromExpression(expression);
+    if (target == NULL && expression->op == AST_OP(address)) {
+      target = StaticAddressTargetFromSubobject(
+          ((UnaryASTNode*)expression)->sub, true);
+    }
   }
   if (target != NULL) {
     if (CompilerSymbolIsMetaPromotedStatic(target)) {
@@ -521,6 +552,13 @@ bool MarkCXX26SymbolicConstexprReference(Symbol* symbol,
 // reference/scalar/pointer helpers, then object evaluation (skips optional
 // cache for non-constexpr automatics).
 bool EvaluateConstantForSymbol(Symbol* symbol, ASTNode* initializer) {
+  bool cxx_core_constant =
+      CompilerIsCXX() && symbol != NULL &&
+      (symbol->flags.is_constexpr || symbol->flags.is_constinit);
+  if (cxx_core_constant) {
+    compiler->cxx_core_constant_depth++;
+  }
+  bool result = false;
   if (symbol != NULL &&
       ASTNodeAny(initializer, ExpressionRequiresASTConstexpr, NULL)) {
     symbol->requires_ast_constexpr = true;
@@ -533,35 +571,35 @@ bool EvaluateConstantForSymbol(Symbol* symbol, ASTNode* initializer) {
     if (value != NULL) {
       symbol->value.other = value;
       symbol->flags.value_set = true;
-      return true;
+      result = true;
     }
-    return false;
+  } else if (MarkCXX26SymbolicConstexprReference(symbol, initializer)) {
+    result = true;
+  } else if (ConstexprEvaluateReferenceConstantForSymbol(symbol, initializer)) {
+    result = true;
+  } else if (EvaluateScalarConstantForSymbol(symbol, initializer)) {
+    result = true;
+  } else if (SemanticEvaluatePointerConstantForSymbol(symbol, initializer)) {
+    result = true;
+  } else if ((symbol->flags.is_local || symbol->flags.is_temp) &&
+             !StorageIs(symbol->storage, STO(static) | STO(thread)) &&
+             !symbol->flags.is_constexpr && !symbol->flags.is_constinit) {
+    // Speculatively caching an ordinary automatic const class object is
+    // optional. Its initializer may refer to other automatic objects whose
+    // runtime values are not bound in the P-code constexpr thunk. Treating
+    // that partial result as a constant freezes zero-filled members into later
+    // expressions. A temporary materialized to bind `const T&` (`f({})`) is
+    // not a local, but the same speculative cache then re-analyzes the image
+    // as a required constant and rejects members whose constructors are not
+    // constant.
+    result = false;
+  } else {
+    result = ConstexprEvaluateObjectConstantForSymbol(symbol, initializer);
   }
-  if (MarkCXX26SymbolicConstexprReference(symbol, initializer)) {
-    return true;
+  if (cxx_core_constant) {
+    compiler->cxx_core_constant_depth--;
   }
-  if (ConstexprEvaluateReferenceConstantForSymbol(symbol, initializer)) {
-    return true;
-  }
-  if (EvaluateScalarConstantForSymbol(symbol, initializer)) {
-    return true;
-  }
-  if (SemanticEvaluatePointerConstantForSymbol(symbol, initializer)) {
-    return true;
-  }
-  // Speculatively caching an ordinary automatic const class object is optional.
-  // Its initializer may refer to other automatic objects whose runtime values
-  // are not bound in the P-code constexpr thunk.  Treating that partial result
-  // as a constant freezes zero-filled members into later expressions.
-  // A temporary materialized to bind `const T&` (`f({})`) is not a local, but
-  // the same speculative cache then re-analyzes the image as a required
-  // constant and rejects members whose constructors are not constant.
-  if ((symbol->flags.is_local || symbol->flags.is_temp) &&
-      !StorageIs(symbol->storage, STO(static) | STO(thread)) &&
-      !symbol->flags.is_constexpr && !symbol->flags.is_constinit) {
-    return false;
-  }
-  return ConstexprEvaluateObjectConstantForSymbol(symbol, initializer);
+  return result;
 }
 
 // Contract: Runs `AnalyzeExpression` on `node` first, then classifies
