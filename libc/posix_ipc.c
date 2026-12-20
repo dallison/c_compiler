@@ -1277,8 +1277,44 @@ int setegid(gid_t gid) {
   return Fail(syscall(DAVEOS_SYS_SETEGID, (long)gid));
 }
 
+int setresuid(uid_t ruid, uid_t euid, uid_t suid) {
+  return Fail(syscall(SYS_setresuid, (long)ruid, (long)euid, (long)suid));
+}
+
+int setresgid(gid_t rgid, gid_t egid, gid_t sgid) {
+  return Fail(syscall(SYS_setresgid, (long)rgid, (long)egid, (long)sgid));
+}
+
 int setgroups(int size, const gid_t* list) {
   return Fail(syscall(SYS_setgroups, (long)size, list));
+}
+
+int daemon(int nochdir, int noclose) {
+  pid_t pid = fork();
+  if (pid < 0) {
+    return -1;
+  }
+  if (pid > 0) {
+    _exit(0);
+  }
+  if (setsid() < 0) {
+    return -1;
+  }
+  if (!nochdir) {
+    (void)chdir("/");
+  }
+  if (!noclose) {
+    int fd = open("/dev/null", O_RDWR);
+    if (fd >= 0) {
+      (void)dup2(fd, 0);
+      (void)dup2(fd, 1);
+      (void)dup2(fd, 2);
+      if (fd > 2) {
+        (void)close(fd);
+      }
+    }
+  }
+  return 0;
 }
 
 int chown(const char* path, uid_t owner, gid_t group) {
@@ -1344,9 +1380,32 @@ int setegid(gid_t gid) {
   return -1;
 }
 
+int setresuid(uid_t ruid, uid_t euid, uid_t suid) {
+  (void)ruid;
+  (void)euid;
+  (void)suid;
+  errno = ENOSYS;
+  return -1;
+}
+
+int setresgid(gid_t rgid, gid_t egid, gid_t sgid) {
+  (void)rgid;
+  (void)egid;
+  (void)sgid;
+  errno = ENOSYS;
+  return -1;
+}
+
 int setgroups(int size, const gid_t* list) {
   (void)size;
   (void)list;
+  errno = ENOSYS;
+  return -1;
+}
+
+int daemon(int nochdir, int noclose) {
+  (void)nochdir;
+  (void)noclose;
   errno = ENOSYS;
   return -1;
 }

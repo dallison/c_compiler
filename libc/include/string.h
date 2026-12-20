@@ -75,6 +75,7 @@ char *strtok_r(char * restrict s, const char * restrict delimiters,
                char ** restrict save);
 void *memset(void *s, int c, size_t n);
 void *memset_explicit(void *s, int c, size_t n);
+void explicit_bzero(void *s, size_t n);
 char *strerror(int errnum);
 char *strsignal(int sig);
 int strerror_r(int errnum, char *buf, size_t buflen);

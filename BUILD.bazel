@@ -448,6 +448,7 @@ LIBC_SRCS = [
     "libc/posix_poll.c",
     "libc/posix_ipc.c",
     "libc/posix_pwd.c",
+    "libc/libgen.c",
     "libc/posix_shadow.c",
     "libc/crypt.c",
     "libc/uname.c",
@@ -2136,6 +2137,7 @@ libc_srcs=(
   "libc/strcspn.c"
   "libc/strerror.c"
   "libc/strings.c"
+  "libc/libgen.c"
   "libc/strlen.c"
   "libc/strdup.c"
   "libc/strncat.c"
@@ -2343,6 +2345,7 @@ libc_srcs=(
   "libc/strcspn.c"
   "libc/strerror.c"
   "libc/strings.c"
+  "libc/libgen.c"
   "libc/strlen.c"
   "libc/strdup.c"
   "libc/strncat.c"
@@ -2546,6 +2549,7 @@ libc_srcs=(
   "libc/strcspn.c"
   "libc/strerror.c"
   "libc/strings.c"
+  "libc/libgen.c"
   "libc/strlen.c"
   "libc/strdup.c"
   "libc/strncat.c"
@@ -2754,6 +2758,7 @@ libc_srcs=(
   "libc/strcspn.c"
   "libc/strerror.c"
   "libc/strings.c"
+  "libc/libgen.c"
   "libc/strlen.c"
   "libc/strdup.c"
   "libc/strncat.c"
@@ -2943,6 +2948,7 @@ libc_srcs=(
   "libc/posix_poll.c"
   "libc/posix_ipc.c"
   "libc/posix_pwd.c"
+  "libc/libgen.c"
   "libc/posix_shadow.c"
   "libc/crypt.c"
   "libc/uname.c"
@@ -2975,6 +2981,7 @@ libc_srcs=(
   "libc/strcspn.c"
   "libc/strerror.c"
   "libc/strings.c"
+  "libc/libgen.c"
   "libc/strlen.c"
   "libc/strdup.c"
   "libc/strncat.c"
@@ -3228,6 +3235,7 @@ libc_srcs=(
   "libc/strcspn.c"
   "libc/strerror.c"
   "libc/strings.c"
+  "libc/libgen.c"
   "libc/strlen.c"
   "libc/strdup.c"
   "libc/strncat.c"
@@ -3796,6 +3804,7 @@ libc_srcs=(
   "libc/strcspn.c"
   "libc/strerror.c"
   "libc/strings.c"
+  "libc/libgen.c"
   "libc/strlen.c"
   "libc/strdup.c"
   "libc/strncat.c"

@@ -287,20 +287,128 @@ struct group* getgrgid(gid_t gid) {
   }
 }
 
-/* Supplementary memberships are not consulted on this target: the list is the
- * primary group alone.  As in glibc, a buffer that is absent or too small
- * yields -1 with *ngroups set to the number of entries needed. */
+#define GROUPLIST_MAX 64
+
+static int GroupListContains(const gid_t* groups, int n, gid_t gid) {
+  int i;
+  for (i = 0; i < n; i++) {
+    if (groups[i] == gid) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+/* As in glibc, a buffer that is absent or too small yields -1 with *ngroups
+ * set to the number of entries needed. */
 int getgrouplist(const char* user, gid_t group, gid_t* groups, int* ngroups) {
-  (void)user;
-  if (ngroups == NULL) {
+  gid_t tmp[GROUPLIST_MAX];
+  int n = 0;
+  int i;
+
+  if (user == NULL || ngroups == NULL) {
     errno = EINVAL;
     return -1;
   }
-  if (groups == NULL || *ngroups < 1) {
-    *ngroups = 1;
+  tmp[n++] = group;
+  setgrent();
+  for (;;) {
+    struct group* gr = getgrent();
+    char** mem;
+    if (gr == NULL) {
+      break;
+    }
+    if (GroupListContains(tmp, n, gr->gr_gid) || gr->gr_mem == NULL) {
+      continue;
+    }
+    for (mem = gr->gr_mem; *mem != NULL; mem++) {
+      if (strcmp(*mem, user) == 0) {
+        if (n < GROUPLIST_MAX) {
+          tmp[n++] = gr->gr_gid;
+        }
+        break;
+      }
+    }
+  }
+  endgrent();
+  if (groups == NULL || *ngroups < n) {
+    *ngroups = n;
     return -1;
   }
-  groups[0] = group;
-  *ngroups = 1;
-  return 1;
+  for (i = 0; i < n; i++) {
+    groups[i] = tmp[i];
+  }
+  *ngroups = n;
+  return n;
+}
+
+int initgroups(const char* user, gid_t group) {
+  gid_t groups[GROUPLIST_MAX];
+  int ngroups = GROUPLIST_MAX;
+  if (user == NULL) {
+    errno = EINVAL;
+    return -1;
+  }
+  if (getgrouplist(user, group, groups, &ngroups) < 0) {
+    groups[0] = group;
+    ngroups = 1;
+  }
+  return setgroups(ngroups, groups);
+}
+
+static int g_shells_fd = -1;
+static int g_shells_default;
+static char g_shell_line[PWD_LINE_MAX];
+
+void setusershell(void) {
+  if (g_shells_fd >= 0) {
+    close(g_shells_fd);
+  }
+  g_shells_fd = open("/etc/shells", O_RDONLY);
+  g_shells_default = 0;
+}
+
+void endusershell(void) {
+  if (g_shells_fd >= 0) {
+    close(g_shells_fd);
+    g_shells_fd = -1;
+  }
+  g_shells_default = 0;
+}
+
+char* getusershell(void) {
+  if (g_shells_fd < 0 && g_shells_default == 0) {
+    setusershell();
+  }
+  if (g_shells_fd < 0) {
+    if (g_shells_default == 0) {
+      g_shells_default = 1;
+      return "/bin/sh";
+    }
+    return NULL;
+  }
+  for (;;) {
+    int n = ReadLine(g_shells_fd, g_shell_line, sizeof(g_shell_line));
+    char* p;
+    char* end;
+    if (n <= 0) {
+      return NULL;
+    }
+    p = g_shell_line;
+    while (*p == ' ' || *p == '\t') {
+      p++;
+    }
+    if (*p == '\0' || *p == '#') {
+      continue;
+    }
+    end = p;
+    while (*end != '\0' && *end != ' ' && *end != '\t' && *end != '#') {
+      end++;
+    }
+    *end = '\0';
+    if (p != g_shell_line) {
+      memmove(g_shell_line, p, (size_t)(end - p) + 1);
+    }
+    return g_shell_line;
+  }
 }

@@ -18,6 +18,13 @@ void bcopy(const void *src, void *dest, size_t n) { memmove(dest, src, n); }
 
 void bzero(void *p, size_t n) { memset(p, 0, n); }
 
+void explicit_bzero(void* p, size_t n) {
+  volatile unsigned char* v = (volatile unsigned char*)p;
+  while (n--) {
+    *v++ = 0;
+  }
+}
+
 int ffs(int n) {
   if (n == 0) {
     return 0;

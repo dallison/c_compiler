@@ -26,6 +26,7 @@ int getgrouplist(const char* user, int group, int* groups, int* ngroups);
 #else
 int getgrouplist(const char* user, gid_t group, gid_t* groups, int* ngroups);
 #endif
+int initgroups(const char* user, gid_t group);
 
 #ifdef __cplusplus
 }
