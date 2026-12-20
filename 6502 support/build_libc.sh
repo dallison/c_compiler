@@ -152,6 +152,7 @@ libc_srcs=(
   "libc/strcspn.c"
   "libc/strerror.c"
   "libc/strings.c"
+  "libc/termcap.c"
   "libc/strlen.c"
   "libc/strdup.c"
   "libc/strncat.c"
