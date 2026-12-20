@@ -10,7 +10,15 @@
 #define IFF_RUNNING 0x40
 #define IFF_MULTICAST 0x1000
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 unsigned int if_nametoindex(const char* name);
 char* if_indextoname(unsigned int index, char* name);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif
