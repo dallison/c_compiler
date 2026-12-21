@@ -167,9 +167,30 @@ int mq_notify(mqd_t mqdes, const struct sigevent* notification) {
 }
 
 #define AIO_LIVE 16
+#define AIO_OP_READ 0
+#define AIO_OP_WRITE 1
+#define AIO_OP_FSYNC 2
+#define AIO_OP_FDATASYNC 3
+#define LIO_LIVE 4
 
-static struct aiocb* aio_live[AIO_LIVE];
+struct AioLive {
+  struct aiocb* cb;
+  int notified;
+  struct sigevent sev;
+};
+
+struct LioWait {
+  struct aiocb* const* list;
+  int nent;
+  struct sigevent sev;
+  int used;
+  unsigned done;
+};
+
+static struct AioLive aio_live[AIO_LIVE];
+static struct LioWait lio_live[LIO_LIVE];
 static int aio_live_lock;
+static int aio_note_started;
 
 static void AioLock(void) {
   int expected = 0;
@@ -188,20 +209,71 @@ static int AioTrack(struct aiocb* cb) {
   int slot = -1;
   AioLock();
   for (i = 0; i < AIO_LIVE; i++) {
-    if (aio_live[i] == NULL && slot < 0) slot = i;
+    if (aio_live[i].cb == NULL && slot < 0) slot = i;
   }
-  if (slot >= 0) aio_live[slot] = cb;
+  if (slot >= 0) {
+    aio_live[slot].cb = cb;
+    aio_live[slot].notified = 0;
+    aio_live[slot].sev = cb->aio_sigevent;
+  }
   AioUnlock();
   return slot >= 0 ? 0 : -1;
 }
 
+static int AioNotifyWanted(const struct sigevent* sev);
+static void AioDeliver(const struct sigevent* sev);
+
+static void AioMarkLioCb(struct aiocb* cb) {
+  int i;
+  int j;
+  for (i = 0; i < LIO_LIVE; i++) {
+    if (!lio_live[i].used || lio_live[i].list == NULL) continue;
+    for (j = 0; j < lio_live[i].nent && j < 32; j++) {
+      if (lio_live[i].list[j] == cb) {
+        lio_live[i].done |= 1u << j;
+      }
+    }
+  }
+}
+
+static int AioLioDone(struct LioWait* wait);
+
 static void AioUntrack(struct aiocb* cb) {
   int i;
+  int deliver = 0;
+  int nlio = 0;
+  int state;
+  struct sigevent sev;
+  struct sigevent lio_sev[LIO_LIVE];
   AioLock();
   for (i = 0; i < AIO_LIVE; i++) {
-    if (aio_live[i] == cb) aio_live[i] = NULL;
+    if (aio_live[i].cb == cb) {
+      /* aio_return can untrack before the waiter thread notices completion. */
+      state = __atomic_load_n(&cb->__state, __ATOMIC_ACQUIRE);
+      if (state == 3 || state == 4) {
+        AioMarkLioCb(cb);
+      }
+      if (!aio_live[i].notified && (state == 3 || state == 4) &&
+          AioNotifyWanted(&aio_live[i].sev)) {
+        aio_live[i].notified = 1;
+        sev = aio_live[i].sev;
+        deliver = 1;
+      }
+      aio_live[i].cb = NULL;
+      aio_live[i].notified = 0;
+    }
+  }
+  for (i = 0; i < LIO_LIVE; i++) {
+    if (!lio_live[i].used) continue;
+    if (!AioLioDone(&lio_live[i])) continue;
+    lio_sev[nlio++] = lio_live[i].sev;
+    lio_live[i].used = 0;
   }
   AioUnlock();
+  if (deliver) AioDeliver(&sev);
+  for (i = 0; i < nlio; i++) {
+    AioDeliver(&lio_sev[i]);
+  }
 }
 
 #if !defined(__DAVECC_DAVEOS__)
@@ -240,11 +312,128 @@ static void* AioWorker(void* arg) {
 }
 #endif
 
-static int AioSubmit(struct aiocb* cb, int opcode) {
+struct AioNoteJob {
+  void (*fn)(union sigval);
+  union sigval value;
+};
+
+static void* AioNoteRun(void* arg) {
+  struct AioNoteJob* job = (struct AioNoteJob*)arg;
+  job->fn(job->value);
+  free(job);
+  return NULL;
+}
+
+static int AioNotifyWanted(const struct sigevent* sev) {
+  if (sev == NULL) return 0;
+  return sev->sigev_notify == SIGEV_SIGNAL ||
+         sev->sigev_notify == SIGEV_THREAD;
+}
+
+static void AioDeliver(const struct sigevent* sev) {
+  if (sev == NULL || sev->sigev_notify == SIGEV_NONE) return;
+  if (sev->sigev_notify == SIGEV_SIGNAL) {
+    (void)sigqueue(getpid(), sev->sigev_signo, sev->sigev_value);
+    return;
+  }
+  if (sev->sigev_notify == SIGEV_THREAD &&
+      sev->sigev_notify_function != NULL) {
+    struct AioNoteJob* job = (struct AioNoteJob*)malloc(sizeof(*job));
+    pthread_t thread;
+    if (job == NULL) {
+      sev->sigev_notify_function(sev->sigev_value);
+      return;
+    }
+    job->fn = sev->sigev_notify_function;
+    job->value = sev->sigev_value;
+    if (pthread_create(&thread, NULL, AioNoteRun, job) != 0) {
+      free(job);
+      sev->sigev_notify_function(sev->sigev_value);
+      return;
+    }
+    pthread_detach(thread);
+  }
+}
+
+static int AioLioDone(struct LioWait* wait) {
+  int i;
+  for (i = 0; i < wait->nent; i++) {
+    int state;
+    if (wait->list[i] == NULL || wait->list[i]->aio_lio_opcode == LIO_NOP) {
+      continue;
+    }
+    if (i < 32 && (wait->done & (1u << i)) != 0) {
+      continue;
+    }
+    state = __atomic_load_n(&wait->list[i]->__state, __ATOMIC_ACQUIRE);
+    if (state != 3 && state != 4) return 0;
+    if (i < 32) wait->done |= 1u << i;
+  }
+  return 1;
+}
+
+static void AioScanNotify(void) {
+  int i;
+  AioLock();
+  for (i = 0; i < AIO_LIVE; i++) {
+    struct aiocb* cb = aio_live[i].cb;
+    int state;
+    struct sigevent sev;
+    if (cb == NULL || aio_live[i].notified) continue;
+    state = __atomic_load_n(&cb->__state, __ATOMIC_ACQUIRE);
+    if (state != 3 && state != 4) continue;
+    aio_live[i].notified = 1;
+    sev = aio_live[i].sev;
+    AioUnlock();
+    AioDeliver(&sev);
+    AioLock();
+  }
+  for (i = 0; i < LIO_LIVE; i++) {
+    struct LioWait wait;
+    if (!lio_live[i].used) continue;
+    if (!AioLioDone(&lio_live[i])) continue;
+    wait = lio_live[i];
+    lio_live[i].used = 0;
+    AioUnlock();
+    AioDeliver(&wait.sev);
+    AioLock();
+  }
+  AioUnlock();
+}
+
+static void* AioNoteWaiter(void* unused) {
+  (void)unused;
+  for (;;) {
+    struct timespec slice;
+    AioScanNotify();
+    slice.tv_sec = 0;
+    slice.tv_nsec = 10000000L;
+    (void)nanosleep(&slice, NULL);
+  }
+  return NULL;
+}
+
+static int AioEnsureWaiter(void) {
   pthread_t thread;
-  if (cb == NULL || (cb->aio_nbytes != 0 && cb->aio_buf == NULL) ||
-      cb->aio_fildes < 0) {
+  if (aio_note_started) return 0;
+  if (pthread_create(&thread, NULL, AioNoteWaiter, NULL) != 0) {
+    errno = EAGAIN;
+    return -1;
+  }
+  pthread_detach(thread);
+  aio_note_started = 1;
+  return 0;
+}
+
+static int AioSubmitOp(struct aiocb* cb, int opcode, int kern_op) {
+  pthread_t thread;
+  if (cb == NULL || cb->aio_fildes < 0 ||
+      ((kern_op == AIO_OP_READ || kern_op == AIO_OP_WRITE) &&
+       cb->aio_nbytes != 0 && cb->aio_buf == NULL)) {
     errno = EINVAL;
+    return -1;
+  }
+  if (AioNotifyWanted(&cb->aio_sigevent) && AioEnsureWaiter() != 0) {
     return -1;
   }
   if (AioTrack(cb) != 0) {
@@ -260,13 +449,14 @@ static int AioSubmit(struct aiocb* cb, int opcode) {
     struct daveos_aio_req req;
     memset(&req, 0, sizeof(req));
     req.fd = cb->aio_fildes;
-    req.writing = opcode == LIO_WRITE;
+    req.writing = kern_op;
     req.buf = (unsigned long long)(uintptr_t)cb->aio_buf;
     req.len = (unsigned long long)cb->aio_nbytes;
     req.off = (unsigned long long)cb->aio_offset;
     req.state = (unsigned long long)(uintptr_t)&cb->__state;
     req.error = (unsigned long long)(uintptr_t)&cb->__error;
     req.result = (unsigned long long)(uintptr_t)&cb->__result;
+    req.reqprio = cb->aio_reqprio;
     if (Fail(syscall(DAVEOS_SYS_AIO, &req)) < 0) {
       __atomic_store_n(&cb->__state, 0, __ATOMIC_RELEASE);
       AioUntrack(cb);
@@ -287,9 +477,27 @@ static int AioSubmit(struct aiocb* cb, int opcode) {
 #endif
 }
 
+static int AioSubmit(struct aiocb* cb, int opcode) {
+  return AioSubmitOp(cb, opcode, opcode == LIO_WRITE ? AIO_OP_WRITE
+                                                    : AIO_OP_READ);
+}
+
 int aio_read(struct aiocb* cb) { return AioSubmit(cb, LIO_READ); }
 
 int aio_write(struct aiocb* cb) { return AioSubmit(cb, LIO_WRITE); }
+
+int aio_fsync(int op, struct aiocb* cb) {
+  int kern_op;
+  if (op == O_SYNC || op == O_RSYNC) {
+    kern_op = AIO_OP_FSYNC;
+  } else if (op == O_DSYNC) {
+    kern_op = AIO_OP_FDATASYNC;
+  } else {
+    errno = EINVAL;
+    return -1;
+  }
+  return AioSubmitOp(cb, LIO_NOP, kern_op);
+}
 
 int aio_error(const struct aiocb* cb) {
   int state;
@@ -320,8 +528,9 @@ ssize_t aio_return(struct aiocb* cb) {
     return -1;
   }
   err = state == 4 ? ECANCELED : cb->__error;
-  __atomic_store_n(&cb->__state, 0, __ATOMIC_RELEASE);
+  /* Deliver notification before the control block is marked idle. */
   AioUntrack(cb);
+  __atomic_store_n(&cb->__state, 0, __ATOMIC_RELEASE);
   if (err != 0) {
     errno = err;
     return -1;
@@ -348,7 +557,7 @@ int aio_cancel(int fd, struct aiocb* cb) {
   }
   AioLock();
   for (i = 0; i < AIO_LIVE; i++) {
-    struct aiocb* live = aio_live[i];
+    struct aiocb* live = aio_live[i].cb;
     int state;
     if (live == NULL || live->aio_fildes != fd) continue;
     state = 1;
@@ -431,11 +640,32 @@ int aio_suspend(const struct aiocb* const list[], int nent,
 int lio_listio(int mode, struct aiocb* const list[], int nent,
                struct sigevent* sevp) {
   int i;
-  (void)sevp;
+  int slot = -1;
   if ((mode != LIO_WAIT && mode != LIO_NOWAIT) || nent < 0 ||
       (nent > 0 && list == NULL)) {
     errno = EINVAL;
     return -1;
+  }
+  if (mode == LIO_NOWAIT && AioNotifyWanted(sevp)) {
+    if (AioEnsureWaiter() != 0) return -1;
+    AioLock();
+    for (i = 0; i < LIO_LIVE; i++) {
+      if (!lio_live[i].used) {
+        slot = i;
+        break;
+      }
+    }
+    if (slot < 0) {
+      AioUnlock();
+      errno = EAGAIN;
+      return -1;
+    }
+    lio_live[slot].list = list;
+    lio_live[slot].nent = nent;
+    lio_live[slot].sev = *sevp;
+    lio_live[slot].used = 1;
+    lio_live[slot].done = 0;
+    AioUnlock();
   }
   for (i = 0; i < nent; i++) {
     int rc;
@@ -444,12 +674,27 @@ int lio_listio(int mode, struct aiocb* const list[], int nent,
     else if (list[i]->aio_lio_opcode == LIO_WRITE) rc = aio_write(list[i]);
     else {
       errno = EINVAL;
+      if (slot >= 0) {
+        AioLock();
+        lio_live[slot].used = 0;
+        AioUnlock();
+      }
       return -1;
     }
-    if (rc != 0) return -1;
+    if (rc != 0) {
+      if (slot >= 0) {
+        AioLock();
+        lio_live[slot].used = 0;
+        AioUnlock();
+      }
+      return -1;
+    }
   }
   if (mode == LIO_WAIT) {
     return aio_suspend((const struct aiocb* const*)list, nent, NULL);
+  }
+  if (slot >= 0 && AioLioDone(&lio_live[slot])) {
+    AioScanNotify();
   }
   return 0;
 }
@@ -613,6 +858,10 @@ int timer_settime(timer_t timerid, int flags, const struct itimerspec* neu,
 
 int timer_gettime(timer_t timerid, struct itimerspec* curr) {
   return Fail(syscall(SYS_timer_gettime, timerid, curr));
+}
+
+int timer_getoverrun(timer_t timerid) {
+  return Fail(syscall(SYS_timer_getoverrun, timerid));
 }
 
 int timer_delete(timer_t timerid) {

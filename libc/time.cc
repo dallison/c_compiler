@@ -800,6 +800,35 @@ int nanosleep(const struct timespec* requested, struct timespec* remaining) {
   return davecc::libc::time::PosixClock::nanosleep(requested, remaining);
 }
 
+int clock_nanosleep(clockid_t clock_id, int flags,
+                    const struct timespec* requested,
+                    struct timespec* remaining) {
+  if (requested == nullptr || requested->tv_sec < 0 ||
+      requested->tv_nsec < 0 || requested->tv_nsec >= 1000000000L ||
+      (flags != 0 && flags != TIMER_ABSTIME) ||
+      (clock_id != CLOCK_REALTIME && clock_id != CLOCK_MONOTONIC)) {
+    return EINVAL;
+  }
+#if defined(SYS_clock_nanosleep)
+#if defined(__DAVECC_DAVEOS__)
+  pthread_testcancel();
+#endif
+  const long syscall_result =
+      syscall(SYS_clock_nanosleep, clock_id, flags, requested,
+              (flags & TIMER_ABSTIME) != 0 ? nullptr : remaining);
+#if defined(__DAVECC_DAVEOS__)
+  pthread_testcancel();
+#endif
+  if (syscall_result < 0) {
+    return static_cast<int>(-syscall_result);
+  }
+  return 0;
+#else
+  (void)remaining;
+  return ENOSYS;
+#endif
+}
+
 int usleep(useconds_t microseconds) {
   return davecc::libc::time::PosixClock::usleep(microseconds);
 }

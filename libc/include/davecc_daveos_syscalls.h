@@ -194,7 +194,9 @@ struct daveos_iflist {
   unsigned v6_on;
 };
 
-/* DAVEOS_SYS_AIO. state/error/result are user addresses of the aiocb words. */
+/* DAVEOS_SYS_AIO. state/error/result are user addresses of the aiocb words.
+ * writing is the opcode: 0 read, 1 write, 2 fsync, 3 fdatasync.
+ * reqprio is aio_reqprio; a lower value is served first. */
 struct daveos_aio_req {
   int fd;
   int writing;
@@ -204,6 +206,8 @@ struct daveos_aio_req {
   unsigned long long state;
   unsigned long long error;
   unsigned long long result;
+  int reqprio;
+  int pad;
 };
 
 /* Network-order IPv6. prefix_len is in bits. flags bit0 = configured. */

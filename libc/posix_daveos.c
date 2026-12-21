@@ -1058,7 +1058,10 @@ long sysconf(int name) {
     case _SC_MESSAGE_PASSING:
     case _SC_SEMAPHORES:
     case _SC_SPAWN:
-      return -1; /* not supported; errno unchanged */
+    case _SC_TIMEOUTS:
+    case _SC_BARRIERS:
+    case _SC_SPIN_LOCKS:
+      return 1;
     case _SC_THREADS:
       return 1;
     case _SC_PRIORITY_SCHEDULING:
@@ -1079,7 +1082,14 @@ long sysconf(int name) {
     case _SC_PAGESIZE:
       return 4096;
     case _SC_RTSIG_MAX:
-      return 0;
+      return SIGRTMAX - SIGRTMIN + 1;
+    case _SC_AIO_MAX:
+    case _SC_AIO_LISTIO_MAX:
+      return 16;
+    case _SC_AIO_PRIO_DELTA_MAX:
+      return 20;
+    case _SC_DELAYTIMER_MAX:
+      return 32767;
     case _SC_SIGQUEUE_MAX: {
       struct rlimit lim;
       if (getrlimit(RLIMIT_SIGPENDING, &lim) == 0 &&
@@ -1358,6 +1368,30 @@ int sched_getparam(int pid, struct sched_param* param) {
     return -1;
   }
   return (int)FailErrno(syscall(SYS_sched_getparam, (long)pid, param));
+}
+
+int sched_setparam(int pid, const struct sched_param* param) {
+  if (param == NULL) {
+    errno = EINVAL;
+    return -1;
+  }
+  return (int)FailErrno(syscall(SYS_sched_setparam, (long)pid, param));
+}
+
+int sched_get_priority_min(int policy) {
+  return (int)FailErrno(syscall(SYS_sched_get_priority_min, (long)policy));
+}
+
+int sched_get_priority_max(int policy) {
+  return (int)FailErrno(syscall(SYS_sched_get_priority_max, (long)policy));
+}
+
+int sched_rr_get_interval(int pid, struct timespec* interval) {
+  if (interval == NULL) {
+    errno = EINVAL;
+    return -1;
+  }
+  return (int)FailErrno(syscall(SYS_sched_rr_get_interval, (long)pid, interval));
 }
 
 int sched_setaffinity(int pid, unsigned long cpusetsize, const cpu_set_t* mask) {

@@ -105,8 +105,14 @@ typedef long fpos_t;
 #ifndef O_NONBLOCK
 #define O_NONBLOCK 00004000
 #endif
+#ifndef O_DSYNC
+#define O_DSYNC 00010000
+#endif
 #ifndef O_SYNC
-#define O_SYNC 00010000
+#define O_SYNC 04010000
+#endif
+#ifndef O_RSYNC
+#define O_RSYNC O_SYNC
 #endif
 #ifndef FASYNC
 #define FASYNC 00020000

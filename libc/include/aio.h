@@ -41,6 +41,7 @@ ssize_t aio_return(struct aiocb* cb);
 int aio_cancel(int fd, struct aiocb* cb);
 int aio_suspend(const struct aiocb* const list[], int nent,
                 const struct timespec* timeout);
+int aio_fsync(int op, struct aiocb* cb);
 int lio_listio(int mode, struct aiocb* const list[], int nent,
                struct sigevent* sevp);
 
