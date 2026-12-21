@@ -47,6 +47,10 @@ bool LinkerSymbolIsUndefinedWeak(LinkerSymbol* sym) {
   return sym != NULL && !sym->defined && LinkerSymbolIsWeak(sym);
 }
 
+bool LinkerSymbolNeedsRuntimeLookup(LinkerSymbol* sym) {
+  return sym != NULL && (sym->from_dynamic_library || !sym->defined);
+}
+
 // A thread-local symbol.  Its value is an offset within a thread's block rather
 // than an address, so anything that treats a symbol's value as an address has to
 // leave it alone.

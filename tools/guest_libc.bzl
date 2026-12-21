@@ -31,7 +31,9 @@ def guest_libc_shared(
         shared_keep_crt = False,
         # TLS model for the shared object.  initial-exec lets ld-daveos place
         # the DSO's TLS in the static block after the main's.
-        shared_tls_model = "local-exec"):
+        shared_tls_model = "local-exec",
+        needed = [],
+        soname = None):
     extra_flags = " ".join(['--cflags "%s"' % flag for flag in cflags])
     # libc's own syscall() must not be rewritten to the guest wrapper.
     extra_flags += ' --cflags "-D__DAVECC_LIBC_BUILD__"'
@@ -51,7 +53,7 @@ def guest_libc_shared(
     ])
     native.genrule(
         name = name,
-        srcs = depset(direct = libc_srcs + libc_cxx_srcs + extra_c + runtime_srcs + [
+        srcs = depset(direct = libc_srcs + libc_cxx_srcs + extra_c + runtime_srcs + needed + [
             ":libc_headers",
             "c_compiler/support/fp_extended.c",
             "c_compiler/support/fp_extended.h",
@@ -69,8 +71,10 @@ def guest_libc_shared(
         cmd = _script_cmd(
             target,
             ("--shared %s --cflags \"-ftls-model=" + shared_tls_model + "\" " +
-             "--cflags \"-D__DAVECC_SHARED_LIBC_ERRNO_INDIRECT__\" %s %s %s %s") % (
+             "--cflags \"-D__DAVECC_SHARED_LIBC_ERRNO_INDIRECT__\" %s %s %s %s %s %s") % (
                 extra_flags, runtime_flags, source_flags, cxx_flags, exclude_flags,
+                ('--soname "%s"' % soname) if soname != None else "",
+                " ".join(['--needed "$(location %s)"' % dep for dep in needed]),
             ),
         ),
     )

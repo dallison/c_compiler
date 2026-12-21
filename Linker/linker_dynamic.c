@@ -353,12 +353,14 @@ void DynamicLinkerFixupPLT(Linker* linker) {
 // it; anything defined in this link has its whole value known, and a relative
 // entry the loader only rebases is cheaper and needs no dynamic symbol.
 //
-// Getting this wrong is silent: a relative entry for an imported symbol carries
-// an addend of 0, and the loader dutifully writes the load base into the slot.
+// Getting this wrong is silent: a relative entry for an imported or undefined
+// symbol carries an addend of 0, and the loader dutifully writes the load base
+// into the slot. Undefined weak addresses must stay 0 when nothing supplies
+// them (zstd's ZSTD_trace_* hooks).
 Relocation* NewDataAddressRelocation(LinkerSymbol* symbol, Relocation* reloc,
                                      int32_t relative_type,
                                      int32_t symbol_type) {
-  bool by_symbol = symbol != NULL && symbol->from_dynamic_library;
+  bool by_symbol = LinkerSymbolNeedsRuntimeLookup(symbol);
   Relocation* dyn_reloc = NewRelativeRelocation(
       symbol, reloc->offset, reloc->section,
       by_symbol ? symbol_type : relative_type, reloc->addend);
@@ -475,7 +477,7 @@ void DynamicLinkerResolveDataGOT(Linker* linker) {
       break;
     }
     LinkerSymbol* symbol = data_entries->value.p[i];
-    if (symbol->from_dynamic_library || LinkerSymbolIsTLS(symbol)) {
+    if (LinkerSymbolNeedsRuntimeLookup(symbol) || LinkerSymbolIsTLS(symbol)) {
       // AddGOTEntry left the slot zeroed, which is what these need.
       continue;
     }
@@ -1176,6 +1178,7 @@ typedef struct  {
   Buffer* dynstr;
   Vector* fixups;
   size_t symbol_size;
+  bool building_dso;
 } DynamicSymbolTableInfo;
 
 /* DynamicSymbolFixup is defined near the top of this file. */
@@ -1278,6 +1281,19 @@ static void AddSymbolListToDynamicSymbolTable(void* entry, void* data) {
         (sym->invented &&
          (StringEqual(&sym->name, "_DYNAMIC_") ||
           StringEqual(&sym->name, "_GLOBAL_OFFSET_TABLE_")))) {
+      continue;
+    }
+    /* Image bounds are local to this DSO. Exporting them lets a consumer
+     * bind __init_array_start to the wrong object. */
+    if (info->building_dso &&
+        (StringEqual(&sym->name, "__preinit_array_start") ||
+         StringEqual(&sym->name, "__preinit_array_end") ||
+         StringEqual(&sym->name, "__init_array_start") ||
+         StringEqual(&sym->name, "__init_array_end") ||
+         StringEqual(&sym->name, "__fini_array_start") ||
+         StringEqual(&sym->name, "__fini_array_end") ||
+         StringEqual(&sym->name, "__eh_frame_start") ||
+         StringEqual(&sym->name, "__eh_frame_end"))) {
       continue;
     }
     DynamicSymbolFixup* fixup = malloc(sizeof(*fixup));
@@ -1662,6 +1678,7 @@ static void AddDynamicSymbolTable(Linker* linker) {
     .dynstr = &strtab_contents->data.buffered,
     .fixups = &linker->dynamic_linker->dynamic_symbol_fixups,
     .symbol_size = linker->ops->symbol_size,
+    .building_dso = linker->building_dso,
   };
   
   // Add NULL symbol to the start of the dynamic symbol table.

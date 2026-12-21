@@ -456,6 +456,8 @@ LIBC_SRCS = [
     "libc/memstream.c",
     "libc/posix_events.c",
     "libc/posix_daveos.c",
+    "libc/posix_rt.c",
+    "libc/dl_daveos.c",
     "libc/posix_spawn.c",
     "libc/regex.c",
     "libc/glob.c",
@@ -2961,6 +2963,8 @@ libc_srcs=(
   "libc/memstream.c"
   "libc/posix_events.c"
   "libc/posix_daveos.c"
+  "libc/posix_rt.c"
+  "libc/dl_daveos.c"
   "libc/posix_spawn.c"
   "libc/vdso_daveos.c"
   "libc/ucontext.c"
@@ -4187,10 +4191,109 @@ guest_libc_shared(
 # the DSO is PIC and resolved by the DaveOS kernel DynLoad.
 # Omit bulky optional C pieces; C++ (format/vector/string) stays in so
 # dynamically linked /bin utilities can resolve libstdc++-style symbols.
+# Math, pthreads, POSIX realtime, and dlopen live in libm/libpthread/librt/libdl.
+DAVEOS_LIBM_SRCS = [
+    "libc/acos.c",
+    "libc/asin.c",
+    "libc/atan.c",
+    "libc/atan2.c",
+    "libc/ceil.c",
+    "libc/complex_core.c",
+    "libc/complex_exp.c",
+    "libc/complex_hyperbolic.c",
+    "libc/complex_inverse.c",
+    "libc/complex_sqrt.c",
+    "libc/complex_trig.c",
+    "libc/exp.c",
+    "libc/fabs.c",
+    "libc/floor.c",
+    "libc/frexp.c",
+    "libc/ldexp.c",
+    "libc/log.c",
+    "libc/math_extra.c",
+    "libc/modf.c",
+    "libc/pow.c",
+    "libc/sincos.c",
+    "libc/sqrt.c",
+    "libc/tan.c",
+]
+
 DAVEOS_LIBC_SHARED_EXCLUDE = INTERPRETER_LIBC_SHARED_EXCLUDE_CFI + [
     "libc/complex_*.c",
     "libc/stacktrace.c",
+    "libc/acos.c",
+    "libc/asin.c",
+    "libc/atan.c",
+    "libc/atan2.c",
+    "libc/ceil.c",
+    "libc/exp.c",
+    "libc/fabs.c",
+    "libc/floor.c",
+    "libc/frexp.c",
+    "libc/ldexp.c",
+    "libc/log.c",
+    "libc/math_extra.c",
+    "libc/modf.c",
+    "libc/pow.c",
+    "libc/sincos.c",
+    "libc/sqrt.c",
+    "libc/tan.c",
+    "libc/threads.c",
+    "libc/posix_rt.c",
+    "libc/dl_daveos.c",
 ]
+
+guest_libc_shared(
+    name = "libm_daveos_unlinked",
+    target = "aarch64-unknown-daveos-davecc",
+    output = "libc/libm_unlinked.so",
+    cflags = ["-O2"],
+    runtime_srcs = [],
+    libc_srcs = DAVEOS_LIBM_SRCS,
+    libc_cxx_srcs = [],
+    no_cxx = True,
+    shared_tls_model = "global-dynamic",
+    soname = "libm.so",
+)
+
+guest_libc_shared(
+    name = "libpthread_daveos_unlinked",
+    target = "aarch64-unknown-daveos-davecc",
+    output = "libc/libpthread_unlinked.so",
+    cflags = ["-O2"],
+    runtime_srcs = [],
+    libc_srcs = ["libc/threads.c"],
+    libc_cxx_srcs = [],
+    no_cxx = True,
+    shared_tls_model = "global-dynamic",
+    soname = "libpthread.so",
+)
+
+guest_libc_shared(
+    name = "librt_daveos_unlinked",
+    target = "aarch64-unknown-daveos-davecc",
+    output = "libc/librt_unlinked.so",
+    cflags = ["-O2"],
+    runtime_srcs = [],
+    libc_srcs = ["libc/posix_rt.c"],
+    libc_cxx_srcs = [],
+    no_cxx = True,
+    shared_tls_model = "global-dynamic",
+    soname = "librt.so",
+)
+
+guest_libc_shared(
+    name = "libdl_daveos_unlinked",
+    target = "aarch64-unknown-daveos-davecc",
+    output = "libc/libdl_unlinked.so",
+    cflags = ["-O2"],
+    runtime_srcs = [],
+    libc_srcs = ["libc/dl_daveos.c"],
+    libc_cxx_srcs = [],
+    no_cxx = True,
+    shared_tls_model = "global-dynamic",
+    soname = "libdl.so",
+)
 
 guest_libc_shared(
     name = "libc_daveos_shared",
@@ -4222,7 +4325,106 @@ guest_libc_shared(
     ],
     shared_keep_crt = True,
     shared_tls_model = "global-dynamic",
+    soname = "libcdaveos.so",
+    needed = [
+        ":libm_daveos_unlinked",
+        ":libpthread_daveos_unlinked",
+        ":librt_daveos_unlinked",
+        ":libdl_daveos_unlinked",
+    ],
 )
+
+guest_libc_shared(
+    name = "libm_daveos_shared",
+    target = "aarch64-unknown-daveos-davecc",
+    output = "libc/libm.so",
+    cflags = ["-O2"],
+    runtime_srcs = [],
+    libc_srcs = DAVEOS_LIBM_SRCS,
+    libc_cxx_srcs = [],
+    no_cxx = True,
+    shared_tls_model = "global-dynamic",
+    soname = "libm.so",
+    needed = [":libc_daveos_shared"],
+)
+
+guest_libc_shared(
+    name = "libpthread_daveos_shared",
+    target = "aarch64-unknown-daveos-davecc",
+    output = "libc/libpthread.so",
+    cflags = ["-O2"],
+    runtime_srcs = [],
+    libc_srcs = ["libc/threads.c"],
+    libc_cxx_srcs = [],
+    no_cxx = True,
+    shared_tls_model = "global-dynamic",
+    soname = "libpthread.so",
+    needed = [":libc_daveos_shared"],
+)
+
+guest_libc_shared(
+    name = "librt_daveos_shared",
+    target = "aarch64-unknown-daveos-davecc",
+    output = "libc/librt.so",
+    cflags = ["-O2"],
+    runtime_srcs = [],
+    libc_srcs = ["libc/posix_rt.c"],
+    libc_cxx_srcs = [],
+    no_cxx = True,
+    shared_tls_model = "global-dynamic",
+    soname = "librt.so",
+    needed = [
+        ":libc_daveos_shared",
+        ":libpthread_daveos_unlinked",
+    ],
+)
+
+guest_libc_shared(
+    name = "libdl_daveos_shared",
+    target = "aarch64-unknown-daveos-davecc",
+    output = "libc/libdl.so",
+    cflags = ["-O2"],
+    runtime_srcs = [],
+    libc_srcs = ["libc/dl_daveos.c"],
+    libc_cxx_srcs = [],
+    no_cxx = True,
+    shared_tls_model = "global-dynamic",
+    soname = "libdl.so",
+    needed = [":libc_daveos_shared"],
+)
+
+[
+    genrule(
+        name = name,
+        srcs = srcs + [
+            ":libc_headers",
+            "tools/build_guest_libc.sh",
+        ],
+        outs = [output],
+        tools = [
+            ":davecc",
+            ":archivist",
+        ],
+        cmd = """
+set -euo pipefail
+davecc="$$(pwd)/$(execpath :davecc)"
+archivist="$$(pwd)/$(execpath :archivist)"
+script="$$(pwd)/$(execpath tools/build_guest_libc.sh)"
+out="$$(pwd)/$@"
+"$$script" --davecc "$$davecc" --archivist "$$archivist" --output "$$out" \
+  --target aarch64-unknown-daveos-davecc --cflags "-O2" \
+  --cflags "-D__DAVECC_LIBC_BUILD__" --no-cxx %s
+""" % " ".join(['--source "%s"' % src for src in srcs]),
+    )
+    for name, output, srcs in [
+        ("libm_daveos", "libc/libm.a", DAVEOS_LIBM_SRCS + [
+            "c_compiler/support/fp_extended.h",
+        ]),
+        ("libpthread_daveos", "libc/libpthread.a", ["libc/threads.c"]),
+        ("librt_daveos", "libc/librt.a", ["libc/posix_rt.c"]),
+        ("libdl_daveos", "libc/libdl.a", ["libc/dl_daveos.c"]),
+    ]
+]
 
 filegroup(
     name = "libc_shared",

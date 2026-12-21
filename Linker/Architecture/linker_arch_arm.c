@@ -394,7 +394,7 @@ static void AddGOTEntry(Linker* linker, LinkerSymbol* symbol,
       // A slot for one of the GOT-based TLS models holds an offset or a
       // module id rather than an address, and some targets allocate those out
       // of this same list, so they keep the form resolved by name.
-      by_symbol = symbol->from_dynamic_library || LinkerSymbolIsTLS(symbol);
+      by_symbol = LinkerSymbolNeedsRuntimeLookup(symbol) || LinkerSymbolIsTLS(symbol);
       reloc_type = by_symbol ? R_ARM_GLOB_DAT : R_ARM_RELATIVE;
       break;
     case kGOTRelocationTLSOffset:

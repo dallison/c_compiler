@@ -11,6 +11,7 @@ usage: build_guest_libc.sh --davecc PATH --output PATH
                            [--cflags FLAG ...] [--runtime FILE ...]
                            [--source FILE ...] [--cxx-source FILE ...]
                            [--exclude GLOB ...] [--no-cxx] [--shared]
+                           [--soname NAME] [--needed FILE ...]
 EOF
   exit 2
 }
@@ -21,11 +22,14 @@ output=
 target=
 no_cxx=0
 shared=0
+soname=
 cflags=()
 runtime_srcs=()
 c_srcs=()
 cxx_srcs=()
 excludes=()
+needed=()
+exec_root=$(pwd)
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -40,6 +44,8 @@ while [ "$#" -gt 0 ]; do
     --exclude) excludes+=("$2"); shift 2 ;;
     --no-cxx) no_cxx=1; shift ;;
     --shared) shared=1; shift ;;
+    --soname) soname=$2; shift 2 ;;
+    --needed) needed+=("$2"); shift 2 ;;
     -h|--help) usage ;;
     *) echo "unknown option: $1" >&2; usage ;;
   esac
@@ -125,9 +131,19 @@ case "$output" in
 esac
 
 if [ "$shared" -eq 1 ]; then
+  link_args=(-target "$target" -nostdlib -shared)
+  if [ -n "$soname" ]; then
+    link_args+=(-soname "$soname")
+  fi
+  for lib in "${needed[@]+"${needed[@]}"}"; do
+    case "$lib" in
+      /*) link_args+=("$lib") ;;
+      *) link_args+=("$exec_root/$lib") ;;
+    esac
+  done
   (
     cd "$work"
-    "$davecc" -target "$target" -nostdlib -shared *.o -o "$out"
+    "$davecc" "${link_args[@]}" *.o -o "$out"
   )
 else
   (

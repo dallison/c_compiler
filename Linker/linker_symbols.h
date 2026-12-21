@@ -43,6 +43,10 @@ void LinkerSymbolDelete(LinkerSymbol* sym);
 bool LinkerSymbolIsWeak(LinkerSymbol* sym);
 bool LinkerSymbolIsUndefinedWeak(LinkerSymbol* sym);
 bool LinkerSymbolIsTLS(LinkerSymbol* sym);
+/* Imported or still undefined: the loader must supply the address.
+ * A relative reloc for an undefined symbol has addend 0, and the
+ * loader then writes the DSO load base into the slot. */
+bool LinkerSymbolNeedsRuntimeLookup(LinkerSymbol* sym);
 
 size_t LinkerSymbolHash(void* value, HashTable* table, HashMode mode);
 bool LinkerSymbolInsertInHashTable(void* entry, void* value, void** parent);

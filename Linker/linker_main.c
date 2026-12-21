@@ -14,6 +14,29 @@
 #include "linker_dynamic.h"
 #include <stdlib.h>
 
+/* Shared objects are named libfoo.so or a versioned libfoo.so.1 / .so.1.0. */
+static bool IsSharedLibraryArg(String* arg) {
+  if (StringEndsWith(arg, ".so")) {
+    return true;
+  }
+  const char* slash = strrchr(arg->value, '/');
+  const char* base = slash != NULL ? slash + 1 : arg->value;
+  const char* so = strstr(base, ".so.");
+  if (so == NULL) {
+    return false;
+  }
+  const char* p = so + 4;
+  if (*p < '0' || *p > '9') {
+    return false;
+  }
+  for (; *p != '\0'; p++) {
+    if ((*p < '0' || *p > '9') && *p != '.') {
+      return false;
+    }
+  }
+  return true;
+}
+
 // Built-in MEMORY/SECTIONS layouts live in linker_script.c.  -T/--script
 // selects a GNU ld / LLVM lld linker script; -t still picks a built-in
 // layout name (program, rom, introm) when no script is given.
@@ -231,7 +254,7 @@ String* Link(int argc, char** argv) {
         // Object files end in ".o".
         String* filename = NewString(argv[i]);
         VectorAppend(&object_files, filename);
-      } else if (StringEndsWith(&arg, ".so")) {
+      } else if (IsSharedLibraryArg(&arg)) {
         VectorAppend(&dynamic_library_names, (void*)argv[i]);
       } else {
         fprintf(stderr, "Unknown file type %s\n", argv[i]);

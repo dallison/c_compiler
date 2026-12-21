@@ -958,14 +958,37 @@ static void EnsureDaveOsInterpreter(Vector* linker_args) {
   VectorAppend(linker_args, (void*)"-I/lib/ld-daveos.so");
 }
 
+/* Shared objects are named libfoo.so or a versioned libfoo.so.1 / .so.1.0. */
+static bool IsSharedLibraryPath(const char* path) {
+  const char* slash = strrchr(path, '/');
+  const char* base = slash != NULL ? slash + 1 : path;
+  size_t n = strlen(base);
+  if (n >= 3 && strcmp(base + n - 3, ".so") == 0) {
+    return true;
+  }
+  const char* so = strstr(base, ".so.");
+  if (so == NULL) {
+    return false;
+  }
+  const char* p = so + 4;
+  if (*p < '0' || *p > '9') {
+    return false;
+  }
+  for (; *p != '\0'; p++) {
+    if ((*p < '0' || *p > '9') && *p != '.') {
+      return false;
+    }
+  }
+  return true;
+}
+
 static bool LinkerArgsContainSharedObject(Vector* linker_args) {
   for (size_t i = 1; i < linker_args->length; i++) {
     const char* arg = linker_args->value.p[i];
     if (arg[0] == '-') {
       continue;
     }
-    size_t n = strlen(arg);
-    if (n >= 3 && strcmp(arg + n - 3, ".so") == 0) {
+    if (IsSharedLibraryPath(arg)) {
       return true;
     }
   }
@@ -1120,6 +1143,36 @@ static void AddDefaultRuntime(Vector* linker_args, Vector* owned_paths,
         VectorAppend(linker_args, "-rpath");
         VectorAppend(linker_args,
                      runtime->os == kTargetOSDaveOS ? "/lib" : "$ORIGIN");
+      }
+      /* DaveOS dynamic programs still enter at crt0 `_start`. The shared
+       * CRT archive holds TLS/heap, not the entry stub, and the dynamic
+       * linker script places DYNAMIC/GOT. Bazel links add both explicitly. */
+      if (runtime->os == kTargetOSDaveOS) {
+        /* Fixed-VA dynamic programs use link_dyn.ld. -pie binaries keep
+         * the linker's default layout unless the caller passed -T. */
+        if (!LinkerArgsHaveScript(linker_args) &&
+            !VectorContainsCString(linker_args, "-pie")) {
+          String* script = NewEmptyString();
+          StringPrintf(script, "%s/link_dyn.ld", resources->lib_dir.value);
+          if (!PathIsFile(script->value)) {
+            fprintf(stderr,
+                    "unable to find DaveCC linker script '%s'; build %s, set "
+                    "DAVECC_LIB_DIR, or use -nostdlib\n",
+                    script->value, runtime->bazel_target);
+            StringDelete(script);
+            exit(1);
+          }
+          VectorAppend(owned_paths, script);
+          VectorAppend(linker_args, "-T");
+          VectorAppend(linker_args, script->value);
+        }
+        if (runtime->startup_name != NULL &&
+            !LinkerArgsContainArchive(linker_args, runtime->startup_name)) {
+          AddRuntimeFileFromDirectory(linker_args, owned_paths,
+                                      resources->lib_dir.value,
+                                      runtime->startup_name,
+                                      runtime->startup_target);
+        }
       }
       VectorAppend(linker_args, "-whole-archive");
       AddRuntimeFileFromDirectory(linker_args, owned_paths,
@@ -1589,6 +1642,14 @@ static String* NativeLink(const char* spec, int argc, char** argv,
       }
       VectorAppend(&native_args, (void*)"-rpath");
       VectorAppend(&native_args, argv[++i]);
+    } else if (strcmp(arg, "-soname") == 0) {
+      if (i + 1 >= argc) {
+        fprintf(stderr, "-soname needs a name\n");
+        ok = false;
+        break;
+      }
+      VectorAppend(&native_args, (void*)"-soname");
+      VectorAppend(&native_args, argv[++i]);
     } else if (strcmp(arg, "-origin") == 0) {
       if (i + 1 >= argc) {
         fprintf(stderr, "-origin needs a value\n");
@@ -1744,6 +1805,8 @@ static CompilerOptionDefinition driver_options[] = {
      kOptionGroupLinking},
     {"-rpath", kCompilerOptionString, kOptionDriver, false,
      "Add <dir> to the runtime library search path", kOptionGroupLinking, "dir"},
+    {"-soname", kCompilerOptionString, kOptionDriver, false,
+     "Set the shared library SONAME", kOptionGroupLinking, "name"},
     {"-e", kCompilerOptionString, kOptionDriver, false,
      "Use <symbol> as the entry point", kOptionGroupLinking, "symbol"},
     {"-origin", kCompilerOptionString, kOptionDriver, false,
@@ -1939,6 +2002,16 @@ static int ParseArg(int i, int argc, char** argv,
       // Get next arg into linker_args too.
       VectorAppend(linker_args, argv[i+1]);
       i++;
+    } else if (StringEqual(option, "-soname")) {
+      if (i == argc - 1) {
+        fprintf(stderr, "-soname needs a name\n");
+        exit(1);
+      }
+      VectorAppend(linker_args, argv[i]);
+      VectorAppend(linker_args, argv[i + 1]);
+      i++;
+    } else if (StringStartsWith(option, "-soname=")) {
+      VectorAppend(linker_args, argv[i]);
     } else if (StringEqual(option, "-error-limit")) {
       if (i == argc-1) {
         fprintf(stderr, "-error-limit needs an integer\n");

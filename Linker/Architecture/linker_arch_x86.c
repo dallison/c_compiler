@@ -199,7 +199,7 @@ static void AddGOTEntry(Linker* linker, LinkerSymbol* symbol,
       reloc_type = R_386_JMP_SLOT;
       break;
     case kGOTRelocationVariable:
-      by_symbol = symbol->from_dynamic_library;
+      by_symbol = LinkerSymbolNeedsRuntimeLookup(symbol);
       reloc_type = by_symbol ? R_386_GLOB_DAT : R_386_RELATIVE;
       break;
     case kGOTRelocationTLSOffset:

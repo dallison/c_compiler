@@ -313,7 +313,7 @@ static void AddGOTEntry(Linker* linker, LinkerSymbol* symbol,
         by_symbol = symbol->from_dynamic_library;
         reloc_type = R_X86_64_TPOFF64;
       } else {
-        by_symbol = symbol->from_dynamic_library;
+        by_symbol = LinkerSymbolNeedsRuntimeLookup(symbol);
         reloc_type = by_symbol ? R_X86_64_64 : R_X86_64_RELATIVE;
       }
       break;

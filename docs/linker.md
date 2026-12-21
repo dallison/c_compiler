@@ -92,8 +92,9 @@ wasm32 is not ELF. Use `davecc` for those links.
 
 ## Inputs and libraries
 
-Objects (`.o`), static archives (`.a`), and shared objects (`.so`) are
-recognized by suffix. `-lname` searches `libname.so` then `libname.a` on
+Objects (`.o`), static archives (`.a`), and shared objects (`.so` or a
+versioned name such as `libfoo.so.1`) are recognized by suffix. `-lname`
+searches `libname.so` then `libname.a` on
 `-L` directories, then `/usr/lib` and `/lib`, then `LD_LIBRARY_PATH`.
 `-whole-archive` / `-no-whole-archive` pull every member of the archives
 that follow. Archives given without `-l` are linked the same way.

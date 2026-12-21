@@ -267,6 +267,31 @@ static bool FindLibrary(Linker* linker, const char* name, const char* suffix, St
   return found;
 }
 
+/* Linker-invented image bounds. Each ELF image defines its own; a shared
+ * library must neither import nor satisfy another object's copies. */
+static bool LinkerIsImageBoundSymbol(const char* name) {
+  static const char* const kNames[] = {
+      "__preinit_array_start", "__preinit_array_end",
+      "__init_array_start",    "__init_array_end",
+      "__fini_array_start",    "__fini_array_end",
+      "__eh_frame_start",      "__eh_frame_end",
+      "__gcc_except_table_start", "__gcc_except_table_end",
+      "__davecc_except_table_start", "__davecc_except_table_end",
+      "__exidx_start",         "__exidx_end",
+      "__extab_start",         "__extab_end",
+      "_end",
+  };
+  if (name == NULL) {
+    return false;
+  }
+  for (size_t i = 0; i < sizeof(kNames) / sizeof(kNames[0]); i++) {
+    if (strcmp(name, kNames[i]) == 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /* libc.so and libc.a are symlinks to libcdaveos. A link line that names
  * both should open the file once. */
 static bool SameLibraryFile(const char* a, const char* b) {
@@ -321,8 +346,10 @@ void LinkerAddDynamicLibrary(Linker* linker, const char* name) {
       StringDestruct(&libname);
       return;
     }
-    VectorAppend(&linker->dynamic_libraries, lib);
   }
+  /* A dependency may already have loaded this DSO (libpthread.so NEEDED
+   * libcdaveos.so). Still record an explicit link so DT_NEEDED names libc. */
+  VectorAppend(&linker->dynamic_libraries, lib);
   StringDestruct(&libname);
 }
 
@@ -1098,6 +1125,13 @@ static void ResolveUndefined(void* entry, void* data) {
       // Look in dynamic libraries.  If it is found, mark it as
       // resolved externally but don't link in the library.  It will
       // be done at runtime.
+      // Linker-invented bounds (__init_array_start, __eh_frame_start, …)
+      // belong to this image. A DT_NEEDED DSO that exports the same names
+      // must not satisfy them, or libc's lifecycle walks the main
+      // executable's constructors a second time.
+      if (LinkerIsImageBoundSymbol(symbol->name.value)) {
+        continue;
+      }
       const ELFSymbol* dynamic_sym;
       LoadedDynamicLibrary* found_lib;
       bool ok = DynamicLoaderFindSymbol(
@@ -1488,6 +1522,10 @@ static LinkerSymbol* InventSymbol(Linker* linker, const char* name, int size, ui
     sym = LinkerInventSymbol(linker, name, size);
   }
   sym->defined = true;
+  /* A DT_NEEDED DSO may already have supplied this name. The invented
+   * definition is local to this image, so drop the external binding. */
+  sym->from_dynamic_library = false;
+  sym->invented = true;
   // A DSO symbol must have a regular section index so ld.so treats its value
   // as relative to the object's load bias. The precise section is immaterial
   // for these linker-computed absolute-within-image boundary values.

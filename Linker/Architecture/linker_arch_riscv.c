@@ -560,7 +560,7 @@ static void AddGOTEntry(Linker* linker, LinkerSymbol* symbol,
         by_symbol = symbol->from_dynamic_library;
         reloc_type = IsRV32(linker) ? R_RISCV_TLS_TPREL32 : R_RISCV_TLS_TPREL64;
       } else {
-        by_symbol = symbol->from_dynamic_library;
+        by_symbol = LinkerSymbolNeedsRuntimeLookup(symbol);
         reloc_type = by_symbol
                          ? (IsRV32(linker) ? R_RISCV_32 : R_RISCV_64)
                          : R_RISCV_RELATIVE;
