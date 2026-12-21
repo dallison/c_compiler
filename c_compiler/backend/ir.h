@@ -194,6 +194,7 @@ typedef enum {
   IR_OP(bfalse),  // If !op0 goto op1
   IR_OP(bra),     // Goto op0
   IR_OP(cbra),    // Computed branch.
+  IR_OP(indirect_bra),  // Indirect computed goto (`goto *op0`).
 
   // Call and return.
   IR_OP(calla),  // Call op0 with args op1,...

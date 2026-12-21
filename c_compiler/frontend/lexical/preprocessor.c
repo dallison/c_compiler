@@ -322,6 +322,11 @@ static void PredefineMacros(Preprocessor* p) {
   // Define the macros defined by the standard.
   PreprocessorDefineMacro(p, "__STDC__", "1");
   PreprocessorDefineMacro(p, "__STDC_HOSTED__", "1");
+  // GCC/Clang define this for ISO -std=c* / -std=c++* modes.  CPython and
+  // other GNU-aware headers use it to decide whether `typeof` is available.
+  if (!CompilerGNUDialect()) {
+    PreprocessorDefineMacro(p, "__STRICT_ANSI__", "1");
+  }
   if (!CompilerIsCXX()) {
     const char* stdc_version = NULL;
     switch (compiler->language_standard) {
@@ -5093,7 +5098,32 @@ Macro* PreprocessorFindMacro(Preprocessor* p, String* macro_name) {
 
 bool PreprocessorLineIsCompiledIn(Preprocessor* p) { return p->is_compiled_in; }
 
-static String* FindMacroArg(Map* args, String* name) {
+typedef struct CollectedMacroArg {
+  String tokens;
+  Vector expansions;
+} CollectedMacroArg;
+
+static CollectedMacroArg* NewCollectedMacroArg(void) {
+  CollectedMacroArg* arg = malloc(sizeof(CollectedMacroArg));
+  StringInit(&arg->tokens, NULL);
+  VectorInit(&arg->expansions);
+  return arg;
+}
+
+static void CollectedMacroArgDestruct(CollectedMacroArg* arg) {
+  StringDestruct(&arg->tokens);
+  VectorDestruct(&arg->expansions);
+}
+
+static void CollectedMacroArgDelete(CollectedMacroArg* arg) {
+  if (arg == NULL) {
+    return;
+  }
+  CollectedMacroArgDestruct(arg);
+  free(arg);
+}
+
+static CollectedMacroArg* FindMacroArg(Map* args, String* name) {
   MapKeyType key;
   key.p = name;
   return MapFind(args, key);
@@ -5105,7 +5135,7 @@ static void CollectActualArguments(Preprocessor* p,
                                      String* tokens,
                                      Macro* macro,
                                      Map* args,
-                                     String* va_args,
+                                     CollectedMacroArg* va_args,
                                      bool whole_input) {
   int formal_index = 0;
   int actual_index = 0;
@@ -5113,12 +5143,15 @@ static void CollectActualArguments(Preprocessor* p,
   bool separate_va_arg = false;
   bool end = false;
   bool next_follows_space = false;
+  size_t ordinal =
+      active_token_expansions != NULL ? TokenOrdinalAt(ti->input, ti->curr) : 0;
     
   while (!end && CurrentToken(ti) != PPTOK(closeparen)) {
-    String* actual = NewString(NULL);
+    CollectedMacroArg* actual = NewCollectedMacroArg();
     int num_nested_brackets = 1;
     bool actual_ended_with_comma = false;
     bool actual_has_token = false;
+    bool last_actual_was_space = false;
     bool actual_follows_space = next_follows_space;
     next_follows_space = false;
     while (!end) {
@@ -5140,9 +5173,22 @@ static void CollectActualArguments(Preprocessor* p,
         // the map and aborts in VectorDeleteElement.
         size_t old_length = tokens->length;
         size_t old_token_count = CountPreprocessingTokens(tokens);
-        Tokenize(p, &newline, tokens, 0, false, p->lex->assembler_mode, false);
-        AppendTokenExpansionSlots(tokens, old_token_count);
-        ti->next = FindNextTokenIndex(ti);
+        String line_tokens = {0};
+        Tokenize(p, &newline, &line_tokens, 0, true, p->lex->assembler_mode,
+                 false);
+        if (line_tokens.length > 0) {
+          // Newlines act as white space between tokens of a macro argument.
+          // HandleSpacesAndComments strips leading/trailing line spaces, so
+          // explicitly separate the previous line's last token from the new
+          // line's first token.
+          if (actual_has_token && !last_actual_was_space) {
+            StringAppendChar(tokens, PPTOK(space));
+          }
+          StringAppendString(tokens, &line_tokens);
+          AppendTokenExpansionSlots(tokens, old_token_count);
+          ti->next = FindNextTokenIndex(ti);
+        }
+        StringDestruct(&line_tokens);
         StringDestruct(&newline);
         // A comment-only or blank continuation produces no tokens.  That is
         // not end-of-file; keep reading so `F(1 + // c \n 2)` sees `2`.
@@ -5165,28 +5211,48 @@ static void CollectActualArguments(Preprocessor* p,
         if (num_nested_brackets == 1) {
           // Comma outside of nested brackets, end of actual.
           MoveToNextToken(ti);
+          ordinal++;
           next_follows_space = IsSpaceToken(ti);
-          SkipSpaceTokens(ti);
+          while (IsSpaceToken(ti)) {
+            MoveToNextToken(ti);
+            ordinal++;
+          }
           actual_ended_with_comma = true;
           break;
         }
       }
       
       if (tok == PPTOK(comment)) {
+        if (actual_has_token && !last_actual_was_space) {
+          StringAppendChar(&actual->tokens, PPTOK(space));
+          VectorAppend(&actual->expansions, NULL);
+          last_actual_was_space = true;
+        }
         MoveToNextToken(ti);
+        ordinal++;
         continue;
       }
       if (tok != PPTOK(space)) {
         actual_has_token = true;
+        last_actual_was_space = false;
+      } else {
+        last_actual_was_space = true;
       }
-      AppendCurrentToken(ti, actual);
+      AppendCurrentToken(ti, &actual->tokens);
+      MacroExpansion* tok_exp =
+          (active_token_expansions != NULL &&
+           ordinal < active_token_expansions->length)
+              ? VectorGet(active_token_expansions, ordinal)
+              : NULL;
+      VectorAppend(&actual->expansions, tok_exp);
       MoveToNextToken(ti);
+      ordinal++;
     }
     // `Z( )` and `Z(/* note */)` pass no arguments to a macro without
     // parameters; only white space separates the parentheses.
     if (macro->args.length == 0 && !macro->varargs && actual_index == 0 &&
         !actual_has_token && !actual_ended_with_comma) {
-      StringDelete(actual);
+      CollectedMacroArgDelete(actual);
       break;
     }
     
@@ -5196,25 +5262,32 @@ static void CollectActualArguments(Preprocessor* p,
         // the previous one.  The white space after the comma is kept so
         // `#__VA_ARGS__` spells `a, b` as written.
         if (separate_va_arg) {
-          StringAppendChar(va_args, PPTOK(comma));
+          StringAppendChar(&va_args->tokens, PPTOK(comma));
+          VectorAppend(&va_args->expansions, NULL);
           if (actual_follows_space) {
-            StringAppendChar(va_args, PPTOK(space));
+            StringAppendChar(&va_args->tokens, PPTOK(space));
+            VectorAppend(&va_args->expansions, NULL);
           }
         }
-        StringAppend(va_args, actual->value);
+        StringAppendString(&va_args->tokens, &actual->tokens);
+        for (size_t ei = 0; ei < actual->expansions.length; ei++) {
+          VectorAppend(&va_args->expansions,
+                       VectorGet(&actual->expansions, ei));
+        }
         separate_va_arg = true;
         if (actual_ended_with_comma &&
             CurrentToken(ti) == PPTOK(closeparen)) {
           // Preserve a trailing comma that is part of the variadic argument
           // itself (for example, F(,) when F has only `...`).
-          StringAppendChar(va_args, PPTOK(comma));
+          StringAppendChar(&va_args->tokens, PPTOK(comma));
+          VectorAppend(&va_args->expansions, NULL);
         }
       } else {
         // Note the fact that we have too many arguments for an non-varargs
         // macro.
         too_many_args = true;
       }
-      StringDelete(actual);
+      CollectedMacroArgDelete(actual);
     } else {
       MapKeyValue arg;
       arg.key.p = macro->args.value.p[formal_index];
@@ -5229,7 +5302,7 @@ static void CollectActualArguments(Preprocessor* p,
   if (actual_index < macro->args.length) {
     MapKeyValue arg;
     arg.key.p = macro->args.value.p[formal_index];
-    arg.value.p = NewString("");
+    arg.value.p = NewCollectedMacroArg();
     MapInsert(args, arg);
     actual_index++;
     formal_index++;
@@ -5517,15 +5590,14 @@ static MacroExpansion* ExpansionWithAncestor(MacroExpansion* child,
                                              MacroExpansion* ancestor);
 
 typedef struct ExpandedMacroArgument {
-  const String* actual;
+  const CollectedMacroArg* actual;
   String tokens;
   Vector expansions;
 } ExpandedMacroArgument;
 
-static ExpandedMacroArgument* ExpandMacroArgumentOnce(Preprocessor* p,
-                                                      Vector* expanded_args,
-                                                      String* actual,
-                                                      MacroExpansion* expansion) {
+static ExpandedMacroArgument* ExpandMacroArgumentOnce(
+    Preprocessor* p, Vector* expanded_args, const CollectedMacroArg* actual,
+    MacroExpansion* expansion) {
   for (size_t i = 0; i < expanded_args->length; i++) {
     ExpandedMacroArgument* entry = VectorGet(expanded_args, i);
     if (entry->actual == actual) {
@@ -5534,8 +5606,11 @@ static ExpandedMacroArgument* ExpandMacroArgumentOnce(Preprocessor* p,
   }
   ExpandedMacroArgument* entry = malloc(sizeof(ExpandedMacroArgument));
   entry->actual = actual;
-  StringInit(&entry->tokens, actual->value);
-  InitTokenExpansions(&entry->expansions, &entry->tokens, NULL);
+  StringInit(&entry->tokens, actual->tokens.value);
+  VectorInit(&entry->expansions);
+  for (size_t i = 0; i < actual->expansions.length; i++) {
+    VectorAppend(&entry->expansions, VectorGet(&actual->expansions, i));
+  }
   ReplaceMacrosInTokenizedLine(p, &entry->tokens, &entry->expansions, true);
   for (size_t i = 0; i < entry->expansions.length; i++) {
     VectorSet(&entry->expansions, i,
@@ -5561,7 +5636,7 @@ static void ProcessFunctionLikeReplacementText(Preprocessor* p,
                                    TokenIterator* ti,
                                    size_t macro_name_token_index,
                                    Map* args,
-                                   String* va_args) {
+                                   CollectedMacroArg* va_args) {
   // Copy replacement text tokens.
   String rep;
   StringInit(&rep, macro->replacement_text.value);
@@ -5590,7 +5665,7 @@ static void ProcessFunctionLikeReplacementText(Preprocessor* p,
 
   // __VA_OPT__ controls preprocessing tokens before parameter replacement,
   // stringification, token pasting, and the final rescan.
-  ExpandVaOpt(p, &rep, ContainsPreprocessingTokens(p, va_args));
+  ExpandVaOpt(p, &rep, ContainsPreprocessingTokens(p, &va_args->tokens));
   
   // Iterator for passing over replacement text (tokens).
   TokenIterator rep_ti;
@@ -5606,14 +5681,15 @@ static void ProcessFunctionLikeReplacementText(Preprocessor* p,
         GetCurrentTokenSpelling(&rep_ti, &possible_arg);
         if (StringEqual(&possible_arg, "__VA_ARGS__")) {
           if (macro->varargs) {
-            if (va_args->length == 0) {
+            if (va_args->tokens.length == 0) {
               String placemarker = {0};
               StringAppendChar(&placemarker, PPTOK(placemarker));
               ReplaceCurrentToken(&rep_ti, &placemarker);
               StringDestruct(&placemarker);
             } else if (PrevToken(&rep_ti) == PPTOK(hashhash) ||
                        NextToken(&rep_ti) == PPTOK(hashhash)) {
-              ReplaceCurrentToken(&rep_ti, va_args);
+              ReplaceCurrentTokenWithExpansions(&rep_ti, &va_args->tokens,
+                                                &va_args->expansions);
             } else {
               ExpandedMacroArgument* expanded = ExpandMacroArgumentOnce(
                   p, &expanded_args, va_args, expansion);
@@ -5624,7 +5700,7 @@ static void ProcessFunctionLikeReplacementText(Preprocessor* p,
             PreprocessorError(p, "Use of __VA_ARGS__ outside of varargs macro");
           }
         } else {
-          String* actual = FindMacroArg(args, &possible_arg);
+          CollectedMacroArg* actual = FindMacroArg(args, &possible_arg);
           if (actual != NULL) {
             // 6.10.3.1 Argument substitution
             // 1 After the arguments for the invocation of a function-like macro
@@ -5639,7 +5715,7 @@ static void ProcessFunctionLikeReplacementText(Preprocessor* p,
             if (PrevToken(&rep_ti) == PPTOK(hash)) {
               break;
             }
-            if (actual->length == 0) {
+            if (actual->tokens.length == 0) {
               String p = {0};
               StringAppendChar(&p, PPTOK(placemarker));
               ReplaceCurrentToken(&rep_ti, &p);
@@ -5649,7 +5725,8 @@ static void ProcessFunctionLikeReplacementText(Preprocessor* p,
                   NextToken(&rep_ti) == PPTOK(hashhash)) {
                 // Preceded or followed by ##, the macros in the argument
                 // are not expanded.
-                ReplaceCurrentToken(&rep_ti, actual);
+                ReplaceCurrentTokenWithExpansions(&rep_ti, &actual->tokens,
+                                                  &actual->expansions);
               } else {
                 ExpandedMacroArgument* expanded = ExpandMacroArgumentOnce(
                     p, &expanded_args, actual, expansion);
@@ -5686,7 +5763,7 @@ static void ProcessFunctionLikeReplacementText(Preprocessor* p,
         String possible_arg;
         GetCurrentTokenSpelling(&rep_ti, &possible_arg);
 
-        String* actual =
+        CollectedMacroArg* actual =
             StringEqual(&possible_arg, "__VA_ARGS__") && macro->varargs
                 ? va_args
                 : FindMacroArg(args, &possible_arg);
@@ -5698,7 +5775,7 @@ static void ProcessFunctionLikeReplacementText(Preprocessor* p,
         } else {
           // Detokenize the actual value.
           String detokenized = {0};
-          Detokenize(p, actual, &detokenized);
+          Detokenize(p, &actual->tokens, &detokenized);
           // White space before the first and after the last token is
           // deleted (6.10.3.2p2).
           size_t first = 0;
@@ -5766,7 +5843,7 @@ static void ProcessFunctionLikeReplacementText(Preprocessor* p,
 }
 
 static void DeleteActualArg(MapKeyValue* kv, void* data) {
-  StringDelete(kv->value.p);
+  CollectedMacroArgDelete(kv->value.p);
 }
 
 // We have a function-like macro invokation.  It will be followed by
@@ -5794,7 +5871,9 @@ static bool ReplaceFunctionLikeMacro(Preprocessor* p, Macro* macro,
   // Mapping of formal to actual for each argument.
   Map args;
   MapInitForStringKeys(&args);
-  String va_args = {0};
+  CollectedMacroArg va_args;
+  StringInit(&va_args.tokens, NULL);
+  VectorInit(&va_args.expansions);
   CollectActualArguments(p, ti, tokens, macro, &args, &va_args, whole_input);
 
   // Now we process the macro replacement list, replacing all formal arguments
@@ -5807,7 +5886,7 @@ static bool ReplaceFunctionLikeMacro(Preprocessor* p, Macro* macro,
   // actual is deleted.
   MapTraverse(&args, DeleteActualArg, NULL);
   MapDestruct(&args);
-  StringDestruct(&va_args);
+  CollectedMacroArgDestruct(&va_args);
   return true;
 }
 

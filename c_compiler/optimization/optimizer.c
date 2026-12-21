@@ -129,6 +129,49 @@ static int ConstOperandIndex(IRNode* inst) {
   return -1;
 }
 
+static bool PreservesIntegerType(IRNode* node, IRNode* replacement) {
+  if (node == NULL || replacement == NULL || node->type == NULL ||
+      replacement->type == NULL) {
+    return false;
+  }
+  if (TypeEqual(node->type, replacement->type)) {
+    return true;
+  }
+  if (TypeIsIntegral(node->type) && TypeIsIntegral(replacement->type)) {
+    return node->type->size == replacement->type->size &&
+           TypeIsUnsigned(node->type) == TypeIsUnsigned(replacement->type);
+  }
+  return false;
+}
+
+static void ReplaceIdentityInput(Generator* gen, BasicBlock* block,
+                                 IRNode* node, size_t keep_idx) {
+  IRNode* kept = node->inputs.value.p[keep_idx];
+  if (PreservesIntegerType(node, kept)) {
+    BasicBlockReplaceInstruction(gen, block, node, kept);
+  } else if (node->type != NULL && kept != NULL && kept->type != NULL &&
+             TypeIsIntegral(node->type) && TypeIsIntegral(kept->type) &&
+             node->type->size == kept->type->size) {
+    // Preserve signedness (used by IRComparisonIsUnsigned, divi, etc.) via a
+    // zero-cost cast node instead of silently dropping node->type.
+    size_t drop_idx = keep_idx == 0 ? 1 : 0;
+    IRRemoveInput(node, drop_idx);
+    node->opcode = IR_OP(cast);
+  }
+}
+
+static void ReplaceWithTypedIntConst(Generator* gen, BasicBlock* block,
+                                     IRNode* node, IRNode* cst_input) {
+  if (PreservesIntegerType(node, cst_input)) {
+    BasicBlockReplaceInstruction(gen, block, node, cst_input);
+  } else if (node->type != NULL && TypeIsIntegral(node->type) &&
+             IRIsIntConst(cst_input)) {
+    IRNode* typed =
+        GeneratorGetIntConstant(gen, node->type, IRIntConstValue(cst_input));
+    BasicBlockReplaceInstruction(gen, block, node, typed);
+  }
+}
+
 static bool FoldNestedAdd(Generator* gen, BasicBlock* block, IRNode* node) {
   int outer = ConstOperandIndex(node);
   if (outer < 0) {
@@ -148,8 +191,11 @@ static bool FoldNestedAdd(Generator* gen, BasicBlock* block, IRNode* node) {
                       IRIntConstValue(inner->inputs.value.p[inner_const]));
   IRNode* base = inner->inputs.value.p[1 - inner_const];
   if (sum == 0) {
-    BasicBlockReplaceInstruction(gen, block, node, base);
-    return true;
+    if (PreservesIntegerType(node, base)) {
+      BasicBlockReplaceInstruction(gen, block, node, base);
+      return true;
+    }
+    return false;
   }
   IRNode* combined = GeneratorGetIntConstant(gen, node->type, sum);
   IRReplaceInput(node, 0, base);
@@ -384,9 +430,9 @@ static void ReduceNodeStrength(Generator* gen, BasicBlock* block,
     case IR_OP(addi):
       // Adding constant 0 is a nop.
       if (IsIntConstantWithValue(node->inputs.value.p[0], 0)) {
-        BasicBlockReplaceInstruction(gen, block, node, node->inputs.value.p[1]);
+        ReplaceIdentityInput(gen, block, node, 1);
       } else if (IsIntConstantWithValue(node->inputs.value.p[1], 0)) {
-        BasicBlockReplaceInstruction(gen, block, node, node->inputs.value.p[0]);
+        ReplaceIdentityInput(gen, block, node, 0);
       } else {
         FoldNestedAdd(gen, block, node);
       }
@@ -394,7 +440,7 @@ static void ReduceNodeStrength(Generator* gen, BasicBlock* block,
     case IR_OP(subi):
       // Subtracting zero is a nop.
       if (IsIntConstantWithValue(node->inputs.value.p[1], 0)) {
-        BasicBlockReplaceInstruction(gen, block, node, node->inputs.value.p[0]);
+        ReplaceIdentityInput(gen, block, node, 0);
       } else {
         // Subtracting from zero is a negation.
         if (IsIntConstantWithValue(node->inputs.value.p[0], 0)) {
@@ -406,14 +452,14 @@ static void ReduceNodeStrength(Generator* gen, BasicBlock* block,
     case IR_OP(muli):
       // Multiply by zero is zero.
       if (IsIntConstantWithValue(node->inputs.value.p[0], 0)) {
-        BasicBlockReplaceInstruction(gen, block, node, node->inputs.value.p[0]);
+        ReplaceWithTypedIntConst(gen, block, node, node->inputs.value.p[0]);
       } else if (IsIntConstantWithValue(node->inputs.value.p[1], 0)) {
-        BasicBlockReplaceInstruction(gen, block, node, node->inputs.value.p[1]);
+        ReplaceWithTypedIntConst(gen, block, node, node->inputs.value.p[1]);
       } else if (IsIntConstantWithValue(node->inputs.value.p[0], 1)) {
         // Multiply by 1 is a nop.
-        BasicBlockReplaceInstruction(gen, block, node, node->inputs.value.p[1]);
+        ReplaceIdentityInput(gen, block, node, 1);
       } else if (IsIntConstantWithValue(node->inputs.value.p[1], 1)) {
-        BasicBlockReplaceInstruction(gen, block, node, node->inputs.value.p[0]);
+        ReplaceIdentityInput(gen, block, node, 0);
       } else {
         // Multiply by a power of 2 less than the word width is a left shift.
         int maxbits = node->type->size * 8;
@@ -440,10 +486,10 @@ static void ReduceNodeStrength(Generator* gen, BasicBlock* block,
     case IR_OP(divi):
       if (IsIntConstantWithValue(node->inputs.value.p[1], 1)) {
         // Division by 1 is nop.
-        BasicBlockReplaceInstruction(gen, block, node, node->inputs.value.p[0]);
+        ReplaceIdentityInput(gen, block, node, 0);
       } else if (IsIntConstantWithValue(node->inputs.value.p[0], 0)) {
         // Division of zero by anything is zero.
-        BasicBlockReplaceInstruction(gen, block, node, node->inputs.value.p[0]);
+        ReplaceWithTypedIntConst(gen, block, node, node->inputs.value.p[0]);
       } else {
         // Division by a power of 2 less than the word width is a right shift.
         int maxbits = node->type->size * 8;
@@ -465,7 +511,7 @@ static void ReduceNodeStrength(Generator* gen, BasicBlock* block,
     case IR_OP(modi):
       // Modulus of zero by anything is zero.
       if (IsIntConstantWithValue(node->inputs.value.p[0], 0)) {
-        BasicBlockReplaceInstruction(gen, block, node, node->inputs.value.p[0]);
+        ReplaceWithTypedIntConst(gen, block, node, node->inputs.value.p[0]);
       } else {
         // Modulus with a power of 2 is an AND (with the value - 1)
         // For example, x % 8 is the same as x & 0x7
@@ -487,33 +533,33 @@ static void ReduceNodeStrength(Generator* gen, BasicBlock* block,
         IRNode* zero = IsIntConstantWithValue(node->inputs.value.p[0], 0)
                            ? node->inputs.value.p[0]
                            : node->inputs.value.p[1];
-        BasicBlockReplaceInstruction(gen, block, node, zero);
+        ReplaceWithTypedIntConst(gen, block, node, zero);
       } else if (IsIntAllOnes(node->inputs.value.p[0])) {
-        BasicBlockReplaceInstruction(gen, block, node, node->inputs.value.p[1]);
+        ReplaceIdentityInput(gen, block, node, 1);
       } else if (IsIntAllOnes(node->inputs.value.p[1])) {
-        BasicBlockReplaceInstruction(gen, block, node, node->inputs.value.p[0]);
+        ReplaceIdentityInput(gen, block, node, 0);
       }
       break;
 
     case IR_OP(ori):
       if (IsIntConstantWithValue(node->inputs.value.p[0], 0)) {
-        BasicBlockReplaceInstruction(gen, block, node, node->inputs.value.p[1]);
+        ReplaceIdentityInput(gen, block, node, 1);
       } else if (IsIntConstantWithValue(node->inputs.value.p[1], 0)) {
-        BasicBlockReplaceInstruction(gen, block, node, node->inputs.value.p[0]);
+        ReplaceIdentityInput(gen, block, node, 0);
       } else if (IsIntAllOnes(node->inputs.value.p[0]) ||
                  IsIntAllOnes(node->inputs.value.p[1])) {
         IRNode* ones = IsIntAllOnes(node->inputs.value.p[0])
                            ? node->inputs.value.p[0]
                            : node->inputs.value.p[1];
-        BasicBlockReplaceInstruction(gen, block, node, ones);
+        ReplaceWithTypedIntConst(gen, block, node, ones);
       }
       break;
 
     case IR_OP(xori):
       if (IsIntConstantWithValue(node->inputs.value.p[0], 0)) {
-        BasicBlockReplaceInstruction(gen, block, node, node->inputs.value.p[1]);
+        ReplaceIdentityInput(gen, block, node, 1);
       } else if (IsIntConstantWithValue(node->inputs.value.p[1], 0)) {
-        BasicBlockReplaceInstruction(gen, block, node, node->inputs.value.p[0]);
+        ReplaceIdentityInput(gen, block, node, 0);
       }
       break;
 

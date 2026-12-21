@@ -13,8 +13,8 @@ char* strchr(const char* s, int ch) {
   while (*s != '\0' && *s != c) {
     s++;
   }
-  if (*s == '\0') {
-    return NULL;
+  if (*s == c) {
+    return (char*)s;
   }
-  return (char*)s;
+  return NULL;
 }

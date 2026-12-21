@@ -65,6 +65,10 @@ int isalpha(int c) {
   return (char_traits[ch] & A) != 0;
 }
 
+int isascii(int c) {
+  return (c & ~0x7f) == 0;
+}
+
 int isblank(int c) {
   return c == 0x09 || c == ' ';
 }

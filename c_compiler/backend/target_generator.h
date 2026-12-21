@@ -139,6 +139,8 @@ typedef struct TargetInstruction {
 // Used for exception landing pads, which are reached by unwind metadata.
 #define TARGET_INST_KEEP_UNREACHABLE 32
 #define TARGET_INST_EXCEPTION_LANDING 64
+// Computed goto (`goto *expr`) indirect jump targeting any address-taken label.
+#define TARGET_INST_INDIRECT_JUMP 128
 // A constant.
 typedef struct {
   TargetInstruction base;
@@ -245,10 +247,21 @@ typedef struct TargetGenerator {
   // the CFG can model the unwinder's entry into the pad.
   Vector exception_edges;
 
+  // Address-taken label instructions (`&&label`) in this function and their
+  // corresponding local code label symbols.
+  Vector indirect_jump_targets;
+  Vector indirect_jump_symbols;
+
   // The debug label to emit before each instruction that has one, or NULL
   // when none do.  See target_debug_ranges.h.
   HashMap* debug_labels;
 } TargetGenerator;
+
+void TargetRecordIndirectJumpTarget(TargetGenerator* gen,
+                                    TargetInstruction* label,
+                                    Symbol* symbol);
+Symbol* TargetIndirectJumpSymbol(TargetGenerator* gen,
+                                 TargetInstruction* label);
 
 // The unwinder reaches a landing pad from inside a protected region.  Recording
 // which region belongs to which pad lets the CFG give the pad a predecessor that

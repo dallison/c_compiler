@@ -88,6 +88,17 @@
 #define PATH_MAX 4096
 #endif
 
+/* POSIX.1: maximum value of a ssize_t. */
+#ifndef SSIZE_MAX
+#if defined(__6502__) || defined(__W65C02__)
+#define SSIZE_MAX 32767
+#elif __WORDSIZE == 64
+#define SSIZE_MAX LONG_MAX
+#else
+#define SSIZE_MAX INT_MAX
+#endif
+#endif
+
 #if defined(__6502__) || defined(__W65C02__)
 #define WCHAR_MIN (-32767 - 1)
 #define WCHAR_MAX 32767

@@ -111,10 +111,32 @@ static bool IsUserOf(TargetInstruction* value, TargetInstruction* inst) {
   return false;
 }
 
+static bool IsFixedPhysicalReg(TargetInstruction* inst) {
+  if (inst == NULL) {
+    return false;
+  }
+  return AARCH64IsFixedRegister(inst) ||
+         (inst->opcode >= (TargetOpcode)AARCH64_OP(d0) &&
+          inst->opcode <= (TargetOpcode)AARCH64_OP(d7));
+}
+
+// Incoming and outgoing ABI register pseudos are distinct TargetInstructions
+// that share an opcode (separate r0() for the parameter vs. the call arg).
+// Treat equal fixed-register opcodes as the same physical register so
+// clobber checks catch overwrites and staging round-trips collapse cleanly.
+static bool SameFixedRegister(TargetInstruction* a, TargetInstruction* b) {
+  if (a == b) {
+    return true;
+  }
+  return IsFixedPhysicalReg(a) && IsFixedPhysicalReg(b) &&
+         a->opcode == b->opcode;
+}
+
 static bool WritesFixedValue(TargetInstruction* inst,
                              TargetInstruction* value) {
-  return inst->dest == value ||
-         (WritesRegisterOperand(inst) && inst->operand[0] == value);
+  return SameFixedRegister(inst->dest, value) ||
+         (WritesRegisterOperand(inst) &&
+          SameFixedRegister(inst->operand[0], value));
 }
 
 static bool InstructionWritesOpcode(TargetInstruction* inst,
@@ -266,18 +288,6 @@ static void InheritMoveSize(TargetInstruction* dest_move,
   if (InstructionSize(dest_move) == 0 && InstructionSize(src_move) != 0) {
     SetInstructionSize(dest_move, InstructionSize(src_move));
   }
-}
-
-// Incoming and outgoing ABI register pseudos are distinct TargetInstructions
-// that share an opcode (separate r0() for the parameter vs. the call arg).
-// Treat equal fixed-register opcodes as the same physical register so
-// staging round-trips can collapse to a true identity and be deleted.
-static bool SameFixedRegister(TargetInstruction* a, TargetInstruction* b) {
-  if (a == b) {
-    return true;
-  }
-  return a != NULL && b != NULL && AARCH64IsFixedRegister(a) &&
-         AARCH64IsFixedRegister(b) && a->opcode == b->opcode;
 }
 
 // Debug locs and abandoned staging temps sit between a defining copy and its

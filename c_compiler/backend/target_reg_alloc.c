@@ -2059,7 +2059,8 @@ static TargetBasicBlock* FallthroughBlock(RA* ra, TargetBasicBlock* block) {
 static int BranchOperand(RA* ra, TargetBasicBlock* from, TargetBasicBlock* to) {
   TargetVirtuals* v = ra->gen->virtuals;
   TargetInstruction* end = from->end_code;
-  if (!v->is_branch(end) || (end->flags & TARGET_INST_TABLE_JUMP) != 0) {
+  if (!v->is_branch(end) ||
+      (end->flags & (TARGET_INST_TABLE_JUMP | TARGET_INST_INDIRECT_JUMP)) != 0) {
     return -1;
   }
   TargetInstruction* label = v->get_branch_target(end);
@@ -2300,7 +2301,8 @@ static bool SplitAtFastPath(RA* ra) {
   const TargetRegAllocDesc* desc = ra->desc;
   if (desc->create_location == NULL || desc->create_label == NULL ||
       desc->create_jump == NULL || gen->entry_block == NULL ||
-      gen->exception_edges.length != 0) {
+      gen->exception_edges.length != 0 ||
+      gen->indirect_jump_targets.length != 0) {
     return false;
   }
   BitSet fast;

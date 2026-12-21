@@ -4,9 +4,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <syscall.h>
 #include <unistd.h>
 #include <time.h>
+#include <utime.h>
 
 #include "posix_fs.h"
 
@@ -91,14 +93,15 @@ static void CopyStatus(struct stat* output, const DaveWireStatus* input) {
   output->st_size = (int64_t)input->size;
   output->st_blksize = 4096;
   output->st_blocks = (input->size + 511) / 512;
-  output->st_atime = (uint64_t)(input->access_time_ns / 1000000000LL);
-  output->st_atime_nsec = (uint64_t)(input->access_time_ns % 1000000000LL);
-  output->st_mtime = (uint64_t)(input->modification_time_ns / 1000000000LL);
-  output->st_mtime_nsec =
-      (uint64_t)(input->modification_time_ns % 1000000000LL);
-  output->st_ctime = (uint64_t)(input->status_change_time_ns / 1000000000LL);
-  output->st_ctime_nsec =
-      (uint64_t)(input->status_change_time_ns % 1000000000LL);
+  output->st_atim.tv_sec = (time_t)(input->access_time_ns / 1000000000LL);
+  output->st_atim.tv_nsec = (long)(input->access_time_ns % 1000000000LL);
+  output->st_mtim.tv_sec = (time_t)(input->modification_time_ns / 1000000000LL);
+  output->st_mtim.tv_nsec =
+      (long)(input->modification_time_ns % 1000000000LL);
+  output->st_ctim.tv_sec =
+      (time_t)(input->status_change_time_ns / 1000000000LL);
+  output->st_ctim.tv_nsec =
+      (long)(input->status_change_time_ns % 1000000000LL);
 }
 
 static int Status(const char* path, struct stat* output, int follow) {
@@ -242,6 +245,10 @@ int mknod(const char* path, mode_t mode, dev_t dev) {
 }
 
 int rmdir(const char* path) {
+#if defined(__DAVECC_DAVEOS__)
+  long result = syscall(SYS_unlinkat, AT_FDCWD, path, AT_REMOVEDIR);
+  return Failed(result) ? -1 : 0;
+#else
   struct stat status;
   if (stat(path, &status) != 0) return -1;
   if (!S_ISDIR(status.st_mode)) {
@@ -249,7 +256,146 @@ int rmdir(const char* path) {
     return -1;
   }
   return remove(path);
+#endif
 }
+
+#if defined(__DAVECC_DAVEOS__)
+int fstatat(int dirfd, const char* path, struct stat* output, int flags) {
+  if (path == NULL || output == NULL) {
+    errno = EINVAL;
+    return -1;
+  }
+  if ((flags & ~(AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH)) != 0) {
+    errno = EINVAL;
+    return -1;
+  }
+  DaveWireStatus wire;
+  long result = syscall(SYS_newfstatat, dirfd, path, &wire, flags);
+  if (Failed(result)) return -1;
+  CopyStatus(output, &wire);
+  return 0;
+}
+
+int faccessat(int dirfd, const char* path, int mode, int flags) {
+  long result = syscall(SYS_faccessat, dirfd, path, mode, flags);
+  return Failed(result) ? -1 : 0;
+}
+
+int fchmod(int fd, mode_t mode) {
+  long result = syscall(SYS_fchmod, fd, (unsigned)mode);
+  return Failed(result) ? -1 : 0;
+}
+
+int fchmodat(int dirfd, const char* path, mode_t mode, int flags) {
+  long result =
+      syscall(SYS_fchmodat, dirfd, path, (unsigned)mode, flags);
+  return Failed(result) ? -1 : 0;
+}
+
+int fchown(int fd, uid_t owner, gid_t group) {
+  long result = syscall(SYS_fchown, fd, (long)owner, (long)group);
+  return Failed(result) ? -1 : 0;
+}
+
+int fchownat(int dirfd, const char* path, uid_t owner, gid_t group, int flags) {
+  long result =
+      syscall(SYS_fchownat, dirfd, path, (long)owner, (long)group, flags);
+  return Failed(result) ? -1 : 0;
+}
+
+int fchdir(int fd) {
+  long result = syscall(SYS_fchdir, fd);
+  return Failed(result) ? -1 : 0;
+}
+
+int chroot(const char* path) {
+  long result = syscall(SYS_chroot, path);
+  return Failed(result) ? -1 : 0;
+}
+
+int mkdirat(int dirfd, const char* path, mode_t mode) {
+  long result = syscall(SYS_mkdirat, dirfd, path, (unsigned)mode);
+  return Failed(result) ? -1 : 0;
+}
+
+int unlinkat(int dirfd, const char* path, int flags) {
+  long result = syscall(SYS_unlinkat, dirfd, path, flags);
+  return Failed(result) ? -1 : 0;
+}
+
+int renameat(int olddirfd, const char* oldpath, int newdirfd,
+             const char* newpath) {
+  long result = syscall(SYS_renameat, olddirfd, oldpath, newdirfd, newpath);
+  return Failed(result) ? -1 : 0;
+}
+
+int symlinkat(const char* target, int dirfd, const char* linkpath) {
+  long result = syscall(SYS_symlinkat, target, dirfd, linkpath);
+  return Failed(result) ? -1 : 0;
+}
+
+ssize_t readlinkat(int dirfd, const char* path, char* buffer, size_t size) {
+  long result = syscall(SYS_readlinkat, dirfd, path, buffer, size);
+  if (result < 0) {
+    errno = (int)-result;
+    return -1;
+  }
+  return (ssize_t)result;
+}
+
+int linkat(int olddirfd, const char* target, int newdirfd, const char* linkpath,
+           int flags) {
+  long result =
+      syscall(SYS_linkat, olddirfd, target, newdirfd, linkpath, flags);
+  return Failed(result) ? -1 : 0;
+}
+
+int mkfifoat(int dirfd, const char* path, mode_t mode) {
+  long result =
+      syscall(SYS_mknodat, dirfd, path, (unsigned)(mode | 0010000), 0);
+  return Failed(result) ? -1 : 0;
+}
+
+int mknodat(int dirfd, const char* path, mode_t mode, dev_t dev) {
+  long result =
+      syscall(SYS_mknodat, dirfd, path, (unsigned)mode, (unsigned long)dev);
+  return Failed(result) ? -1 : 0;
+}
+
+int utimensat(int dirfd, const char* path, const struct timespec times[2],
+              int flags) {
+  long result = syscall(SYS_utimensat, dirfd, path, times, flags);
+  return Failed(result) ? -1 : 0;
+}
+
+int futimens(int fd, const struct timespec times[2]) {
+  return utimensat(fd, NULL, times, 0);
+}
+
+int utime(const char* path, const struct utimbuf* times) {
+  struct timespec ts[2];
+  if (times == NULL) {
+    return utimensat(AT_FDCWD, path, NULL, 0);
+  }
+  ts[0].tv_sec = times->actime;
+  ts[0].tv_nsec = 0;
+  ts[1].tv_sec = times->modtime;
+  ts[1].tv_nsec = 0;
+  return utimensat(AT_FDCWD, path, ts, 0);
+}
+
+int utimes(const char* path, const struct timeval times[2]) {
+  struct timespec ts[2];
+  if (times == NULL) {
+    return utimensat(AT_FDCWD, path, NULL, 0);
+  }
+  ts[0].tv_sec = times[0].tv_sec;
+  ts[0].tv_nsec = times[0].tv_usec * 1000;
+  ts[1].tv_sec = times[1].tv_sec;
+  ts[1].tv_nsec = times[1].tv_usec * 1000;
+  return utimensat(AT_FDCWD, path, ts, 0);
+}
+#endif
 
 // Replaces the trailing XXXXXX of `template_name` until `create` makes a new
 // file or directory there, returning create's result.

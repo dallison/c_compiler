@@ -221,7 +221,8 @@ static bool HeaderIsExceptionBoundary(Generator* gen, BasicBlock* header) {
 static bool IsFallthroughEdge(BasicBlock* from, BasicBlock* to) {
   if (from->end_code == NULL || IRIsReturn(from->end_code) ||
       from->end_code->opcode == IR_OP(bra) ||
-      from->end_code->opcode == IR_OP(cbra)) {
+      from->end_code->opcode == IR_OP(cbra) ||
+      from->end_code->opcode == IR_OP(indirect_bra)) {
     return false;
   }
   return IRNext(from->end_code) != NULL &&
@@ -233,7 +234,8 @@ static bool CanRedirectEdge(BasicBlock* from, BasicBlock* header) {
     return true;
   }
   IRNode* terminator = from->end_code;
-  if (terminator == NULL || terminator->opcode == IR_OP(cbra)) {
+  if (terminator == NULL || terminator->opcode == IR_OP(cbra) ||
+      terminator->opcode == IR_OP(indirect_bra)) {
     return false;
   }
   if (IRIsConditionalBranch(terminator)) {

@@ -123,7 +123,8 @@ static bool BlockFrameFree(TargetGenerator* gen, const TargetShrinkWrapOps* sw,
   }
   for (TargetInstruction* inst = block->code; inst != NULL;
        inst = TargetNext(inst)) {
-    if ((inst->flags & TARGET_INST_TABLE_JUMP) != 0) {
+    if ((inst->flags & (TARGET_INST_TABLE_JUMP | TARGET_INST_INDIRECT_JUMP)) !=
+        0) {
       return false;
     }
     TargetSWKind kind = sw->classify(sw->ctx, inst, allow_save, allow_reload,

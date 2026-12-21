@@ -142,6 +142,9 @@ static bool ExpressionHasSideEffects(ASTNode* node) {
     case AST_OP(builtin_atomic_store):
     case AST_OP(builtin_atomic_fetch_add):
     case AST_OP(builtin_atomic_fetch_sub):
+    case AST_OP(builtin_atomic_fetch_and):
+    case AST_OP(builtin_atomic_fetch_or):
+    case AST_OP(builtin_atomic_fetch_xor):
     case AST_OP(builtin_atomic_add_fetch):
     case AST_OP(builtin_atomic_sub_fetch):
     case AST_OP(builtin_atomic_exchange):
@@ -2339,16 +2342,21 @@ static void AnalyzeDoStatement(CombinedStatementASTNode* node) {
   compiler->loop_analysis_depth--;
 }
 
-// Function to compare case values for the qsort function.  This
-// is passed pointers to the elements of the array (which are
-// void* pointers in our case because it's a Vector).
-static int CompareCaseValue(const void* case1, const void* case2) {
-  CaseLabelASTNode* node1 = *(CaseLabelASTNode**)case1;
-  CaseLabelASTNode* node2 = *(CaseLabelASTNode**)case2;
+// Functions to compare case values for qsort.  Passed pointers to elements of
+// the cases Vector (CaseLabelASTNode*).  Compare without subtraction so wide
+// differences (e.g. ioctl codes >= 0x80000000) cannot overflow 32-bit int, and
+// match the signedness of the switch controlling expression so binary-search
+// codegen splits along the same order.
+static int CompareCaseValueSigned(const void* case1, const void* case2) {
+  int64_t v1 = (*(CaseLabelASTNode**)case1)->value;
+  int64_t v2 = (*(CaseLabelASTNode**)case2)->value;
+  return v1 < v2 ? -1 : (v1 > v2 ? 1 : 0);
+}
 
-  // NOTE that we don't care what the actual value returned is, as long
-  // as its sign is correct.
-  return (int)(node1->value - node2->value);
+static int CompareCaseValueUnsigned(const void* case1, const void* case2) {
+  uint64_t v1 = (uint64_t)(*(CaseLabelASTNode**)case1)->value;
+  uint64_t v2 = (uint64_t)(*(CaseLabelASTNode**)case2)->value;
+  return v1 < v2 ? -1 : (v1 > v2 ? 1 : 0);
 }
 
 typedef struct {
@@ -2648,6 +2656,19 @@ static void AnalyzeSwitchStatement(SwitchStatementASTNode* node) {
   }
   
   
+  // Now we sort the cases into ascending order matching the signedness of the
+  // controlling expression.  We do this before computing min/max/density and
+  // codegen so branch tables and binary-search pivots agree with the sort.
+  qsort(node->cases.value.p, node->cases.length, sizeof(void*),
+        TypeIsUnsigned(node->expr->type) ? CompareCaseValueUnsigned
+                                         : CompareCaseValueSigned);
+
+  if (num_cases > 0) {
+    node->min_case_value = ((CaseLabelASTNode*)(node->cases.value.p[0]))->value;
+    node->max_case_value =
+        ((CaseLabelASTNode*)(node->cases.value.p[num_cases - 1]))->value;
+  }
+
   // Get an idea of the case density.
   // Density is mass/volume.  The number of cases is the mass and the
   // inclusive span between min and max is the volume.
@@ -2658,11 +2679,6 @@ static void AnalyzeSwitchStatement(SwitchStatementASTNode* node) {
   if (volume != 0) {
     node->density = mass / volume;
   }
-
-  // Now we sort the cases into ascending order.  We do this because it's better
-  // for code generation.  We can do a branch table or a binary search if the
-  // values are sorted.
-  qsort(node->cases.value.p, node->cases.length, sizeof(void*), CompareCaseValue);
 
   // Check the case labels for duplicates. Since they are sorted we only need
   // to check for two adjacent values being the same.  This is faster than doing
@@ -4388,6 +4404,30 @@ void AnalyzeDeclarationList(DeclarationListASTNode* node) {
   }
 }
 
+typedef struct {
+  String* label_name;
+  ASTNode* label;
+} LabelSearch;
+
+static bool FindLabelByName(ASTNode* node, void* data, int child_id,
+                            VisitorMode mode) {
+  (void)child_id;
+  LabelSearch* search = data;
+  if (mode != kVisitPreChildren) {
+    return search->label == NULL;
+  }
+  if (search->label != NULL) {
+    return false;
+  }
+  if (node->op == AST_OP(label)) {
+    LabelASTNode* label = (LabelASTNode*)node;
+    if (StringEqualString(search->label_name, &label->name)) {
+      search->label = node;
+    }
+  }
+  return search->label == NULL;
+}
+
 static bool FindLabel(ASTNode* node, void* data, int child_id, VisitorMode mode) {
   GotoStatementASTNode* goto_node = data;
   if (mode != kVisitPreChildren) {
@@ -4404,6 +4444,51 @@ static bool FindLabel(ASTNode* node, void* data, int child_id, VisitorMode mode)
     }
   }
   return ((GotoStatementASTNode*)data)->label == NULL;
+}
+
+static int next_computed_label_id = 0;
+
+static Symbol* LabelGetOrCreateAddressSymbol(LabelASTNode* label) {
+  if (label->address_symbol != NULL) {
+    return label->address_symbol;
+  }
+  char name[32];
+  snprintf(name, sizeof(name), ".Lcl_%d", next_computed_label_id++);
+  Symbol* sym =
+      NewSymbol(name, NewTypeRecordWithSize(kTypeChar, kQualPlain), STO(static));
+  sym->flags.is_local = false;
+  sym->flags.is_defined = true;
+  sym->flags.invented = true;
+  SymbolSetAsmNameCString(sym, name);
+  label->address_symbol = sym;
+  label->address_taken = true;
+  return sym;
+}
+
+void AnalyzeLabelAddress(LabelAddressASTNode* node) {
+  TypeRecord* void_ptr =
+      NewPointerTo(kQualPlain, NewTypeRecordWithSize(kTypeVoid, kQualPlain));
+  ASTNodeSetType(&node->base, void_ptr);
+  if (compiler->current_function == NULL ||
+      compiler->current_function->info.function.body == NULL) {
+    SemanticError((ASTNode*)node,
+                  "Cannot take address of label outside a function");
+    return;
+  }
+  LabelSearch search = {
+      .label_name = node->label_name,
+      .label = NULL,
+  };
+  ASTNodeVisit(compiler->current_function->info.function.body, FindLabelByName,
+               0, &search);
+  if (search.label == NULL) {
+    SemanticError((ASTNode*)node, "Undefined label '%s'",
+                  node->label_name->value);
+    return;
+  }
+  node->label = search.label;
+  search.label->flags |= kASTLabelUsed;
+  LabelGetOrCreateAddressSymbol((LabelASTNode*)search.label);
 }
 
 static bool DeclarationHasAutomaticStorage(VariableDeclarationASTNode* decl) {
@@ -4566,6 +4651,30 @@ static void CheckGoto(ASTNode* label, ASTNode* jump, GotoStatementASTNode* g) {
 
 
 void AnalyzeGotoStatement(GotoStatementASTNode* node) {
+  if (node->target_expr != NULL) {
+    node->target_expr = AnalyzeExpression(node->target_expr);
+    if (node->target_expr != NULL) {
+      node->target_expr->parent = &node->base;
+      node->target_expr->child_id = 0;
+    }
+    if (node->target_expr == NULL || node->target_expr->type == NULL ||
+        (!TypeIsPointer(node->target_expr->type) &&
+         !TypeIsIntegral(node->target_expr->type))) {
+      SemanticError((ASTNode*)node,
+                    "Computed goto target must be a pointer expression");
+      return;
+    }
+    if (!TypeIsPointer(node->target_expr->type)) {
+      TypeRecord* void_ptr = NewPointerTo(
+          kQualPlain, NewTypeRecordWithSize(kTypeVoid, kQualPlain));
+      node->target_expr = AnalyzeExpression(
+          NewCastASTNode(void_ptr, node->target_expr->location,
+                         node->target_expr));
+      node->target_expr->parent = &node->base;
+      node->target_expr->child_id = 0;
+    }
+    return;
+  }
   // Look for label matching the goto.
   // If we find it, set the 'label' field of the node to point to it.  This
   // does not own the label node.

@@ -213,13 +213,24 @@ struct termios {
 #define CS6 0000020
 #define CS7 0000040
 #define CS8 0000060
+#define CSTOPB 0000100
 #define CREAD 0000200
+#define HUPCL 0002000
+#define CLOCAL 0004000
 #define PARENB 0000400
 #define PARODD 0001000
 #define NOFLSH 0000200
 #define TOSTOP 0000400
 #define ONOCR 0000020
 #define CSIDE 0000000 /* unused placeholder */
+
+#define TCIFLUSH 0
+#define TCOFLUSH 1
+#define TCIOFLUSH 2
+#define TCOOFF 0
+#define TCOON 1
+#define TCIOFF 2
+#define TCION 3
 
 #define B0 0
 #define B50 50
@@ -258,6 +269,10 @@ int cfsetspeed(struct termios* termios_p, speed_t speed);
 void cfmakeraw(struct termios* termios);
 int tcgetattr(int fd, struct termios* termios);
 int tcsetattr(int fd, int actions, const struct termios* termios);
+int tcdrain(int fd);
+int tcflow(int fd, int action);
+int tcflush(int fd, int queue);
+int tcsendbreak(int fd, int duration);
 
 #ifdef __cplusplus
 }

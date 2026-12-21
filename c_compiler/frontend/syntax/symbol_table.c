@@ -112,6 +112,7 @@ LocalSymbolTable* NewLocalSymbolTable() {
                  SymbolNodeDestructor);
   VectorInit(&table->namespace_aliases);
   table->prev = NULL;
+  table->scope_id = 0;
   return table;
 }
 

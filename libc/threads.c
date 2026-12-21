@@ -1241,7 +1241,7 @@ int pthread_getschedparam(pthread_t thread, int* policy,
   if (policy == NULL || parameter == NULL) {
     return EINVAL;
   }
-#if defined(__DAVECC_NATIVE_DARWIN__)
+#if !defined(__DAVECC_DAVEOS__)
   (void)thread;
   *policy = 0;
   parameter->sched_priority = 0;
@@ -1261,7 +1261,7 @@ int pthread_getschedparam(pthread_t thread, int* policy,
 
 int pthread_setschedparam(pthread_t thread, int policy,
                           const struct sched_param* parameter) {
-#if defined(__DAVECC_NATIVE_DARWIN__)
+#if !defined(__DAVECC_DAVEOS__)
   (void)thread;
   (void)policy;
   (void)parameter;
@@ -1434,6 +1434,7 @@ int pthread_attr_init(pthread_attr_t* attr) {
 #endif
   attr->stackaddr = NULL;
   attr->stack_set = 0;
+  attr->scope = PTHREAD_SCOPE_SYSTEM;
   return 0;
 }
 
@@ -1504,6 +1505,22 @@ int pthread_attr_getguardsize(const pthread_attr_t* attr, size_t* guardsize) {
 int pthread_attr_setguardsize(pthread_attr_t* attr, size_t guardsize) {
   if (!PthreadAttrLive(attr) || guardsize > kPthreadStackLimit) return EINVAL;
   attr->guardsize = guardsize;
+  return 0;
+}
+
+int pthread_attr_setscope(pthread_attr_t* attr, int scope) {
+  if (!PthreadAttrLive(attr)) return EINVAL;
+  if (scope != PTHREAD_SCOPE_SYSTEM && scope != PTHREAD_SCOPE_PROCESS) {
+    return EINVAL;
+  }
+  if (scope == PTHREAD_SCOPE_PROCESS) return ENOTSUP;
+  attr->scope = scope;
+  return 0;
+}
+
+int pthread_attr_getscope(const pthread_attr_t* attr, int* scope) {
+  if (!PthreadAttrLive(attr) || scope == NULL) return EINVAL;
+  *scope = attr->scope;
   return 0;
 }
 

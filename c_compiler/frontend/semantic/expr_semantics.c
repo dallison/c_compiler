@@ -607,6 +607,11 @@ static ASTNode* DispatchExpressionBuiltinIntrinsics(ASTNode* node,
     case AST_OP(builtin_atomic_fetch_sub):
       AnalyzeAtomicFetchBuiltin(vector, false);
       return node;
+    case AST_OP(builtin_atomic_fetch_and):
+    case AST_OP(builtin_atomic_fetch_or):
+    case AST_OP(builtin_atomic_fetch_xor):
+      AnalyzeAtomicBitwiseBuiltin(vector);
+      return node;
     case AST_OP(builtin_atomic_add_fetch):
     case AST_OP(builtin_atomic_sub_fetch):
       AnalyzeAtomicFetchBuiltin(vector, true);
@@ -969,6 +974,10 @@ static bool AnalyzeExpressionDispatchOpcodePhaseTypeAndAccess(
       }
       break;
 
+    case AST_OP(label_address):
+      AnalyzeLabelAddress((LabelAddressASTNode*)node);
+      break;
+
     case AST_OP(subscript):
     case AST_OP(pack_index):
       node = DispatchExpressionSubscriptAndPack(node, binary_node, vector_node,
@@ -1031,6 +1040,9 @@ static bool AnalyzeExpressionDispatchOpcodePhaseInitBuiltinsAndCoroutine(
     case AST_OP(builtin_atomic_store):
     case AST_OP(builtin_atomic_fetch_add):
     case AST_OP(builtin_atomic_fetch_sub):
+    case AST_OP(builtin_atomic_fetch_and):
+    case AST_OP(builtin_atomic_fetch_or):
+    case AST_OP(builtin_atomic_fetch_xor):
     case AST_OP(builtin_atomic_add_fetch):
     case AST_OP(builtin_atomic_sub_fetch):
     case AST_OP(builtin_atomic_exchange):

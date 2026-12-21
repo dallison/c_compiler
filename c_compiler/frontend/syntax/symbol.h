@@ -317,6 +317,11 @@ typedef struct Symbol {
     struct Symbol* func_defn;      // Defn of this func decl.     // @wire -
   } value;
   int32_t stack_offset;  // Stack offset if local.            // @wire 37
+  // Innermost lexical scope that declared this automatic. 0 means unknown
+  // (a temporary, an inlined clone, or a symbol loaded from a module).
+  // Not serialized. Stack coloring overlays autos only when their scopes
+  // are disjoint; 0 conflicts with every scope.
+  int32_t lexical_scope;  // @wire -
   // For a function template specialization, the template instantiation depth
   // that requested it.  Its deferred body is analyzed at that depth, so
   // instantiations it triggers nest under it.  Transient.

@@ -89,6 +89,9 @@ static void AddInlineLocalSymbol(Inliner* inliner, Symbol* symbol) {
   }
   Symbol* clone = SymbolClone(symbol);
   clone->is_nrvo = false;
+  // The callee's scope id is not a scope of this function. Leaving it set
+  // would let the clone share a slot with a caller local whose id differs.
+  clone->lexical_scope = 0;
   VectorAppend(&compiler->syntax.all_local_symbols, clone);
   MapKeyValue kv = {.key.p = symbol, .value.p = clone};
   MapInsert(&inliner->argument_map, kv);
@@ -808,6 +811,7 @@ static bool ExamineBody(ASTNode* node, void* data, int child_id, VisitorMode mod
   // cloned, so only user gotos block inlining.
   if ((node->op == AST_OP(goto) &&
        !InlineCallNodeIsInside(node)) ||
+      node->op == AST_OP(label_address) ||
       node->op == AST_OP(stmt_expr)) {
     finder->found_goto = true;
   }

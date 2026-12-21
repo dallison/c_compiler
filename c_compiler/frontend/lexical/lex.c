@@ -414,6 +414,12 @@ static bool IsReservedWord(const char* spelling, Token* token) {
     *token = c_value->token;
     return true;
   }
+  // GCC enables typeof/typeof_unqual in GNU dialects before C23.
+  if (c_value != NULL && CompilerGNUDialect() &&
+      (c_value->token == TOK(typeof) || c_value->token == TOK(typeof_unqual))) {
+    *token = c_value->token;
+    return true;
+  }
 
   ReservedWord* value = FindReservedWord(spelling);
   if (value != NULL) {

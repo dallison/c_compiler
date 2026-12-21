@@ -1012,7 +1012,8 @@ static bool DuplicateCallFreeFastTails(Generator* gen) {
 bool JumpThreadingOptimization(Generator* gen) {
   if (gen == NULL || gen->entry_block == NULL || gen->exit_block == NULL ||
       gen->exception_ranges.length != 0 ||
-      gen->exception_keep_labels.length != 0) {
+      gen->exception_keep_labels.length != 0 ||
+      gen->address_taken_labels.length != 0) {
     return false;
   }
 

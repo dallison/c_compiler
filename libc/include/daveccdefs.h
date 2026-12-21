@@ -192,8 +192,10 @@ size_t fwrite(const void * restrict ptr, size_t size, size_t nmemb,
 FILE * restrict stream);
 int fgetpos(FILE * restrict stream, fpos_t * restrict pos);
 int fseek(FILE *stream, long int offset, int whence);
+int fseeko(FILE *stream, long offset, int whence);
 int fsetpos(FILE *stream, const fpos_t *pos);
 long int ftell(FILE *stream);
+long ftello(FILE *stream);
 void rewind(FILE *stream);
 void clearerr(FILE *stream);
 int feof(FILE *stream);

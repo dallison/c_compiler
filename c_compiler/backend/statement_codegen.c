@@ -2179,6 +2179,10 @@ static void GenerateIfStatement(Generator* gen, IfStatementASTNode* node) {
   ASTNode* break_stmt = CheckSingleBranch(node->if_part, AST_OP(break));
   ASTNode* continue_stmt = CheckSingleBranch(node->if_part, AST_OP(continue));
   ASTNode* goto_stmt = CheckSingleBranch(node->if_part, AST_OP(goto));
+  if (goto_stmt != NULL &&
+      ((GotoStatementASTNode*)goto_stmt)->target_expr != NULL) {
+    goto_stmt = NULL;
+  }
   if (break_stmt != NULL &&
       JumpNeedsExitCode(gen, break_stmt,
                         FindEnclosingLoopOrSwitch(break_stmt))) {
@@ -2743,9 +2747,10 @@ static void GenerateSwitchStatement(Generator* gen,
   // Prefer a jump table when density is high, or when there are enough cases
   // that a binary search would be deep while the table span stays modest
   // (interpreter opcode switches are the usual example: ~60 cases over 0..255).
-  int64_t span = node->max_case_value - node->min_case_value + 1;
-  bool modest_sparse_table = node->cases.length >= 16 && span > 0 &&
-                             span <= 512 && node->density > 0.15f;
+  uint64_t udiff =
+      (uint64_t)node->max_case_value - (uint64_t)node->min_case_value;
+  bool modest_sparse_table = node->cases.length >= 16 && udiff < 512 &&
+                             node->density > 0.15f;
   if (target_has_jump_table && node->cases.length > min_dense_cases &&
       (node->density > 0.5f || modest_sparse_table)) {
     GenerateDenseSwitch(gen, node);
@@ -3060,6 +3065,11 @@ static void GenerateGotoStatement(Generator* gen,
         gen, NewIR1(IR_OP(calla), GeneratorGetVariable(gen, abort_function)));
     return;
   }
+  if (node->target_expr != NULL) {
+    IRNode* target = GenerateExpression(gen, node->target_expr);
+    GeneratorEmit(gen, NewIR1(IR_OP(indirect_bra), target));
+    return;
+  }
   LabelASTNode* label_node = (LabelASTNode*)node->label;
   if (label_node->label == NULL) {
     label_node->label = NewIR(IR_OP(label));
@@ -3082,6 +3092,10 @@ static void GenerateLabel(Generator* gen, LabelASTNode* node) {
     } else {
       node->label = NewIR(IR_OP(label));
     }
+  }
+
+  if (node->address_taken && node->address_symbol != NULL) {
+    GeneratorRecordAddressTakenLabel(gen, node->label, node->address_symbol);
   }
 
   // Emit label.

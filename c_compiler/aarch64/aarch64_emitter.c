@@ -1268,6 +1268,13 @@ static void PrintInstruction(AARCH64Emitter* emitter, TargetInstruction* inst,
     emitter->current_block = inst->block;
   }
   if (((int)inst->opcode == (int)AARCH64_OP(label))) {
+    Symbol* alias = TargetIndirectJumpSymbol(&emitter->g->base, inst);
+    if (alias != NULL) {
+      char symbuf[256];
+      const char* alias_name = TargetSymbolName(alias, symbuf, sizeof(symbuf));
+      fprintf(fp, "\t.local %s\n", alias_name);
+      fprintf(fp, "%s:\n", alias_name);
+    }
     if ((inst->flags & AARCH64_EXPORTED_LABEL) != 0) {
       // Label may be exported.
       fprintf(fp, "\t.local .%s_label_%d\n", func_name, inst->id);
@@ -3034,6 +3041,14 @@ static void ProgramEmitInstruction(AARCH64Emitter* emitter,
     emitter->current_block = inst->block;
   }
   if (inst->opcode == (TargetOpcode)AARCH64_OP(label)) {
+    Symbol* alias = TargetIndirectJumpSymbol(&emitter->g->base, inst);
+    if (alias != NULL) {
+      char symbuf[256];
+      const char* alias_name = TargetSymbolName(alias, symbuf, sizeof(symbuf));
+      AsmModuleSymbol(module, alias_name, SYM_TYPE(none), SYM_BIND(local), 0, 1,
+                      false, true, false);
+      AsmModuleLabel(module, alias_name);
+    }
     String name = {0};
     ProgramLabelName(&name, label_stem, inst);
     if ((inst->flags & AARCH64_EXPORTED_LABEL) != 0) {

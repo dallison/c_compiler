@@ -10,6 +10,7 @@
 #include <assert.h>
 #include <stdlib.h>
 #include "codegen.h"
+#include "hashmap.h"
 #include "map.h"
 #include "vector.h"
 
@@ -249,40 +250,207 @@ static void RenameVariables(Generator* gen, BasicBlock* block,
 }
 
 static void InsertPhiNodes(Generator* gen) {
-  // Inserting PHI nodes in basic blocks adds a new variable definition to the
-  // block.  We need to keep trying until we get all the PHI nodes inserted.
-  bool changed;
+  size_t num_blocks = gen->basic_blocks.length;
+  if (num_blocks == 0) {
+    return;
+  }
 
-  do {
-    changed = false;
-    for (size_t i = 0; i < gen->basic_blocks.length; i++) {
-      BasicBlock* block = gen->basic_blocks.value.p[i];
-      for (size_t j = 0; j < block->defined_vars.length; j++) {
-        Symbol* sym = block->defined_vars.values[j].key.p;
-        BitSetIterator it;
-        BitSetIteratorStart(&it, &block->dominance_frontier);
-        while (!BitSetIteratorDone(&it)) {
-          BasicBlock* df_node =
-              VectorGet(&gen->basic_blocks, (BlockId)BitSetIteratorValue(&it));
+  // Assign each symbol defined anywhere in the function a dense id and collect
+  // the blocks that define it.
+  HashMap sym_to_id;
+  HashMapInit(&sym_to_id, 64);
+  Vector vars;      // Symbol* indexed by var_id.
+  Vector var_defs;  // Vector* (of BlockId words) indexed by var_id.
+  VectorInit(&vars);
+  VectorInit(&var_defs);
 
-          // Insert PHI node into block.  This will not add the a PHI node to
-          // the same variable more than once.  It returns true if it adds a new
-          // PHI node.
-          bool new_phi = BasicBlockInsertPhi(gen, df_node, sym);
-          if (new_phi) {
-            // We've added a new PHI node.  This defines a new variable in the
-            // destination block.  Add it.
-            MapKeyValue kv;
-            kv.key.p = sym;
-            kv.value.p = NULL;
-            MapInsert(&df_node->defined_vars, kv);
+  for (size_t i = 0; i < num_blocks; i++) {
+    BasicBlock* block = gen->basic_blocks.value.p[i];
+    if (block == NULL || block->is_unreachable) {
+      continue;
+    }
+    for (size_t j = 0; j < block->defined_vars.length; j++) {
+      Symbol* sym = block->defined_vars.values[j].key.p;
+      uint64_t key = (uint64_t)(uintptr_t)sym;
+      int64_t id = HashMapFind(&sym_to_id, key, -1);
+      if (id < 0) {
+        id = (int64_t)vars.length;
+        HashMapInsert(&sym_to_id, key, id);
+        VectorAppend(&vars, sym);
+        VectorAppend(&var_defs, NewVector());
+      }
+      Vector* defs = var_defs.value.p[id];
+      VectorAppend(defs, (void*)(uintptr_t)block->block_id);
+    }
+  }
+
+  size_t num_vars = vars.length;
+  if (num_vars == 0) {
+    HashMapDestruct(&sym_to_id);
+    VectorDestruct(&vars);
+    VectorDestruct(&var_defs);
+    return;
+  }
+
+  // Compute per-block live-in sets over defined variables so we build pruned
+  // SSA and avoid inserting dead PHIs across large CFGs (e.g. computed gotos).
+  size_t words = (num_vars + 63) / 64;
+  uint64_t* live_in = calloc(num_blocks * words, sizeof(uint64_t));
+  uint64_t* var_kill = calloc(num_blocks * words, sizeof(uint64_t));
+  size_t q_cap = num_blocks + 1;
+  BlockId* queue = malloc(q_cap * sizeof(BlockId));
+  bool* in_queue = calloc(num_blocks, sizeof(bool));
+  size_t q_head = 0;
+  size_t q_tail = 0;
+
+  for (size_t i = 0; i < num_blocks; i++) {
+    BasicBlock* block = gen->basic_blocks.value.p[i];
+    if (block == NULL || block->is_unreachable ||
+        block->code == NULL || block->end_code == NULL) {
+      continue;
+    }
+    uint64_t* b_live = live_in + i * words;
+    uint64_t* b_kill = var_kill + i * words;
+    bool has_ue = false;
+    IRNode* inst = block->code;
+    while (inst != NULL && IRPrev(inst) != block->end_code) {
+      if (IRIsVarDef(inst) && inst->opcode != IR_OP(setbit)) {
+        if (IRIsStore(inst)) {
+          IRNode* ref = FindVariableReference(inst, inst->var.def);
+          if (ref != NULL && ref->opcode != IR_OP(structreturn) &&
+              ref == inst) {
+            int64_t id =
+                HashMapFind(&sym_to_id, (uint64_t)(uintptr_t)inst->var.def, -1);
+            if (id >= 0) {
+              b_kill[(size_t)id / 64] |= UINT64_C(1) << ((size_t)id % 64);
+            }
           }
-          changed |= new_phi;
-          BitSetIteratorNext(&it);
+        }
+      } else if (IRIsVarRef(inst)) {
+        int64_t id =
+            HashMapFind(&sym_to_id, (uint64_t)(uintptr_t)inst->var.use, -1);
+        if (id >= 0) {
+          size_t w = (size_t)id / 64;
+          uint64_t bit = UINT64_C(1) << ((size_t)id % 64);
+          if ((b_kill[w] & bit) == 0) {
+            b_live[w] |= bit;
+            has_ue = true;
+          }
+        }
+      }
+      inst = IRNext(inst);
+    }
+    if (has_ue) {
+      in_queue[i] = true;
+      queue[q_tail] = (BlockId)i;
+      q_tail = (q_tail + 1) % q_cap;
+    }
+  }
+
+  // Backward monotonic worklist: live_in[p] |= live_in[s] & ~var_kill[p].
+  while (q_head != q_tail) {
+    BlockId s_id = queue[q_head];
+    q_head = (q_head + 1) % q_cap;
+    in_queue[s_id] = false;
+    BasicBlock* succ = gen->basic_blocks.value.p[s_id];
+    const uint64_t* s_live = live_in + s_id * words;
+    for (size_t e = 0; e < succ->in_edges.length; e++) {
+      BlockId p_id = (BlockId)succ->in_edges.value.w[e];
+      if (p_id >= num_blocks) {
+        continue;
+      }
+      uint64_t* p_live = live_in + p_id * words;
+      const uint64_t* p_kill = var_kill + p_id * words;
+      bool changed = false;
+      for (size_t w = 0; w < words; w++) {
+        uint64_t added = s_live[w] & ~p_kill[w];
+        uint64_t next = p_live[w] | added;
+        if (next != p_live[w]) {
+          p_live[w] = next;
+          changed = true;
+        }
+      }
+      if (changed && !in_queue[p_id]) {
+        in_queue[p_id] = true;
+        queue[q_tail] = p_id;
+        q_tail = (q_tail + 1) % q_cap;
+      }
+    }
+  }
+
+  // Standard Cytron et al. iterated dominance-frontier worklist per variable
+  // with O(1) generation-stamped duplicate checks.
+  uint32_t* has_phi = calloc(num_blocks, sizeof(uint32_t));
+  uint32_t* in_worklist = calloc(num_blocks, sizeof(uint32_t));
+  BlockId* worklist = queue;  // Reuse allocation (size num_blocks + 1).
+
+  for (size_t v = 0; v < num_vars; v++) {
+    Symbol* sym = vars.value.p[v];
+    Vector* defs = var_defs.value.p[v];
+    uint32_t stamp = (uint32_t)(v + 1);
+    size_t wl_len = 0;
+
+    for (size_t d = 0; d < defs->length; d++) {
+      BlockId b_id = (BlockId)(uintptr_t)defs->value.p[d];
+      if (b_id < num_blocks && in_worklist[b_id] != stamp) {
+        in_worklist[b_id] = stamp;
+        worklist[wl_len++] = b_id;
+      }
+    }
+
+    size_t word_idx = v / 64;
+    uint64_t bit_mask = UINT64_C(1) << (v % 64);
+
+    while (wl_len > 0) {
+      BlockId b_id = worklist[--wl_len];
+      BasicBlock* block = gen->basic_blocks.value.p[b_id];
+      BitSetIterator it;
+      BitSetIteratorStart(&it, &block->dominance_frontier);
+      while (!BitSetIteratorDone(&it)) {
+        BlockId df_id = (BlockId)BitSetIteratorValue(&it);
+        BitSetIteratorNext(&it);
+        if (df_id >= num_blocks || has_phi[df_id] == stamp) {
+          continue;
+        }
+        if ((live_in[df_id * words + word_idx] & bit_mask) == 0) {
+          continue;
+        }
+        BasicBlock* df_node = gen->basic_blocks.value.p[df_id];
+        if (df_node == NULL || df_node->code == NULL) {
+          continue;
+        }
+        has_phi[df_id] = stamp;
+
+        IRNode* phi = NewIRPhi(sym);
+        IRSetVarDef(phi, sym);
+        df_node->code = GeneratorEmitBefore(gen, phi, df_node->code);
+        phi->block = df_node;
+
+        MapKeyValue kv;
+        kv.key.p = sym;
+        kv.value.p = NULL;
+        MapInsert(&df_node->defined_vars, kv);
+
+        if (in_worklist[df_id] != stamp) {
+          in_worklist[df_id] = stamp;
+          worklist[wl_len++] = df_id;
         }
       }
     }
-  } while (changed);
+  }
+
+  free(has_phi);
+  free(in_worklist);
+  free(live_in);
+  free(var_kill);
+  free(queue);
+  free(in_queue);
+  for (size_t v = 0; v < var_defs.length; v++) {
+    VectorDelete(var_defs.value.p[v]);
+  }
+  VectorDestruct(&var_defs);
+  VectorDestruct(&vars);
+  HashMapDestruct(&sym_to_id);
 }
 
 static void AddPhiInputs(Generator* gen, BasicBlock* block,

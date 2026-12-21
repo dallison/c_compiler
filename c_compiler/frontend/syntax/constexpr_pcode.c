@@ -4542,10 +4542,15 @@ static bool ValidateASTNode(ASTNode* node, void* data, int child_id,
   }
   switch (node->op) {
     case AST_OP(goto):
-      if (!CompilerCXXAtLeast(kLanguageStandardCXX23)) {
+      if (((GotoStatementASTNode*)node)->target_expr != NULL) {
+        ValidationReject(state, "computed goto is not a constant expression");
+      } else if (!CompilerCXXAtLeast(kLanguageStandardCXX23)) {
         ValidationReject(
             state, "goto requires C++23 constexpr evaluation rules");
       }
+      return true;
+    case AST_OP(label_address):
+      ValidationReject(state, "address of label is not a constant expression");
       return true;
     case AST_OP(label):
       if (!CompilerCXXAtLeast(kLanguageStandardCXX23)) {

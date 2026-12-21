@@ -210,6 +210,8 @@ const char* ASTOpcodeName(ASTOpcode op) {
       return "template for";
     case AST_OP(goto):
       return "goto";
+    case AST_OP(label_address):
+      return "&&";
     case AST_OP(greater):
       return ">";
     case AST_OP(greatereq):
@@ -344,6 +346,12 @@ const char* ASTOpcodeName(ASTOpcode op) {
       return "builtin_atomic_fetch_add";
     case AST_OP(builtin_atomic_fetch_sub):
       return "builtin_atomic_fetch_sub";
+    case AST_OP(builtin_atomic_fetch_and):
+      return "builtin_atomic_fetch_and";
+    case AST_OP(builtin_atomic_fetch_or):
+      return "builtin_atomic_fetch_or";
+    case AST_OP(builtin_atomic_fetch_xor):
+      return "builtin_atomic_fetch_xor";
     case AST_OP(builtin_atomic_add_fetch):
       return "builtin_atomic_add_fetch";
     case AST_OP(builtin_atomic_sub_fetch):
@@ -1351,6 +1359,9 @@ bool ASTIsCallNode(ASTNode* node) {
     case AST_OP(builtin_atomic_store):
     case AST_OP(builtin_atomic_fetch_add):
     case AST_OP(builtin_atomic_fetch_sub):
+    case AST_OP(builtin_atomic_fetch_and):
+    case AST_OP(builtin_atomic_fetch_or):
+    case AST_OP(builtin_atomic_fetch_xor):
     case AST_OP(builtin_atomic_add_fetch):
     case AST_OP(builtin_atomic_sub_fetch):
     case AST_OP(builtin_atomic_exchange):
@@ -2912,15 +2923,37 @@ ASTNode* NewMacroNameASTNode(String* macro_name, SourceLocation location) {
 
 static void GotoStatementASTNodeDelete(ASTNode* node) {
   GotoStatementASTNode* g = (GotoStatementASTNode*)node;
-  StringDelete(g->label_name);
+  if (g->label_name != NULL) {
+    StringDelete(g->label_name);
+  }
+  if (g->target_expr != NULL) {
+    ASTNodeDelete(g->target_expr);
+  }
   ASTNodeBaseDelete(node);
 }
 
 static void GotoStatementASTNodePrint(ASTNode* node, int indents, FILE* fp) {
   GotoStatementASTNode* g = (GotoStatementASTNode*)node;
   Indent(indents, fp);
-  fprintf(fp,"%s\n", g->label_name->value);
+  if (g->target_expr != NULL) {
+    fprintf(fp, "*\n");
+    ASTNodePrint(g->target_expr, indents + 2, fp);
+  } else {
+    fprintf(fp, "%s\n", g->label_name != NULL ? g->label_name->value : "<null>");
+  }
   ASTNodeBasePrint(node, indents + 2, fp);
+}
+
+static void GotoStatementASTNodeReplaceChild(ASTNode* parent, int child_id,
+                                             ASTNode* child,
+                                             bool delete_old_child) {
+  GotoStatementASTNode* g = (GotoStatementASTNode*)parent;
+  ASTNode* old = g->target_expr;
+  g->target_expr = child;
+  SetParent(child, parent, child_id);
+  if (delete_old_child && old != NULL) {
+    ASTNodeDelete(old);
+  }
 }
 
 static ASTNode* GotoStatementASTNodeClone(const ASTNode* node,
@@ -2929,8 +2962,16 @@ static ASTNode* GotoStatementASTNodeClone(const ASTNode* node,
   GotoStatementASTNode* from = (GotoStatementASTNode*)node;
   GotoStatementASTNode* to = ASTArenaAlloc(sizeof(GotoStatementASTNode));
   ASTNodeBaseCopy(&to->base, node);
-  to->label_name = NewString(from->label_name->value);
-  
+  to->label_name =
+      from->label_name != NULL ? NewString(from->label_name->value) : NULL;
+  to->target_expr =
+      from->target_expr != NULL
+          ? ASTNodeClone(from->target_expr, func, data, &to->base)
+          : NULL;
+  if (to->target_expr != NULL) {
+    SetParent(to->target_expr, &to->base, 0);
+  }
+
   // Need to analyze this again.
   to->label = NULL;
   to->base.flags &= ~kASTAnalyzed;
@@ -2939,8 +2980,35 @@ static ASTNode* GotoStatementASTNodeClone(const ASTNode* node,
   return func(&to->base, data);
 }
 
-static ASTNodeVirtuals goto_vtbl = {GotoStatementASTNodeDelete, GotoStatementASTNodePrint, NULL,
-                                    GotoStatementASTNodeClone, NULL, NULL};
+static bool GotoStatementASTNodeVisit(ASTNode* node, ASTNodeVisitFunc func,
+                                      int child_id, void* data) {
+  GotoStatementASTNode* g = (GotoStatementASTNode*)node;
+  if (!func(node, data, child_id, kVisitPreChildren)) {
+    return false;
+  }
+  if (g->target_expr != NULL) {
+    if (!ASTNodeVisit(g->target_expr, func, 0, data)) {
+      return false;
+    }
+  }
+  return func(node, data, child_id, kVisitPostChildren);
+}
+
+static void GotoStatementASTNodeTransform(ASTNode* node,
+                                          ASTNodeTransformer func, void* data) {
+  GotoStatementASTNode* g = (GotoStatementASTNode*)node;
+  if (g->target_expr != NULL) {
+    ASTNodeTransformChild(node, 0, g->target_expr, func, data);
+  }
+}
+
+static ASTNodeVirtuals goto_vtbl = {GotoStatementASTNodeDelete,
+                                    GotoStatementASTNodePrint,
+                                    GotoStatementASTNodeReplaceChild,
+                                    GotoStatementASTNodeClone,
+                                    GotoStatementASTNodeVisit,
+                                    NULL,
+                                    GotoStatementASTNodeTransform};
 
 ASTNode* NewGotoStatementASTNode(String* label_name, SourceLocation location) {
   GotoStatementASTNode* node = ASTArenaAlloc(sizeof(GotoStatementASTNode));
@@ -2948,6 +3016,63 @@ ASTNode* NewGotoStatementASTNode(String* label_name, SourceLocation location) {
   node->label_name = label_name;
   node->label = NULL;
   node->lca = NULL;
+  node->target_expr = NULL;
+  return (ASTNode*)node;
+}
+
+ASTNode* NewComputedGotoStatementASTNode(ASTNode* target_expr,
+                                         SourceLocation location) {
+  GotoStatementASTNode* node = ASTArenaAlloc(sizeof(GotoStatementASTNode));
+  ASTNodeInit(&node->base, AST_OP(goto), NULL, location, &goto_vtbl);
+  node->label_name = NULL;
+  node->label = NULL;
+  node->lca = NULL;
+  node->target_expr = target_expr;
+  SetParent(target_expr, (ASTNode*)node, 0);
+  return (ASTNode*)node;
+}
+
+static void LabelAddressASTNodeDelete(ASTNode* node) {
+  LabelAddressASTNode* la = (LabelAddressASTNode*)node;
+  if (la->label_name != NULL) {
+    StringDelete(la->label_name);
+  }
+  ASTNodeBaseDelete(node);
+}
+
+static void LabelAddressASTNodePrint(ASTNode* node, int indents, FILE* fp) {
+  LabelAddressASTNode* la = (LabelAddressASTNode*)node;
+  Indent(indents, fp);
+  fprintf(fp, "&&%s\n", la->label_name != NULL ? la->label_name->value : "<null>");
+  ASTNodeBasePrint(node, indents + 2, fp);
+}
+
+static ASTNode* LabelAddressASTNodeClone(const ASTNode* node,
+                                         ASTNode* (*func)(ASTNode* node, void*),
+                                         void* data) {
+  const LabelAddressASTNode* from = (const LabelAddressASTNode*)node;
+  LabelAddressASTNode* to = ASTArenaAlloc(sizeof(LabelAddressASTNode));
+  ASTNodeBaseCopy(&to->base, node);
+  to->label_name =
+      from->label_name != NULL ? NewString(from->label_name->value) : NULL;
+  to->label = NULL;
+  to->base.flags &= ~kASTAnalyzed;
+  return func(&to->base, data);
+}
+
+static ASTNodeVirtuals label_address_vtbl = {LabelAddressASTNodeDelete,
+                                             LabelAddressASTNodePrint,
+                                             NULL,
+                                             LabelAddressASTNodeClone,
+                                             NULL,
+                                             ValueAlwaysUsed};
+
+ASTNode* NewLabelAddressASTNode(String* label_name, SourceLocation location) {
+  LabelAddressASTNode* node = ASTArenaAlloc(sizeof(LabelAddressASTNode));
+  ASTNodeInit(&node->base, AST_OP(label_address), NULL, location,
+              &label_address_vtbl);
+  node->label_name = label_name;
+  node->label = NULL;
   return (ASTNode*)node;
 }
 
@@ -4786,6 +4911,8 @@ ASTNode* NewLabelASTNode(const char* name, ASTNode* stmt, bool named, SourceLoca
   }
   node->label = NULL;
   node->named = named;
+  node->address_taken = false;
+  node->address_symbol = NULL;
   return (ASTNode*)node;
 }
 
@@ -5538,12 +5665,16 @@ ASTNode* ASTNodeChildAt(const ASTNode* parent, int child_id) {
           (const CompoundLiteralASTNode*)parent;
       return child_id == 0 ? node->sym : node->initializer;
     }
+    case kASTShapeGoto:
+      return child_id == 0
+                 ? ((const GotoStatementASTNode*)parent)->target_expr
+                 : NULL;
     case kASTShapeBase:
     case kASTShapeIdentifier:
     case kASTShapeStructMember:
     case kASTShapeConstant:
     case kASTShapeMacro:
-    case kASTShapeGoto:
+    case kASTShapeLabelAddress:
     case kASTShapeAsm:
     case kASTShapeRequiresExpr:
       return NULL;
@@ -5593,7 +5724,7 @@ static int ASTNodeChildSlotCount(const ASTNode* parent) {
     case kASTShapeStructMember:
     case kASTShapeConstant:
     case kASTShapeMacro:
-    case kASTShapeGoto:
+    case kASTShapeLabelAddress:
     case kASTShapeAsm:
     case kASTShapeRequiresExpr:
       return 0;
@@ -5675,6 +5806,7 @@ ASTNodeShape ASTNodeGetShape(const ASTNode* node) {
   if (v == &label_vtbl) return kASTShapeLabel;
   if (v == &asm_vtbl) return kASTShapeAsm;
   if (v == &goto_vtbl) return kASTShapeGoto;
+  if (v == &label_address_vtbl) return kASTShapeLabelAddress;
   if (v == &ptr_scale_vtbl) return kASTShapePtrScale;
   if (v == &expr_init_vtbl) return kASTShapeExprInit;
   if (v == &braced_init_vtbl) return kASTShapeBracedInit;
@@ -5894,6 +6026,11 @@ ASTNode* ASTNodeAllocForShape(ASTNodeShape shape, ASTOpcode op) {
     case kASTShapeGoto: {
       GotoStatementASTNode* n = ASTArenaAlloc(sizeof(GotoStatementASTNode));
       ASTNodeInit(&n->base, op, NULL, 0, &goto_vtbl);
+      return &n->base;
+    }
+    case kASTShapeLabelAddress: {
+      LabelAddressASTNode* n = ASTArenaAlloc(sizeof(LabelAddressASTNode));
+      ASTNodeInit(&n->base, op, NULL, 0, &label_address_vtbl);
       return &n->base;
     }
     case kASTShapePtrScale: {

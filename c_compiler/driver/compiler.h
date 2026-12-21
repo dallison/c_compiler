@@ -383,6 +383,9 @@ typedef struct Compiler {
   int diagnostic_watch_suppression_depth;
   int max_errors;
   LanguageStandard language_standard;
+  // True for gnu* -std modes and for the default dialect (no -std).  ISO
+  // -std=c11 / -std=c++17 modes leave this false and define __STRICT_ANSI__.
+  bool gnu_dialect;
   ContractEvaluationSemantic contract_semantic;
   int contract_assertion_depth;
   int loop_analysis_depth;
@@ -758,6 +761,9 @@ static inline bool CompilerCXXAtLeast(LanguageStandard standard) {
   return compiler != NULL &&
          compiler->language_standard >= kLanguageStandardCXX98 &&
          compiler->language_standard >= standard;
+}
+static inline bool CompilerGNUDialect(void) {
+  return compiler != NULL && compiler->gnu_dialect;
 }
 bool CompilerTargetSupportsThreads(void);
 bool CompilerTargetSupportsAtomics(void);

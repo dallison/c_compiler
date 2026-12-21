@@ -18,6 +18,7 @@
 #include <netdb.h>
 #include <sys/socket.h>
 #include <stdlib.h>
+#include <stdio.h>
 #include <sys/poll.h>
 #include <sys/select.h>
 #include <unistd.h>
@@ -86,6 +87,15 @@ int listen(int sockfd, int backlog) {
 
 int accept(int sockfd, struct sockaddr* addr, socklen_t* addrlen) {
   return Fail(syscall(SYS_ACCEPT, sockfd, addr, addrlen));
+}
+
+int accept4(int sockfd, struct sockaddr* addr, socklen_t* addrlen, int flags) {
+#if defined(__DAVECC_DAVEOS__)
+  return Fail(syscall(SYS_accept4, sockfd, addr, addrlen, flags));
+#else
+  (void)flags;
+  return accept(sockfd, addr, addrlen);
+#endif
 }
 
 int connect(int sockfd, const struct sockaddr* addr, socklen_t addrlen) {
@@ -296,6 +306,16 @@ int dup(int oldfd) { return Fail(syscall(SYS_DUP, oldfd)); }
 
 int dup2(int oldfd, int newfd) {
 #if defined(__DAVECC_DAVEOS__)
+  if (oldfd == newfd) {
+    /* On aarch64 Linux/DaveOS there is no SYS_dup2, only SYS_dup3 which
+     * returns EINVAL when oldfd == newfd. POSIX dup2(fd, fd) validates that
+     * oldfd is an open descriptor (returning EBADF if not) and returns newfd. */
+    if (fcntl(oldfd, F_GETFD) < 0) {
+      errno = EBADF;
+      return -1;
+    }
+    return newfd;
+  }
   return Fail(syscall(SYS_DUP2, oldfd, newfd, 0));
 #else
   return Fail(syscall(SYS_DUP2, oldfd, newfd));
@@ -855,6 +875,21 @@ int inet_pton(int family, const char* text, void* destination) {
   return ParseV4(text, destination);
 }
 
+int inet_aton(const char* text, struct in_addr* addr) {
+  if (addr == NULL) {
+    return 0;
+  }
+  return inet_pton(AF_INET, text, addr) == 1 ? 1 : 0;
+}
+
+char* inet_ntoa(struct in_addr addr) {
+  static char text[INET_ADDRSTRLEN];
+  if (inet_ntop(AF_INET, &addr, text, sizeof(text)) == NULL) {
+    return NULL;
+  }
+  return text;
+}
+
 const char* inet_ntop(int family, const void* source, char* destination,
                       unsigned int size) {
   char text[INET6_ADDRSTRLEN];
@@ -964,6 +999,65 @@ int clone(int (*function)(void*), void* child_stack, int flags, void* argument,
 }
 #endif
 
+int h_errno;
+
+const char* hstrerror(int err) {
+  switch (err) {
+    case 1:
+      return "Unknown host";
+    case 2:
+      return "Host name lookup failure";
+    case 3:
+      return "Unknown server error";
+    case 4:
+      return "No address associated with name";
+    default:
+      return "Resolver error";
+  }
+}
+
+struct servent* getservbyname(const char* name, const char* proto) {
+  static struct servent se;
+  static char* aliases[1];
+  if (name == NULL) {
+    return NULL;
+  }
+  int port = 0;
+  const char* p = proto != NULL ? proto : "tcp";
+  if (strcmp(name, "http") == 0) {
+    port = 80;
+  } else if (strcmp(name, "https") == 0) {
+    port = 443;
+  } else if (strcmp(name, "ssh") == 0) {
+    port = 22;
+  } else if (strcmp(name, "ftp") == 0) {
+    port = 21;
+  } else if (strcmp(name, "domain") == 0) {
+    port = 53;
+  } else if (strcmp(name, "smtp") == 0) {
+    port = 25;
+  } else {
+    return NULL;
+  }
+  aliases[0] = NULL;
+  se.s_name = (char*)name;
+  se.s_aliases = aliases;
+  se.s_port = htons((uint16_t)port);
+  se.s_proto = (char*)p;
+  return &se;
+}
+
+struct servent* getservbyport(int port, const char* proto) {
+  int host_port = ntohs((uint16_t)port);
+  if (host_port == 80) return getservbyname("http", proto);
+  if (host_port == 443) return getservbyname("https", proto);
+  if (host_port == 22) return getservbyname("ssh", proto);
+  if (host_port == 21) return getservbyname("ftp", proto);
+  if (host_port == 53) return getservbyname("domain", proto);
+  if (host_port == 25) return getservbyname("smtp", proto);
+  return NULL;
+}
+
 struct hostent* gethostbyname(const char* name) {
   /* Minimal resolver for DaveOS / freestanding: localhost + dotted IPv4. */
   static char hostname[256];
@@ -1055,6 +1149,24 @@ DIR* opendir(const char* name) {
   }
   directory->handle = (int)handle;
   directory->entry.d_ino = 0;
+  directory->entry.d_type = DT_UNKNOWN;
+  directory->entry.d_name[0] = '\0';
+  return directory;
+}
+
+DIR* fdopendir(int fd) {
+  if (fd < 0) {
+    errno = EBADF;
+    return NULL;
+  }
+  DIR* directory = (DIR*)malloc(sizeof(*directory));
+  if (directory == NULL) {
+    errno = ENOMEM;
+    return NULL;
+  }
+  directory->handle = fd;
+  directory->entry.d_ino = 0;
+  directory->entry.d_type = DT_UNKNOWN;
   directory->entry.d_name[0] = '\0';
   return directory;
 }
@@ -1079,6 +1191,7 @@ struct dirent* readdir(DIR* directory) {
   memcpy(directory->entry.d_name, entry.name, length);
   directory->entry.d_name[length] = '\0';
   directory->entry.d_ino = 0;
+  directory->entry.d_type = (unsigned char)entry.type;
   return &directory->entry;
 }
 
@@ -1098,6 +1211,28 @@ int dirfd(DIR* directory) {
     return -1;
   }
   return directory->handle;
+}
+
+void rewinddir(DIR* directory) {
+  if (directory == NULL) {
+    return;
+  }
+  (void)lseek(directory->handle, 0, SEEK_SET);
+}
+
+void seekdir(DIR* directory, long loc) {
+  if (directory == NULL) {
+    return;
+  }
+  (void)lseek(directory->handle, (off_t)loc, SEEK_SET);
+}
+
+long telldir(DIR* directory) {
+  if (directory == NULL) {
+    errno = EBADF;
+    return -1;
+  }
+  return (long)lseek(directory->handle, 0, SEEK_CUR);
 }
 
 ssize_t readlink(const char* path, char* buffer, size_t size) {

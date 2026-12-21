@@ -59,12 +59,12 @@ static void SetAddrMode(TargetInstruction* inst, AddressingMode mode) {
 
 static int ImmediateValue(TargetInstruction* inst) {
   assert(GetAddrMode(inst) == kAddrModeImmediate);
-  int value = (int)TargetIntValue(inst->operand[0]);
+  uint64_t value = (uint64_t)TargetIntValue(inst->operand[0]);
   if (inst->operand[1] == NULL) {
-    return value;
+    return (int)value;
   }
   int byte = (int)TargetIntValue(inst->operand[1]);
-  return (value >> (byte * 8) & 0xff);
+  return (int)((value >> (byte * 8)) & 0xffu);
 }
 
 // This only works for 8-bit values (like an LDY instruction).

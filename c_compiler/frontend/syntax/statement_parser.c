@@ -2275,6 +2275,14 @@ static ASTNode* ParseCoReturnStatement(Syntax* syntax, TokenClass followers,
 
 static ASTNode* ParseGotoStatement(Syntax* syntax, TokenClass followers,
                                    SourceLocation location) {
+  if (LexMatch(syntax->lex, TOK(star))) {
+    ASTNode* target = SyntaxParseExpression(syntax, followers);
+    if (target == NULL) {
+      SyntaxError(syntax, "Expression expected after goto *");
+      return NULL;
+    }
+    return NewComputedGotoStatementASTNode(target, location);
+  }
   if (!LexLookingAt(syntax->lex, TOK(identifier))) {
     SyntaxError(syntax, "Label expected after goto");
     return NULL;

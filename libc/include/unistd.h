@@ -13,6 +13,12 @@
 #if !defined(__DAVECC_NATIVE_DARWIN__) && !defined(_POSIX_VERSION)
 #define _POSIX_VERSION 200809L
 #endif
+#if !defined(__DAVECC_NATIVE_DARWIN__) && !defined(_POSIX_THREADS)
+#define _POSIX_THREADS 200809L
+#endif
+#if !defined(__DAVECC_NATIVE_DARWIN__) && !defined(_POSIX_SEMAPHORES)
+#define _POSIX_SEMAPHORES 200809L
+#endif
 
 #define STDIN_FILENO    0       /* Standard input.  */
 #define STDOUT_FILENO   1       /* Standard output.  */
@@ -686,12 +692,19 @@ extern "C" {
 
 extern void    _exit(int status);
 extern int    access(const char *path, int mode);
+extern int    faccessat(int dirfd, const char *path, int mode, int flags);
 extern int    chdir(const char *path);
+extern int    fchdir(int fd);
+extern int    chroot(const char *path);
 extern int    chown(const char *path, uid_t owner, gid_t group);
 extern int    lchown(const char *path, uid_t owner, gid_t group);
+extern int    fchown(int fd, uid_t owner, gid_t group);
+extern int    fchownat(int dirfd, const char *path, uid_t owner, gid_t group,
+                       int flags);
 extern int    close(int fd);
 extern int    dup(int oldfd);
 extern int    dup2(int oldfd, int newfd);
+extern int    dup3(int oldfd, int newfd, int flags);
 extern int    execl(const char *path, ...);
 extern int    execle(const char *path, ...);
 extern int    execlp(const char *file, ...);
@@ -710,6 +723,7 @@ extern pid_t    vfork(void);
 extern pid_t    setsid(void);
 extern int    setpgid(pid_t pid, pid_t pgid);
 extern pid_t    getpgid(pid_t pid);
+extern pid_t    getsid(pid_t pid);
 extern pid_t    getpgrp(void);
 extern pid_t    getppid(void);
 extern pid_t    tcgetpgrp(int fd);
@@ -730,10 +744,20 @@ extern int    pipe(int *fildes);
 extern int    pipe2(int *fildes, int flags);
 extern ssize_t pread(int fd, void *buf, size_t size, off_t offset);
 extern ssize_t pwrite(int fd, const void *buf, size_t size, off_t offset);
+struct iovec;
+extern ssize_t preadv(int fd, const struct iovec *iov, int iovcnt, off_t offset);
+extern ssize_t pwritev(int fd, const struct iovec *iov, int iovcnt, off_t offset);
 extern ssize_t read(int fd, void *buf, size_t size);
 extern ssize_t readlink(const char* path, char* buffer, size_t size);
+extern ssize_t readlinkat(int dirfd, const char* path, char* buffer, size_t size);
 extern int    link(const char* target, const char* linkpath);
+extern int    linkat(int olddirfd, const char* target, int newdirfd,
+                     const char* linkpath, int flags);
 extern int    symlink(const char* target, const char* linkpath);
+extern int    symlinkat(const char* target, int dirfd, const char* linkpath);
+extern int    unlinkat(int dirfd, const char* path, int flags);
+extern int    renameat(int olddirfd, const char* oldpath, int newdirfd,
+                       const char* newpath);
 extern int    ftruncate(int fd, off_t length);
 extern int    truncate(const char* path, off_t length);
 extern int    fsync(int fd);
@@ -755,10 +779,47 @@ extern unsigned    sleep(unsigned seconds);
 extern int    usleep(useconds_t microseconds);
 extern unsigned    alarm(unsigned seconds);
 extern char *    ttyname(int fd);
+extern int    ttyname_r(int fd, char *buf, size_t buflen);
 extern int    rmdir(const char *path);
 extern int    unlink(const char *path);
+extern int    getlogin_r(char *buf, size_t bufsize);
+extern char * getlogin(void);
+extern char * ctermid(char *s);
+extern int    nice(int incr);
+extern int    killpg(pid_t pgrp, int sig);
+extern long   pathconf(const char *path, int name);
+extern long   fpathconf(int fd, int name);
+extern int    lockf(int fd, int cmd, off_t len);
+extern int    getresuid(uid_t *ruid, uid_t *euid, uid_t *suid);
+extern int    getresgid(gid_t *rgid, gid_t *egid, gid_t *sgid);
+extern int    sethostname(const char *name, size_t len);
+
+#define F_ULOCK 0
+#define F_LOCK 1
+#define F_TLOCK 2
+#define F_TEST 3
+
+#ifndef L_ctermid
+#define L_ctermid 32
+#endif
 extern ssize_t write(int fd, const void *buf, size_t size);
 extern long   sysconf(int name);
+#ifndef _PC_LINK_MAX
+#define _PC_LINK_MAX 0
+#define _PC_MAX_CANON 1
+#define _PC_MAX_INPUT 2
+#define _PC_NAME_MAX 3
+#define _PC_PATH_MAX 4
+#define _PC_PIPE_BUF 5
+#define _PC_CHOWN_RESTRICTED 6
+#define _PC_NO_TRUNC 7
+#define _PC_VDISABLE 8
+#define _PC_SYNC_IO 9
+#define _PC_ASYNC_IO 10
+#define _PC_PRIO_IO 11
+#define _PC_SOCK_MAXBUF 12
+#define _PC_FILESIZEBITS 13
+#endif
 extern char **environ;
 extern int    gethostname(char *name, size_t size);
 extern char * getpass(const char *prompt);

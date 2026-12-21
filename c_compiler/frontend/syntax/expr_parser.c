@@ -1765,6 +1765,20 @@ static ASTNode* ParseUnaryExpression(Syntax* syntax, TokenClass followers) {
   if (LexMatch(syntax->lex, TOK(amp))) {
     return ParseAddressOperator(syntax, followers);
   }
+  if (!syntax->lex->preprocessor_mode && LexMatch(syntax->lex, TOK(ampamp))) {
+    SourceLocation location = syntax->lex->current_token_location;
+    if (!LexLookingAt(syntax->lex, TOK(identifier))) {
+      SyntaxError(syntax, "Label expected after &&");
+      return NewIntConstantASTNode(
+          0,
+          NewPointerTo(kQualPlain,
+                       NewTypeRecordWithSize(kTypeVoid, kQualPlain)),
+          location);
+    }
+    String* label_name = NewString(syntax->lex->spelling.value);
+    LexNextToken(syntax->lex);
+    return NewLabelAddressASTNode(label_name, location);
+  }
   if (LexMatch(syntax->lex, TOK(sizeof))) {
     return ParseSizeof(syntax, followers);
   }

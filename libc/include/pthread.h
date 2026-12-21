@@ -14,6 +14,10 @@
 #include <stddef.h>
 #include <time.h>
 
+#if !defined(__DAVECC_NATIVE_DARWIN__) && !defined(_POSIX_THREADS)
+#define _POSIX_THREADS 200809L
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -67,7 +71,11 @@ typedef struct {
   void* stackaddr;
   size_t guardsize;
   int stack_set;
+  int scope;
 } pthread_attr_t;
+
+#define PTHREAD_SCOPE_SYSTEM 0
+#define PTHREAD_SCOPE_PROCESS 1
 
 #define PTHREAD_MUTEX_INITIALIZER {0, 0, 0, 0}
 #define PTHREAD_COND_INITIALIZER {0}
@@ -184,6 +192,8 @@ int pthread_attr_getstack(const pthread_attr_t*, void**, size_t*);
 int pthread_attr_setstack(pthread_attr_t*, void*, size_t);
 int pthread_attr_getguardsize(const pthread_attr_t*, size_t*);
 int pthread_attr_setguardsize(pthread_attr_t*, size_t);
+int pthread_attr_setscope(pthread_attr_t*, int);
+int pthread_attr_getscope(const pthread_attr_t*, int*);
 int pthread_create(pthread_t*, const pthread_attr_t*, void* (*)(void*), void*);
 int pthread_join(pthread_t, void**);
 int pthread_detach(pthread_t);

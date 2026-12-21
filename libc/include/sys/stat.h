@@ -16,6 +16,7 @@
 
 #include <stdint.h>
 #include <sys/types.h>
+#include <time.h>
 
 struct stat {
     uint64_t  st_dev;
@@ -29,14 +30,18 @@ struct stat {
     int64_t           st_size;
     uint64_t  st_blksize;
     uint64_t  st_blocks;
-    uint64_t       st_atime;
-    uint64_t       st_atime_nsec;
-    uint64_t       st_mtime;
-    uint64_t       st_mtime_nsec;
-    uint64_t       st_ctime;
-    uint64_t       st_ctime_nsec;
+    struct timespec st_atim;
+    struct timespec st_mtim;
+    struct timespec st_ctim;
     uint64_t  st_ino;
 };
+
+#define st_atime st_atim.tv_sec
+#define st_atime_nsec st_atim.tv_nsec
+#define st_mtime st_mtim.tv_sec
+#define st_mtime_nsec st_mtim.tv_nsec
+#define st_ctime st_ctim.tv_sec
+#define st_ctime_nsec st_ctim.tv_nsec
 
 #define S_IFMT  00170000
 #define S_IFSOCK 0140000
@@ -83,12 +88,27 @@ extern "C" {
 extern int stat(const char* path, struct stat* buf);
 extern int fstat(int fd, struct stat* buf);
 extern int lstat(const char* path, struct stat* buf);
+extern int fstatat(int dirfd, const char* path, struct stat* buf, int flags);
 extern int chmod(const char* path, mode_t mode);
 extern int lchmod(const char* path, mode_t mode);
+extern int fchmod(int fd, mode_t mode);
+extern int fchmodat(int dirfd, const char* path, mode_t mode, int flags);
 extern mode_t umask(mode_t mask);
 extern int mkdir(const char* path, unsigned short mode);
+extern int mkdirat(int dirfd, const char* path, mode_t mode);
 extern int mkfifo(const char* path, mode_t mode);
+extern int mkfifoat(int dirfd, const char* path, mode_t mode);
 extern int mknod(const char* path, mode_t mode, dev_t dev);
+extern int mknodat(int dirfd, const char* path, mode_t mode, dev_t dev);
+struct timespec;
+extern int utimensat(int dirfd, const char* path, const struct timespec times[2],
+                     int flags);
+extern int futimens(int fd, const struct timespec times[2]);
+
+#ifndef UTIME_NOW
+#define UTIME_NOW ((1L << 30) - 1L)
+#define UTIME_OMIT ((1L << 30) - 2L)
+#endif
 
 #ifdef __cplusplus
 }

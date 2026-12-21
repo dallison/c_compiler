@@ -27,6 +27,7 @@
 #include "ssa.h"
 #include "statement_codegen.h"
 #include "type_special_member.h"
+#include "type_inheritance.h"
 #include <assert.h>
 #include "constprop.h"
 #include "codemotion.h"
@@ -250,6 +251,7 @@ void GeneratorInit(Generator* gen, Syntax* syntax, TypeRecord* func) {
   VectorInit(&gen->variable_pool);
   VectorInit(&gen->exception_ranges);
   VectorInit(&gen->exception_keep_labels);
+  VectorInit(&gen->address_taken_labels);
   VectorInit(&gen->exception_typeinfos);
   VectorInit(&gen->cleanup_pads);
   VectorInit(&gen->temporary_cleanups);
@@ -336,6 +338,7 @@ void GeneratorDestruct(Generator* gen) {
   VectorDestructWithContents(&gen->variable_pool, NULL, /*free_element=*/true);
   VectorDestructWithContents(&gen->exception_ranges, NULL, /*free_element=*/true);
   VectorDestruct(&gen->exception_keep_labels);
+  VectorDestruct(&gen->address_taken_labels);
   FreeCleanupPads(gen);
   // Entries remain only when constant evaluation abandoned codegen midway.
   VectorDestructWithContents(&gen->temporary_cleanups, NULL,
@@ -562,6 +565,9 @@ void CheckForVarDef(IRNode* write, ASTNode* node) {
     case AST_OP(builtin_atomic_store):
     case AST_OP(builtin_atomic_fetch_add):
     case AST_OP(builtin_atomic_fetch_sub):
+    case AST_OP(builtin_atomic_fetch_and):
+    case AST_OP(builtin_atomic_fetch_or):
+    case AST_OP(builtin_atomic_fetch_xor):
     case AST_OP(builtin_atomic_add_fetch):
     case AST_OP(builtin_atomic_sub_fetch):
     case AST_OP(builtin_atomic_exchange):
@@ -849,6 +855,192 @@ int SymbolStackAlignment(Symbol* symbol) {
   return alignment > 0 ? alignment : 1;
 }
 
+// One reusable region of the frame. Occupant scope ids are stored as pointers.
+// Two autos share the region when neither scope is the same as or an ancestor
+// of the other, so a switch's cases (and sequential blocks) overlay.
+typedef struct StackSlot {
+  int32_t offset;
+  int32_t size;
+  Vector scopes;
+} StackSlot;
+
+static Vector g_stack_slots;
+static bool g_stack_ready;
+static bool g_stack_share;
+
+static bool IsSetjmpName(const char* name) {
+  return name != NULL &&
+         (strcmp(name, "setjmp") == 0 || strcmp(name, "_setjmp") == 0 ||
+          strcmp(name, "__setjmp") == 0 || strcmp(name, "sigsetjmp") == 0);
+}
+
+static bool CallIsSetjmp(IRNode* call) {
+  if (call == NULL || call->inputs.length == 0) {
+    return false;
+  }
+  IRNode* fn = call->inputs.value.p[0];
+  if (fn == NULL) {
+    return false;
+  }
+  // A direct call's callee is an IRVariable. var.use is not set on it.
+  Symbol* sym = IRGetVariableSymbol(fn);
+  if (sym == NULL) {
+    sym = fn->var.use != NULL ? fn->var.use : fn->var.def;
+  }
+  if (sym == NULL || sym->name.value == NULL) {
+    return false;
+  }
+  return IsSetjmpName(sym->name.value);
+}
+
+static bool GeneratorDisablesStackColor(Generator* gen) {
+  if (gen == NULL) {
+    return true;
+  }
+  if (gen->address_taken_labels.length != 0) {
+    return true;
+  }
+  for (ListElement* el = gen->code.first; el != NULL; el = el->next) {
+    IRNode* inst = (IRNode*)el;
+    if (inst->opcode == IR_OP(calla) && CallIsSetjmp(inst)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+static int32_t ScopeParent(int32_t id) {
+  if (compiler == NULL || id <= 0) {
+    return 0;
+  }
+  Vector* parents = &compiler->syntax.lexical_scope_parent;
+  if ((size_t)id >= parents->length) {
+    return 0;
+  }
+  return (int32_t)(intptr_t)VectorGet(parents, (size_t)id);
+}
+
+// True when `outer` is `inner` or encloses it.
+static bool ScopeContains(int32_t outer, int32_t inner) {
+  int hops = 0;
+  for (int32_t s = inner; s != 0 && hops < 100000; s = ScopeParent(s), hops++) {
+    if (s == outer) {
+      return true;
+    }
+  }
+  return false;
+}
+
+static bool ScopesConflict(int32_t a, int32_t b) {
+  if (a == 0 || b == 0 || a == b) {
+    return true;
+  }
+  return ScopeContains(a, b) || ScopeContains(b, a);
+}
+
+static bool StackSlotShareable(Symbol* sym) {
+  if (!g_stack_ready || !g_stack_share || sym == NULL) {
+    return false;
+  }
+  if (sym->lexical_scope == 0 || !sym->flags.is_local || sym->flags.is_argument) {
+    return false;
+  }
+  if (StorageIs(sym->storage, STO(static)) ||
+      StorageIs(sym->storage, STO(extern))) {
+    return false;
+  }
+  // A class with a destructor is live until that destructor runs. Reusing
+  // its slot for a sibling scope overwrites the object first.
+  if (TypeHasNonTrivialDestructor(sym->type)) {
+    return false;
+  }
+  // address_taken means the address escaped into a call or a store, which
+  // for a scalar or pointer often outlives the lexical scope the colorer
+  // sees (the kernel then jumps through a null pointer). An array's address
+  // is just how its elements are named, and disjoint arrays are the case
+  // this sharing exists for.
+  if (sym->flags.address_taken &&
+      (sym->type == NULL || !TypeIsArray(sym->type))) {
+    return false;
+  }
+  return true;
+}
+
+static int32_t AlignFrame(int32_t offset, int align) {
+  if (align <= 1) {
+    return offset;
+  }
+  return (offset + (align - 1)) & ~(align - 1);
+}
+
+static void StackColorReset(void) {
+  for (size_t i = 0; i < g_stack_slots.length; i++) {
+    StackSlot* slot = g_stack_slots.value.p[i];
+    if (slot != NULL) {
+      VectorDestruct(&slot->scopes);
+      free(slot);
+    }
+  }
+  VectorDestruct(&g_stack_slots);
+  g_stack_ready = false;
+  g_stack_share = false;
+}
+
+void StackColorBegin(Generator* gen) {
+  StackColorReset();
+  VectorInit(&g_stack_slots);
+  g_stack_ready = true;
+  g_stack_share = !GeneratorDisablesStackColor(gen);
+}
+
+void StackColorEnd(void) { StackColorReset(); }
+
+int32_t StackColorAlloc(Symbol* sym, int64_t size, int align, int* frame_end) {
+  if (frame_end == NULL) {
+    return 0;
+  }
+  if (size <= 0 || size > 0x7fffffff) {
+    return *frame_end;
+  }
+  int32_t need = (int32_t)size;
+  int32_t scope = StackSlotShareable(sym) ? sym->lexical_scope : 0;
+  if (scope != 0) {
+    for (size_t i = 0; i < g_stack_slots.length; i++) {
+      StackSlot* slot = g_stack_slots.value.p[i];
+      if (slot->size < need) {
+        continue;
+      }
+      if (align > 1 && (slot->offset & (align - 1)) != 0) {
+        continue;
+      }
+      bool conflict = false;
+      for (size_t s = 0; s < slot->scopes.length; s++) {
+        int32_t occ = (int32_t)(intptr_t)VectorGet(&slot->scopes, s);
+        if (ScopesConflict(occ, scope)) {
+          conflict = true;
+          break;
+        }
+      }
+      if (conflict) {
+        continue;
+      }
+      VectorAppend(&slot->scopes, (void*)(intptr_t)scope);
+      return slot->offset;
+    }
+  }
+  int32_t off = AlignFrame(*frame_end, align);
+  *frame_end = off + need;
+  if (scope != 0) {
+    StackSlot* slot = calloc(1, sizeof(StackSlot));
+    slot->offset = off;
+    slot->size = need;
+    VectorInit(&slot->scopes);
+    VectorAppend(&slot->scopes, (void*)(intptr_t)scope);
+    VectorAppend(&g_stack_slots, slot);
+  }
+  return off;
+}
+
 bool SymbolNeedsDynamicStackAllocation(Symbol* symbol) {
   return symbol != NULL && symbol->type != NULL &&
          symbol->flags.is_local && !symbol->flags.is_argument &&
@@ -1015,6 +1207,24 @@ static void CreateBasicBlocks(Generator* gen, Vector* branches,
   gen->exit_block = GeneratorNewBasicBlock(gen);
 }
 
+bool IRIsAddressTakenLabel(const IRNode* node) {
+  return node != NULL && node->opcode == IR_OP(label) && node->aux != NULL;
+}
+
+void GeneratorRecordAddressTakenLabel(Generator* gen, IRNode* label,
+                                      Symbol* symbol) {
+  if (gen == NULL || label == NULL || symbol == NULL) {
+    return;
+  }
+  label->aux = symbol;
+  for (size_t i = 0; i < gen->address_taken_labels.length; i++) {
+    if (gen->address_taken_labels.value.p[i] == label) {
+      return;
+    }
+  }
+  VectorAppend(&gen->address_taken_labels, label);
+}
+
 // Process all branches and link their targets to the appropriate
 // block.
 static void BuildBasicBlockGraph(Generator* gen,
@@ -1035,6 +1245,15 @@ static void BuildBasicBlockGraph(Generator* gen,
       while (bra->opcode == IR_OP(bra)) {
         BasicBlockAddEdge(block, bra->block);
         bra = IRNext(bra);
+      }
+    } else if (inst->opcode == IR_OP(indirect_bra)) {
+      // Computed goto (`goto *expr`) can transfer control to any label in this
+      // function whose address was taken (`&&label`).
+      for (size_t j = 0; j < gen->address_taken_labels.length; j++) {
+        IRNode* target = gen->address_taken_labels.value.p[j];
+        if (target != NULL && target->block != NULL) {
+          BasicBlockAddEdge(block, target->block);
+        }
       }
     } else if (IRIsReturn(inst)) {
       // Return always links to the exit block.
@@ -1551,6 +1770,8 @@ static void StraightenGraph(Generator* gen) {
             block->end_code != NULL &&
             block->end_code->opcode != IR_OP(label) &&
             block->end_code->opcode != IR_OP(cbra) &&
+            block->end_code->opcode != IR_OP(indirect_bra) &&
+            !IRIsAddressTakenLabel(block->code) &&
             !IRIsResult(block->end_code);
         }
         
@@ -1651,7 +1872,8 @@ void BuildBasicBlocks(Generator* gen) {
 // metadata.
 static void RemoveUnreachableBlocks(Generator* gen) {
   if (gen->exception_ranges.length == 0 &&
-      gen->exception_keep_labels.length == 0) {
+      gen->exception_keep_labels.length == 0 &&
+      gen->address_taken_labels.length == 0) {
     for (size_t i = 0; i < gen->basic_blocks.length; i++) {
       BasicBlock* block = gen->basic_blocks.value.p[i];
       if (BasicBlockIsUnreachable(gen, block)) {
@@ -1683,6 +1905,13 @@ static void RemoveUnreachableBlocks(Generator* gen) {
   }
   for (size_t i = 0; i < gen->exception_keep_labels.length; i++) {
     IRNode* label = gen->exception_keep_labels.value.p[i];
+    if (label != NULL && label->block != NULL) {
+      BitSetInsert(&exception_reachable, label->block->block_id);
+      VectorAppend(&work, label->block);
+    }
+  }
+  for (size_t i = 0; i < gen->address_taken_labels.length; i++) {
+    IRNode* label = gen->address_taken_labels.value.p[i];
     if (label != NULL && label->block != NULL) {
       BitSetInsert(&exception_reachable, label->block->block_id);
       VectorAppend(&work, label->block);

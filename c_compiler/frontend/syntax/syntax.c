@@ -7,6 +7,7 @@
 //
 
 #include <stdlib.h>
+#include <stdint.h>
 #include <assert.h>
 #include <ctype.h>
 #include <limits.h>
@@ -78,6 +79,8 @@ void SyntaxInit(Syntax* syntax, Lex* lex) {
   syntax->lex = lex;
   syntax->local_symbol_stack = NULL;
   syntax->local_tag_stack = NULL;
+  syntax->next_lexical_scope = 0;
+  VectorInit(&syntax->lexical_scope_parent);
   syntax->current_namespace = compiler != NULL ? compiler->global_namespace : NULL;
   syntax->fake_name_index = 1;
   syntax->found_open_paren = false;
@@ -141,6 +144,7 @@ void SyntaxDestruct(Syntax* syntax) {
                              (VectorElementDestructor)SymbolDestruct, /*free_element=*/true);
   VectorDestructWithContents(&syntax->all_symbols,
                              (VectorElementDestructor)SymbolDestruct, /*free_element=*/true);
+  VectorDestruct(&syntax->lexical_scope_parent);
   VectorDestruct(&syntax->local_statics);
   VectorDestruct(&syntax->inline_static_member_definitions);
   VectorDestruct(&syntax->pending_member_return_types);
@@ -451,6 +455,7 @@ bool SyntaxAddSymbol(Syntax* syntax, Symbol* symbol) {
     // placeholder symbols synthesized for calls to as-yet-undeclared functions
     // that are meant to be found by ADL.)
     symbol->flags.is_block_scope = true;
+    symbol->lexical_scope = syntax->local_symbol_stack->scope_id;
     VectorAppend(&syntax->all_local_symbols, symbol);
   }
   return ok;
@@ -831,7 +836,17 @@ void SyntaxEnsureProgress(Syntax* syntax, Token token_before,
 // Opens a new scope by pushing a new symbol table into the local symbol stack
 // and local tag stack.
 void SyntaxOpenScope(Syntax* syntax) {
+  int id = ++syntax->next_lexical_scope;
+  int parent = syntax->local_symbol_stack != NULL
+                   ? syntax->local_symbol_stack->scope_id
+                   : 0;
+  while ((int)syntax->lexical_scope_parent.length <= id) {
+    VectorAppend(&syntax->lexical_scope_parent, NULL);
+  }
+  VectorSet(&syntax->lexical_scope_parent, (size_t)id, (void*)(intptr_t)parent);
+
   LocalSymbolTable* table = NewLocalSymbolTable();
+  table->scope_id = id;
   table->prev = syntax->local_symbol_stack;
   syntax->local_symbol_stack = table;
 

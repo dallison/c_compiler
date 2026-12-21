@@ -878,6 +878,50 @@ time_t mktime(struct tm* value) {
   return davecc::libc::time::CivilConvert::mktime(value);
 }
 
+time_t timegm(struct tm* value) {
+  if (value == nullptr) {
+    return static_cast<time_t>(-1);
+  }
+  int year = value->tm_year + 1900;
+  int month = value->tm_mon;
+  int day = value->tm_mday;
+  while (month < 0) {
+    month += 12;
+    year--;
+  }
+  while (month > 11) {
+    month -= 12;
+    year++;
+  }
+  static const int kDaysBeforeMonth[12] = {0,   31,  59,  90,  120, 151,
+                                           181, 212, 243, 273, 304, 334};
+  auto is_leap = [](int y) {
+    return (y % 4 == 0 && y % 100 != 0) || (y % 400 == 0);
+  };
+  long days = 0;
+  if (year >= 1970) {
+    for (int y = 1970; y < year; y++) {
+      days += is_leap(y) ? 366 : 365;
+    }
+  } else {
+    for (int y = year; y < 1970; y++) {
+      days -= is_leap(y) ? 366 : 365;
+    }
+  }
+  days += kDaysBeforeMonth[month];
+  if (month > 1 && is_leap(year)) {
+    days++;
+  }
+  days += day - 1;
+  time_t t = static_cast<time_t>(days) * 86400 + value->tm_hour * 3600 +
+             value->tm_min * 60 + value->tm_sec;
+  struct tm normalized;
+  if (gmtime_r(&t, &normalized) != nullptr) {
+    *value = normalized;
+  }
+  return t;
+}
+
 size_t strftime(char* output, size_t capacity, const char* format,
                 const struct tm* value) {
   return davecc::libc::time::CivilFormat::strftime(output, capacity, format,

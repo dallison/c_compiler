@@ -314,7 +314,7 @@ static void LoadNeededLibraries(DynamicLibraryRegistry* registry,
           DynamicLibraryRegistryInsert(registry, new_lib);
           VectorAppend(&new_libraries, new_lib);
         }
-      } else {
+      } else if (lib->loader != NULL) {
         LoaderError("Cannot find library %s", libname);
       }
       StringDestruct(&pathname);

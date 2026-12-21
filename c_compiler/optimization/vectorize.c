@@ -172,7 +172,7 @@ static bool LoopIsUnsafe(Generator* gen, const LoopInfo* loop) {
           IRIsObservableCheckpoint(inst) || inst->opcode == IR_OP(asm) ||
           inst->opcode == IR_OP(memcpy) || inst->opcode == IR_OP(memzero) ||
           inst->opcode == IR_OP(phi) || inst->opcode == IR_OP(ssavar) ||
-          inst->opcode == IR_OP(cbra) ||
+          inst->opcode == IR_OP(cbra) || inst->opcode == IR_OP(indirect_bra) ||
           (inst->flags & kIRJumpTableBranch) != 0) {
         return true;
       }

@@ -129,6 +129,7 @@ extern char* asctime_r(const struct tm* a, char* buf);
 /* Return the difference between TIME1 and TIME0.  */
 extern double difftime (time_t __time1, time_t __time0);
 extern time_t mktime (struct tm *a);
+extern time_t timegm(struct tm *a);
 
 extern struct tm*  localtime(const time_t *t);
 extern struct tm*  localtime_r(const time_t *timep, struct tm *result);

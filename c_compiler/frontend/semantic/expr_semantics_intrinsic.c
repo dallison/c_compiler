@@ -252,6 +252,25 @@ void AnalyzeAtomicFetchBuiltin(VectorASTNode* node, bool returns_new) {
   ASTNodeSetType(&node->base, value_type);
 }
 
+// Contract: Bitwise fetch requires an integral object; result is that type.
+void AnalyzeAtomicBitwiseBuiltin(VectorASTNode* node) {
+  AnalyzeAtomicBuiltinChildren(node);
+  TypeRecord* value_type =
+      AtomicOperationValueType(AtomicPointerPointee(node));
+  if (!TypeIsIntegral(value_type)) {
+    SemanticError((ASTNode*)node,
+                  "atomic bitwise builtin requires an integral type");
+  }
+  if (node->children->length > 1) {
+    NormalConversion(node->children->value.p[1], value_type);
+  }
+  if (node->children->length > 2) {
+    ValidateAtomicMemoryOrder(node->children->value.p[2],
+                              kAtomicOrderReadModifyWrite);
+  }
+  ASTNodeSetType(&node->base, value_type);
+}
+
 // Contract: Normalizes expected/desired operands; validates weak/order args when
 // `expected_is_pointer`. Result bool or pointee per `returns_bool`.
 void AnalyzeAtomicCompareExchangeBuiltin(VectorASTNode* node,
@@ -379,23 +398,45 @@ void AnalyzeBuiltinBitOperation(VectorASTNode* node) {
     SemanticError(value, "bit builtin requires an integer operand");
   } else if (davecc_width_builtin && !TypeIsUnsigned(value->type)) {
     SemanticError(value, "bit builtin requires an unsigned integer operand");
-  } else if (!allow_signed && !TypeIsUnsigned(value->type)) {
-    // GCC accepts a signed operand and converts it to the corresponding
-    // unsigned type.  __builtin_clz(int) is the common form.
-    Type unsigned_bits = kTypeUnsigned;
-    if (value->type->size <= 1) {
-      unsigned_bits |= kTypeChar;
-    } else if (value->type->size == 2) {
-      unsigned_bits |= kTypeShort;
-    } else if (value->type->size == 8) {
-      unsigned_bits |= kTypeLongLong;
-    } else {
-      unsigned_bits |= kTypeInt;
+  } else if (!allow_signed) {
+    // GCC's one-argument bit builtins take unsigned int (unsuffixed),
+    // unsigned long ('l' suffix), or unsigned long long ('ll' suffix).
+    Type unsigned_bits = 0;
+    if (node->children->length == 1 && node->left != NULL &&
+        node->left->op == AST_OP(identifier) &&
+        ((IdentifierASTNode*)node->left)->symbol != NULL) {
+      const char* name = ((IdentifierASTNode*)node->left)->symbol->name.value;
+      size_t len = strlen(name);
+      if (len >= 2 && name[len - 1] == 'l' && name[len - 2] == 'l') {
+        unsigned_bits = kTypeUnsigned | kTypeLongLong;
+      } else if (len >= 1 && name[len - 1] == 'l') {
+        unsigned_bits = kTypeUnsigned | kTypeLong;
+      } else {
+        unsigned_bits = kTypeUnsigned | kTypeInt;
+      }
+    } else if (!TypeIsUnsigned(value->type)) {
+      unsigned_bits = kTypeUnsigned;
+      if (value->type->size <= 1) {
+        unsigned_bits |= kTypeChar;
+      } else if (value->type->size == 2) {
+        unsigned_bits |= kTypeShort;
+      } else if (value->type->size == 8) {
+        unsigned_bits |= kTypeLongLong;
+      } else {
+        unsigned_bits |= kTypeInt;
+      }
     }
-    TypeRecord* unsigned_type =
-        NewTypeRecordWithSize(unsigned_bits, kQualPlain);
-    SemanticConvertToNewType(value, unsigned_type, kConvertNormal);
-    value = node->children->value.p[0];
+    if (unsigned_bits != 0) {
+      TypeRecord* unsigned_type =
+          NewTypeRecordWithSize(unsigned_bits, kQualPlain);
+      if (!TypeIsUnsigned(value->type) ||
+          value->type->size != unsigned_type->size) {
+        SemanticConvertToNewType(value, unsigned_type, kConvertNormal);
+        value = node->children->value.p[0];
+      } else {
+        TypeRecordDelete(unsigned_type);
+      }
+    }
   }
   bool rotate = node->base.op == AST_OP(builtin_rotl) ||
                 node->base.op == AST_OP(builtin_rotr) ||

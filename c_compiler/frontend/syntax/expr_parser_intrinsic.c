@@ -39,7 +39,10 @@ static struct Intrinsic {
     {"__atomic_compare_exchange_n", AST_OP(builtin_atomic_compare_exchange_n), 6},
     {"__atomic_exchange_n", AST_OP(builtin_atomic_exchange), 3},
     {"__atomic_fetch_add", AST_OP(builtin_atomic_fetch_add), 3},
+    {"__atomic_fetch_and", AST_OP(builtin_atomic_fetch_and), 3},
+    {"__atomic_fetch_or", AST_OP(builtin_atomic_fetch_or), 3},
     {"__atomic_fetch_sub", AST_OP(builtin_atomic_fetch_sub), 3},
+    {"__atomic_fetch_xor", AST_OP(builtin_atomic_fetch_xor), 3},
     {"__atomic_load_n", AST_OP(builtin_atomic_load), 2},
     {"__atomic_signal_fence", AST_OP(builtin_atomic_fence), 1},
     {"__atomic_store_n", AST_OP(builtin_atomic_store), 3},
@@ -55,9 +58,11 @@ static struct Intrinsic {
     {"__builtin_bswap32", AST_OP(builtin_bswap), 1},
     {"__builtin_bswap64", AST_OP(builtin_bswap), 1},
     {"__builtin_clz", AST_OP(builtin_clz), 1},
+    {"__builtin_clzl", AST_OP(builtin_clz), 1},
     {"__builtin_clzll", AST_OP(builtin_clz), 1},
     {"__builtin_constant_p", AST_OP(builtin_constant_p), 1},
     {"__builtin_ctz", AST_OP(builtin_ctz), 1},
+    {"__builtin_ctzl", AST_OP(builtin_ctz), 1},
     {"__builtin_ctzll", AST_OP(builtin_ctz), 1},
     {"__builtin_expect", AST_OP(builtin_expect), 2},
     {"__builtin_is_constant_evaluated",
@@ -65,6 +70,7 @@ static struct Intrinsic {
     {"__builtin_observable_checkpoint",
      AST_OP(builtin_observable_checkpoint), 0},
     {"__builtin_popcount", AST_OP(builtin_popcount), 1},
+    {"__builtin_popcountl", AST_OP(builtin_popcount), 1},
     {"__builtin_popcountll", AST_OP(builtin_popcount), 1},
     {"__builtin_prefetch", AST_OP(builtin_prefetch), 3},
     {"__builtin_start_lifetime", AST_OP(builtin_start_lifetime), 1},
@@ -83,7 +89,10 @@ static struct Intrinsic {
     {"__sync_add_and_fetch", AST_OP(builtin_atomic_add_fetch), 2},
     {"__sync_bool_compare_and_swap", AST_OP(builtin_atomic_compare_exchange_bool), 3},
     {"__sync_fetch_and_add", AST_OP(builtin_atomic_fetch_add), 2},
+    {"__sync_fetch_and_and", AST_OP(builtin_atomic_fetch_and), 2},
+    {"__sync_fetch_and_or", AST_OP(builtin_atomic_fetch_or), 2},
     {"__sync_fetch_and_sub", AST_OP(builtin_atomic_fetch_sub), 2},
+    {"__sync_fetch_and_xor", AST_OP(builtin_atomic_fetch_xor), 2},
     {"__sync_lock_test_and_set", AST_OP(builtin_atomic_exchange), 2},
     {"__sync_sub_and_fetch", AST_OP(builtin_atomic_sub_fetch), 2},
     {"__sync_synchronize", AST_OP(builtin_atomic_fence), 0},
@@ -177,6 +186,9 @@ bool IntrinsicAvailableOnCurrentTarget(
     case AST_OP(builtin_atomic_store):
     case AST_OP(builtin_atomic_fetch_add):
     case AST_OP(builtin_atomic_fetch_sub):
+    case AST_OP(builtin_atomic_fetch_and):
+    case AST_OP(builtin_atomic_fetch_or):
+    case AST_OP(builtin_atomic_fetch_xor):
     case AST_OP(builtin_atomic_add_fetch):
     case AST_OP(builtin_atomic_sub_fetch):
     case AST_OP(builtin_atomic_exchange):

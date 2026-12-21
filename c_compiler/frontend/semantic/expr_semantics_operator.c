@@ -745,10 +745,11 @@ static void InsertNumericConversionsApplyUsualArithmeticConversions(
   // the other operand's type (so e.g. `someUnsignedLong + 1` keeps its type)
   // by being treated as the lowest rank.  A constant with an explicit
   // long/long long type keeps its rank so the usual arithmetic conversions
-  // widen the result correctly (e.g. `i + 2L` becomes long).
+  // widen the result correctly (e.g. `i + 2L` becomes long).  Never demote a
+  // constant below int when integer promotion was skipped (e.g. `u8 ? : -1`).
   if (IsIntConstant(node->left) && !TypeIsBitInt(node->left->type) &&
       !TypeIsBitInt(node->right->type) &&
-      left_rank <= IntRank() &&
+      left_rank <= IntRank() && right_rank >= IntRank() &&
       !(TypeIsUnsigned(node->left->type) &&
         !TypeIsUnsigned(node->right->type) &&
         left_rank == right_rank)) {
@@ -756,7 +757,7 @@ static void InsertNumericConversionsApplyUsualArithmeticConversions(
   }
   if (IsIntConstant(node->right) && !TypeIsBitInt(node->right->type) &&
       !TypeIsBitInt(node->left->type) &&
-      right_rank <= IntRank() &&
+      right_rank <= IntRank() && left_rank >= IntRank() &&
       !(TypeIsUnsigned(node->right->type) &&
         !TypeIsUnsigned(node->left->type) &&
         left_rank == right_rank)) {
@@ -3318,7 +3319,16 @@ static bool AnalyzeConditionalExpressionPhaseMemberPointerAndMixedPointer(
 // complex cast wrappers, and propagation of colon type/category to `node`.
 static void AnalyzeConditionalExpressionPhaseUsualArithmetic(
     BinaryASTNode* node, BinaryASTNode* colon) {
-  InsertNumericConversions(colon, false);
+  // ISO C 6.5.15p5 always applies usual arithmetic conversions (including
+  // integer promotions) to arithmetic conditional arms.  In C++ [expr.cond]/7,
+  // operands of the same cv-unqualified type keep that type without promoting
+  // narrow integers/enums, while operands of different arithmetic types undergo
+  // the usual arithmetic conversions (with integer promotions).
+  bool same_unqual_cxx_type =
+      CompilerIsCXX() && colon->left->type != NULL &&
+      colon->right->type != NULL &&
+      TypeEqualIgnoringQualifiers(colon->left->type, colon->right->type);
+  InsertNumericConversions(colon, !same_unqual_cxx_type);
   if (colon->base.type != NULL && TypeIsComplex(colon->base.type)) {
     ASTNode* operands[] = {colon->left, colon->right};
     for (size_t i = 0; i < sizeof(operands) / sizeof(operands[0]); i++) {

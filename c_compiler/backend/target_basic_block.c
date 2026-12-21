@@ -498,6 +498,15 @@ static void BuildTargetBasicBlockGraph(TargetGenerator* gen,
          TargetBasicBlockAddEdge(block, j->block);
          j = TargetNext(j);
        }
+    } else if ((inst->flags & TARGET_INST_INDIRECT_JUMP) != 0) {
+      // Computed goto (`goto *expr`) can branch to any address-taken label in
+      // this function.
+      for (size_t j = 0; j < gen->indirect_jump_targets.length; j++) {
+        TargetInstruction* target = gen->indirect_jump_targets.value.p[j];
+        if (target != NULL && target->block != NULL) {
+          TargetBasicBlockAddEdge(block, target->block);
+        }
+      }
     } else if (gen->virtuals->is_return(inst)) {
       // Return always links to the exit block.
       TargetBasicBlockAddEdge(block, gen->exit_block);

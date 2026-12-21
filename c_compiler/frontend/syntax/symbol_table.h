@@ -48,6 +48,9 @@ typedef struct LocalSymbolTable {
   BinaryTree table;
   Vector namespace_aliases;  // NamespaceAlias*, owned by this scope.
   struct LocalSymbolTable* prev;
+  // Id of the lexical scope this table represents. 0 for a table that has
+  // not been pushed by SyntaxOpenScope (including the tag-scope twin).
+  int scope_id;
 } LocalSymbolTable;
 
 // C++ namespace scope.  Namespace scopes form a tree rooted at the translation

@@ -192,6 +192,7 @@ static struct {
     {IR_OP(bfalse), "bfalse"},
     {IR_OP(bra), "bra"},
     {IR_OP(cbra), "cbra"},
+    {IR_OP(indirect_bra), "indirect_bra"},
 
     // Call and return.
     {IR_OP(calla), "calla"},
@@ -941,7 +942,8 @@ void IRPrint(IRNode* inst, FILE* fp) {
 
 bool IRIsBranch(IRNode* node) {
   return node->opcode == IR_OP(btrue) || node->opcode == IR_OP(bfalse) ||
-         node->opcode == IR_OP(bra) || node->opcode == IR_OP(cbra);
+         node->opcode == IR_OP(bra) || node->opcode == IR_OP(cbra) ||
+         node->opcode == IR_OP(indirect_bra);
 }
 
 bool IRIsUnconditionalBranch(IRNode* node) {

@@ -1,6 +1,8 @@
 #ifndef sys_resource_h
 #define sys_resource_h
 
+#include <sys/time.h>
+
 // Enough of POSIX <sys/resource.h> for getrlimit(RLIMIT_NOFILE).
 
 typedef unsigned long rlim_t;
@@ -24,6 +26,7 @@ struct rlimit {
 #define RLIM_SAVED_CUR RLIM_INFINITY
 #define RLIMIT_MEMLOCK 6
 #define RLIMIT_NPROC 7
+#define RLIM_NLIMITS 16
 
 #if defined(__DAVECC_NATIVE_DARWIN__)
 /* Flavors for libSystem's proc_pid_rusage(), which <libproc.h> declares. */
@@ -43,8 +46,36 @@ typedef void* rusage_info_t;
 extern "C" {
 #endif
 
+#if !defined(__DAVECC_NATIVE_DARWIN__)
+struct rusage {
+  struct timeval ru_utime;
+  struct timeval ru_stime;
+  long ru_maxrss;
+  long ru_ixrss;
+  long ru_idrss;
+  long ru_isrss;
+  long ru_minflt;
+  long ru_majflt;
+  long ru_nswap;
+  long ru_inblock;
+  long ru_oublock;
+  long ru_msgsnd;
+  long ru_msgrcv;
+  long ru_nsignals;
+  long ru_nvcsw;
+  long ru_nivcsw;
+};
+
+#define RUSAGE_SELF 0
+#define RUSAGE_CHILDREN (-1)
+#define RUSAGE_THREAD 1
+#endif
+
 int getrlimit(int resource, struct rlimit* limit);
 int setrlimit(int resource, const struct rlimit* limit);
+#if !defined(__DAVECC_NATIVE_DARWIN__)
+int getrusage(int who, struct rusage* usage);
+#endif
 #if defined(__DAVECC_DAVEOS__)
 #include <sys/types.h>
 int prlimit(pid_t pid, int resource, const struct rlimit* new_limit,

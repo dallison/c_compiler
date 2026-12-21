@@ -45,6 +45,13 @@ typedef struct Syntax {
   ASTNode* ast;                         // Output AST.
   LocalSymbolTable* local_symbol_stack; // Local symbol tables.
   LocalSymbolTable* local_tag_stack;    // Local tags.
+  // Next id SyntaxOpenScope will hand out. Ids start at 1. Parent of each
+  // id lives in lexical_scope_parent (index = id, value = parent id).
+  // Kept for the whole translation unit: codegen reads it after the scope
+  // stack has been popped, and a later declaration must not reuse an id a
+  // live symbol still carries.
+  int next_lexical_scope;
+  Vector lexical_scope_parent;
   Namespace* current_namespace;         // Current C++ namespace scope.
   char fake_name_buffer[32];            // Buffer to generate fake names.
   int fake_name_index;                  // Next fake name index.

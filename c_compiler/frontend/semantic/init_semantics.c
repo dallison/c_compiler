@@ -684,7 +684,7 @@ static bool HasStaticAddress(ASTNode* expr) {
   if (TypeIsArray(expr->type) || TypeIsFunction(expr->type)) {
     return true;
   }
-  if (expr->op == AST_OP(address)) {
+  if (expr->op == AST_OP(address) || expr->op == AST_OP(label_address)) {
     return true;
   }
   if (expr->op == AST_OP(identifier)) {

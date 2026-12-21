@@ -60,6 +60,7 @@ typedef enum {
   // C++26 P1306 expansion statement: `template for (item : init) stmt`.
   AST_OP(expansion_for),
   AST_OP(goto),
+  AST_OP(label_address),
   AST_OP(greater),
   AST_OP(greatereq),
   AST_OP(if),
@@ -127,6 +128,9 @@ typedef enum {
   AST_OP(builtin_atomic_store),
   AST_OP(builtin_atomic_fetch_add),
   AST_OP(builtin_atomic_fetch_sub),
+  AST_OP(builtin_atomic_fetch_and),
+  AST_OP(builtin_atomic_fetch_or),
+  AST_OP(builtin_atomic_fetch_xor),
   AST_OP(builtin_atomic_add_fetch),
   AST_OP(builtin_atomic_sub_fetch),
   AST_OP(builtin_atomic_exchange),
@@ -494,6 +498,7 @@ typedef enum {
   kASTShapeLabel,
   kASTShapeAsm,
   kASTShapeGoto,
+  kASTShapeLabelAddress,
   kASTShapePtrScale,
   kASTShapeExprInit,
   kASTShapeBracedInit,
@@ -1056,6 +1061,9 @@ typedef struct LabelASTNode {
   bool named;            // Use label name in asm output.   // @wire 18
   // Codegen emitted the label; debug info only names emitted labels.
   bool emitted;  // @wire -
+  // Address taken by GNU `&&label` extension.
+  bool address_taken;             // @wire -
+  Symbol* address_symbol;         // @wire - (unique local code label symbol)
 } LabelASTNode;
 
 ASTNode* NewLabelASTNode(const char* name, ASTNode* stmt, bool named, SourceLocation location);
@@ -1105,12 +1113,24 @@ bool AsmOperandUsesMemory(const AsmOperand* operand);
 // Goto.
 typedef struct {
   ASTNode base;
-  String* label_name;  // @wire 16
-  ASTNode* label;  // Not owned, set by semantics.   // @wire 17
-  ASTNode* lca;    // Not owned, LCA with label.      // @wire 18
+  String* label_name;    // NULL for computed goto (`goto *expr`). // @wire 16
+  ASTNode* label;        // Not owned, set by semantics.           // @wire 17
+  ASTNode* lca;          // Not owned, LCA with label.             // @wire 18
+  ASTNode* target_expr;  // Non-NULL for computed goto (`goto *expr`). // @wire 19
 } GotoStatementASTNode;
 
 ASTNode* NewGotoStatementASTNode(String* label_name, SourceLocation location);
+ASTNode* NewComputedGotoStatementASTNode(ASTNode* target_expr,
+                                         SourceLocation location);
+
+// GNU address-of-label expression (`&&label`).
+typedef struct {
+  ASTNode base;
+  String* label_name;  // @wire 16
+  ASTNode* label;      // Not owned, set by semantics.   // @wire 17
+} LabelAddressASTNode;
+
+ASTNode* NewLabelAddressASTNode(String* label_name, SourceLocation location);
 
 // AST node for scaling a pointer by the size of its type.
 typedef struct {

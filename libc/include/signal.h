@@ -200,6 +200,7 @@ int pthread_sigmask(int how, const sigset_t* set, sigset_t* oldset);
 int sigprocmask(int how, const sigset_t* set, sigset_t* oldset);
 int sigaction(int signal_number, const struct sigaction* action,
               struct sigaction* old_action);
+int siginterrupt(int signal_number, int flag);
 int sigaltstack(const stack_t* stack, stack_t* old_stack);
 unsigned alarm(unsigned seconds);
 #if defined(__DAVECC_DAVEOS__)

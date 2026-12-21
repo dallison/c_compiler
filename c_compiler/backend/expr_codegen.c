@@ -6129,16 +6129,30 @@ static ASTNode* ASTStripCasts(ASTNode* node) {
 }
 
 static bool ASTSameComparedValue(ASTNode* a, ASTNode* b) {
-  a = ASTStripCasts(a);
-  b = ASTStripCasts(b);
   if (a == NULL || b == NULL) {
     return false;
   }
   if (a == b) {
-    return true;
+    return a->type == NULL || !TypeIsVolatile(a->type);
+  }
+  if (a->type != NULL && b->type != NULL &&
+      (a->type->size != b->type->size ||
+       TypeIsUnsigned(a->type) != TypeIsUnsigned(b->type))) {
+    return false;
   }
   if (a->op == AST_OP(identifier) && b->op == AST_OP(identifier)) {
-    return ((IdentifierASTNode*)a)->symbol == ((IdentifierASTNode*)b)->symbol;
+    Symbol* sa = ((IdentifierASTNode*)a)->symbol;
+    Symbol* sb = ((IdentifierASTNode*)b)->symbol;
+    return sa == sb && sa != NULL &&
+           (sa->type == NULL || !TypeIsVolatile(sa->type));
+  }
+  if (a->op == b->op &&
+      (a->op == AST_OP(cast) || a->op == AST_OP(c2i) || a->op == AST_OP(i2c) ||
+       a->op == AST_OP(s2i) || a->op == AST_OP(i2s) || a->op == AST_OP(c2s) ||
+       a->op == AST_OP(s2c) || a->op == AST_OP(l2i) || a->op == AST_OP(i2l) ||
+       a->op == AST_OP(ll2i) || a->op == AST_OP(i2ll))) {
+    return ASTSameComparedValue(((UnaryASTNode*)a)->sub,
+                                ((UnaryASTNode*)b)->sub);
   }
   return false;
 }
@@ -6259,18 +6273,33 @@ static IRNode* EmitUnsignedRangeCompare(Generator* gen, ASTNode* value_ast,
                                         ASTNode* result_ast, int64_t lo,
                                         uint64_t span) {
   TypeRecord* bool_type = NewTypeRecordWithSize(kTypeBool, kQualPlain);
-  TypeRecord* cmp_type =
-      NewTypeRecordWithSize(kTypeInt | kTypeUnsigned, kQualPlain);
   IRNode* value = GenerateExpression(gen, value_ast);
+  TypeRecord* cmp_type =
+      (value->type != NULL && value->type->size > 4)
+          ? NewTypeRecordWithSize(kTypeLongLong | kTypeUnsigned, kQualPlain)
+          : NewTypeRecordWithSize(kTypeInt | kTypeUnsigned, kQualPlain);
   if (value->type != NULL && value->type->size < cmp_type->size) {
-    value = GenerateZeroExtend(gen, value_ast, value);
+    int diff_bits = (cmp_type->size - value->type->size) * 8;
+    IROpcode ext_op =
+        TypeIsUnsigned(value->type) ? IR_OP(zeroextendi) : IR_OP(signextendi);
+    value = IRSetType(
+        GeneratorEmit(gen, NewIR2(ext_op, value,
+                                  GeneratorGetIntConstant(gen, cmp_type,
+                                                          diff_bits))),
+        cmp_type);
+  } else if (value->type == NULL || !TypeIsUnsigned(value->type) ||
+             value->type->size != cmp_type->size) {
+    // Emit an explicit cast rather than mutating value->type in place so
+    // GVN/memopt/SSA never conflate the signed source with the unsigned view.
+    value = IRSetType(GeneratorEmit(gen, NewIR1(IR_OP(cast), value)), cmp_type);
   }
-  value = IRSetType(value, cmp_type);
-  IRNode* lo_node = GeneratorGetIntConstant(gen, cmp_type, lo);
+  IRNode* diff = value;
+  if (lo != 0) {
+    IRNode* lo_node = GeneratorGetIntConstant(gen, cmp_type, lo);
+    diff = IRSetType(GeneratorEmit(gen, NewIR2(IR_OP(subi), value, lo_node)),
+                     cmp_type);
+  }
   IRNode* span_node = GeneratorGetIntConstant(gen, cmp_type, (int64_t)span);
-  IRNode* diff =
-      IRSetType(GeneratorEmit(gen, NewIR2(IR_OP(subi), value, lo_node)),
-                cmp_type);
   IRNode* cmp =
       IRSetType(GeneratorEmit(gen, NewIR2(IR_OP(cmplei), diff, span_node)),
                 bool_type);
@@ -6281,11 +6310,13 @@ static IRNode* EmitUnsignedRangeCompare(Generator* gen, ASTNode* value_ast,
 }
 
 // Analyze an `&&` chain for a foldable unsigned range.  On success fills the
-// out-params; returns false when the pattern does not apply.
-static bool AnalyzeUnsignedRangeConjunction(ASTNode* node, ASTNode** range_value,
-                                            int64_t* lo, uint64_t* span,
-                                            ASTNode** other_leaves,
-                                            int* other_count) {
+// out-params; returns false when the pattern does not apply.  Range conjuncts
+// must be contiguous so non-range conjuncts are never reordered past them
+// (e.g. `i >= 0 && i < n && arr[i] == 0` must check the range before indexing).
+static bool AnalyzeUnsignedRangeConjunction(
+    ASTNode* node, ASTNode** range_value, int64_t* lo, uint64_t* span,
+    ASTNode** before_leaves, int* before_count, ASTNode** after_leaves,
+    int* after_count) {
   ASTNode* leaves[8];
   int leaf_count = 0;
   CollectLogAndLeaves(node, leaves, &leaf_count, 8);
@@ -6293,58 +6324,86 @@ static bool AnalyzeUnsignedRangeConjunction(ASTNode* node, ASTNode** range_value
     return false;
   }
 
-  ASTNode* value_seen = NULL;
-  bool has_lo = false;
-  bool has_hi = false;
-  int64_t lo_val = 0;
-  int64_t hi_val = 0;
-  int range_leaves = 0;
-  int others = 0;
-
-  for (int i = 0; i < leaf_count; i++) {
-    ASTNode* value = NULL;
-    ASTOpcode op = AST_OP(less);
-    int64_t cst = 0;
-    if (MatchRelationalAgainstConstant(leaves[i], &value, &op, &cst) &&
-        value != NULL && value->type != NULL && TypeIsIntegral(value->type) &&
-        (value_seen == NULL || ASTSameComparedValue(value_seen, value)) &&
-        ApplyRelationalBound(op, cst, &has_lo, &has_hi, &lo_val, &hi_val)) {
-      if (value_seen == NULL) {
-        value_seen = value;
-      }
-      range_leaves++;
+  // Find a contiguous pair of relational bounds on the same pure value.
+  for (int i = 0; i + 1 < leaf_count; i++) {
+    ASTNode* v0 = NULL;
+    ASTNode* v1 = NULL;
+    ASTOpcode op0 = AST_OP(less);
+    ASTOpcode op1 = AST_OP(less);
+    int64_t c0 = 0;
+    int64_t c1 = 0;
+    if (!MatchRelationalAgainstConstant(leaves[i], &v0, &op0, &c0) ||
+        !MatchRelationalAgainstConstant(leaves[i + 1], &v1, &op1, &c1)) {
       continue;
     }
-    if (other_leaves != NULL && others < 8) {
-      other_leaves[others] = leaves[i];
+    if (v0 == NULL || v1 == NULL || v0->type == NULL || v1->type == NULL ||
+        !TypeIsIntegral(v0->type) || !TypeIsIntegral(v1->type) ||
+        TypeIsVolatile(v0->type) || TypeIsVolatile(v1->type) ||
+        TypeIsInt128(v0->type) || TypeIsBitInt(v0->type) ||
+        v0->type->size > 8 || v0->type->size != v1->type->size ||
+        TypeIsUnsigned(v0->type) != TypeIsUnsigned(v1->type) ||
+        !ASTSameComparedValue(v0, v1)) {
+      continue;
     }
-    others++;
+    if (TypeIsUnsigned(v0->type) && (c0 < 0 || c1 < 0)) {
+      continue;
+    }
+    bool has_lo = false;
+    bool has_hi = false;
+    int64_t lo_val = 0;
+    int64_t hi_val = 0;
+    if (!ApplyRelationalBound(op0, c0, &has_lo, &has_hi, &lo_val, &hi_val) ||
+        !ApplyRelationalBound(op1, c1, &has_lo, &has_hi, &lo_val, &hi_val) ||
+        !has_lo || !has_hi || lo_val > hi_val) {
+      continue;
+    }
+    if (v0->type->size <= 4) {
+      if (TypeIsUnsigned(v0->type)) {
+        if (lo_val < 0 || hi_val > (int64_t)UINT32_MAX) {
+          continue;
+        }
+      } else {
+        if (lo_val < INT32_MIN || hi_val > INT32_MAX) {
+          continue;
+        }
+      }
+    }
+    uint64_t span_val = (uint64_t)hi_val - (uint64_t)lo_val;
+    if (v0->type->size <= 4 && span_val > UINT32_MAX) {
+      continue;
+    }
+    int nb = 0;
+    for (int j = 0; j < i; j++) {
+      if (before_leaves != NULL && nb < 8) {
+        before_leaves[nb] = leaves[j];
+      }
+      nb++;
+    }
+    int na = 0;
+    for (int j = i + 2; j < leaf_count; j++) {
+      if (after_leaves != NULL && na < 8) {
+        after_leaves[na] = leaves[j];
+      }
+      na++;
+    }
+    if (range_value != NULL) {
+      *range_value = v0;
+    }
+    if (lo != NULL) {
+      *lo = lo_val;
+    }
+    if (span != NULL) {
+      *span = span_val;
+    }
+    if (before_count != NULL) {
+      *before_count = nb;
+    }
+    if (after_count != NULL) {
+      *after_count = na;
+    }
+    return true;
   }
-
-  if (range_leaves < 2 || !has_lo || !has_hi || lo_val > hi_val ||
-      value_seen == NULL) {
-    return false;
-  }
-  uint64_t span_val = (uint64_t)hi_val - (uint64_t)lo_val;
-  if (span_val > UINT32_MAX) {
-    return false;
-  }
-  if (range_leaves + others != leaf_count) {
-    return false;
-  }
-  if (range_value != NULL) {
-    *range_value = value_seen;
-  }
-  if (lo != NULL) {
-    *lo = lo_val;
-  }
-  if (span != NULL) {
-    *span = span_val;
-  }
-  if (other_count != NULL) {
-    *other_count = others;
-  }
-  return true;
+  return false;
 }
 
 bool ASTLogAndHasFoldableRange(ASTNode* cond) {
@@ -6355,7 +6414,8 @@ bool ASTLogAndHasFoldableRange(ASTNode* cond) {
   if (cond->op != AST_OP(logand)) {
     return false;
   }
-  return AnalyzeUnsignedRangeConjunction(cond, NULL, NULL, NULL, NULL, NULL);
+  return AnalyzeUnsignedRangeConjunction(cond, NULL, NULL, NULL, NULL, NULL,
+                                         NULL, NULL);
 }
 
 // Fold `x >= lo && x <= hi` (and open/closed variants, possibly mixed with
@@ -6370,28 +6430,31 @@ static IRNode* TryFoldUnsignedRangeConjunction(Generator* gen,
   ASTNode* range_value = NULL;
   int64_t lo = 0;
   uint64_t span = 0;
-  ASTNode* other_leaves[8];
-  int other_count = 0;
+  ASTNode* before_leaves[8];
+  ASTNode* after_leaves[8];
+  int before_count = 0;
+  int after_count = 0;
   if (!AnalyzeUnsignedRangeConjunction((ASTNode*)node, &range_value, &lo, &span,
-                                       other_leaves, &other_count)) {
+                                       before_leaves, &before_count,
+                                       after_leaves, &after_count)) {
     return NULL;
   }
 
-  // Pure range, or `other && … && range` with short-circuit on the others.
-  if (other_count == 0) {
+  // Pure range: emit directly without temporary or branches.
+  if (before_count == 0 && after_count == 0) {
     return EmitUnsignedRangeCompare(gen, range_value, (ASTNode*)node, lo, span);
   }
 
-  // Emit: other1 && other2 && … && range_compare, using short-circuit for
-  // the non-range conjuncts so side effects stay ordered.
+  // Emit before_leaves && range_compare && after_leaves in original
+  // left-to-right short-circuit order.
   TypeRecord* bool_type = NewTypeRecordWithSize(kTypeBool, kQualPlain);
   Symbol* result = SyntaxNewTemporary(gen->syntax, bool_type);
   IRNode* result_var = GeneratorGetVariable(gen, result);
   IROpcode store_op = GetStoreOpcodeForType(bool_type);
   IRNode* end_label = NewIR(IR_OP(label));
 
-  for (int i = 0; i < other_count; i++) {
-    IRNode* cond = GenerateExpression(gen, other_leaves[i]);
+  for (int i = 0; i < before_count; i++) {
+    IRNode* cond = GenerateExpression(gen, before_leaves[i]);
     IRNode* cond_bool = GenerateBooleanValue(gen, cond);
     IRNode* store =
         GeneratorEmit(gen, NewIR2(store_op, result_var, cond_bool));
@@ -6402,10 +6465,25 @@ static IRNode* TryFoldUnsignedRangeConjunction(Generator* gen,
 
   IRNode* range_cmp =
       EmitUnsignedRangeCompare(gen, range_value, NULL, lo, span);
-  IRNode* store =
+  IRNode* range_store =
       GeneratorEmit(gen, NewIR2(store_op, result_var, range_cmp));
-  IRSetType(store, bool_type);
-  IRSetVarDef(store, result);
+  IRSetType(range_store, bool_type);
+  IRSetVarDef(range_store, result);
+  if (after_count > 0) {
+    GeneratorEmit(gen, NewIR2(IR_OP(bfalse), range_cmp, end_label));
+  }
+
+  for (int i = 0; i < after_count; i++) {
+    IRNode* cond = GenerateExpression(gen, after_leaves[i]);
+    IRNode* cond_bool = GenerateBooleanValue(gen, cond);
+    IRNode* store =
+        GeneratorEmit(gen, NewIR2(store_op, result_var, cond_bool));
+    IRSetType(store, bool_type);
+    IRSetVarDef(store, result);
+    if (i + 1 < after_count) {
+      GeneratorEmit(gen, NewIR2(IR_OP(bfalse), cond, end_label));
+    }
+  }
 
   GeneratorEmit(gen, end_label);
   IRNode* value = IRSetType(
@@ -7157,6 +7235,87 @@ static IRNode* GenerateBuiltinAtomic(Generator* gen, VectorASTNode* node,
   result = GeneratorEmit(gen, result);
   CheckForVarDef(result, &node->base);
   return IRSetType(result, node->base.type);
+}
+
+// Lower __atomic_fetch_{and,or,xor} to a compare-exchange loop so every
+// atomic target can implement the GCC bitwise fetch builtins.
+static IRNode* GenerateBuiltinAtomicFetchBitwise(Generator* gen,
+                                                 VectorASTNode* node,
+                                                 IROpcode bitop) {
+  TypeRecord* value_type = node->base.type;
+  TypeRecord* int_type = NewTypeRecordWithSize(kTypeInt, kQualPlain);
+  IRNode* ptr = GenerateExpression(gen, node->children->value.p[0]);
+  IRNode* operand = GenerateExpression(gen, node->children->value.p[1]);
+  IRNode* order;
+  if (node->children->length > 2) {
+    order = GenerateExpression(gen, node->children->value.p[2]);
+    if (!IRIsConst(order)) {
+      order = GeneratorGetIntConstant(gen, int_type, 5);
+    }
+  } else {
+    order = GeneratorGetIntConstant(gen, int_type, 5);
+  }
+
+  ASTNode* ptr_node = node->children->value.p[0];
+  IRNode* ptr_addr = GeneratorSpillValueToTemp(gen, ptr, ptr_node->type);
+  IRNode* operand_addr =
+      GeneratorSpillValueToTemp(gen, operand, value_type);
+
+  Symbol* expected_sym = SyntaxNewTemporary(gen->syntax, value_type);
+  expected_sym->flags.address_taken = true;
+  IRNode* expected_var = GeneratorGetVariable(gen, expected_sym);
+  IRNode* expected_addr = IRSetType(
+      GeneratorEmit(gen, NewIR1(IR_OP(addressof), expected_var)),
+      NewPointerTo(kQualPlain, value_type));
+
+  IRNode* load_ptr =
+      GeneratorReloadSpilledValue(gen, ptr_addr, ptr_node->type);
+  IRNode* load = NewIR(IR_OP(atomic_load));
+  IRAddInput(load, load_ptr, true);
+  IRAddInput(load, order, false);
+  load = IRSetType(GeneratorEmit(gen, load), value_type);
+  GeneratorEmit(gen, NewIR2(GetStoreOpcodeForType(value_type), expected_addr,
+                            load));
+
+  IRNode* loop = NewIR(IR_OP(label));
+  GeneratorEmit(gen, loop);
+
+  IRNode* expected_addr_reload = IRSetType(
+      GeneratorEmit(gen, NewIR1(IR_OP(addressof), expected_var)),
+      expected_addr->type);
+  IRNode* old = IRSetType(
+      GeneratorEmit(gen, NewIR1(GetLoadOpcodeForType(value_type),
+                                expected_addr_reload)),
+      value_type);
+  IRNode* operand_reload =
+      GeneratorReloadSpilledValue(gen, operand_addr, value_type);
+  IRNode* desired =
+      IRSetType(GeneratorEmit(gen, NewIR2(bitop, old, operand_reload)),
+                value_type);
+
+  IRNode* cas_ptr =
+      GeneratorReloadSpilledValue(gen, ptr_addr, ptr_node->type);
+  IRNode* cas_expected = IRSetType(
+      GeneratorEmit(gen, NewIR1(IR_OP(addressof), expected_var)),
+      expected_addr->type);
+  IRNode* cas = NewIR(IR_OP(atomic_compare_exchange_n));
+  IRAddInput(cas, cas_ptr, true);
+  IRAddInput(cas, cas_expected, false);
+  IRAddInput(cas, desired, false);
+  IRAddInput(cas, GeneratorGetIntConstant(gen, int_type, 1), false);
+  IRAddInput(cas, order, false);
+  IRAddInput(cas, GeneratorGetIntConstant(gen, int_type, 0), false);
+  cas = IRSetType(GeneratorEmit(gen, cas),
+                  NewTypeRecordWithSize(kTypeBool, kQualPlain));
+  GeneratorEmit(gen, NewIR2(IR_OP(bfalse), cas, loop));
+
+  IRNode* result_addr = IRSetType(
+      GeneratorEmit(gen, NewIR1(IR_OP(addressof), expected_var)),
+      expected_addr->type);
+  IRNode* result = IRSetType(
+      GeneratorEmit(gen, NewIR1(GetLoadOpcodeForType(value_type), result_addr)),
+      value_type);
+  return result;
 }
 
 static IRNode* GenerateBuiltinAtomicCompareExchange(Generator* gen,
@@ -8339,6 +8498,21 @@ IRNode* GenerateExpression(Generator* gen, ASTNode* node) {
       result = GenerateAddressOf(gen, unary_node);
       break;
 
+    case AST_OP(label_address): {
+      LabelAddressASTNode* la = (LabelAddressASTNode*)node;
+      LabelASTNode* lbl = (LabelASTNode*)la->label;
+      assert(lbl != NULL && lbl->address_symbol != NULL);
+      if (lbl->label == NULL) {
+        lbl->label = lbl->named ? NewIRNamedLabel(lbl->name.value)
+                                : NewIR(IR_OP(label));
+      }
+      GeneratorRecordAddressTakenLabel(gen, lbl->label, lbl->address_symbol);
+      IRNode* var = GeneratorGetVariable(gen, lbl->address_symbol);
+      result = IRSetType(GeneratorEmit(gen, NewIR1(IR_OP(addressof), var)),
+                         node->type);
+      break;
+    }
+
     case AST_OP(dot):
     case AST_OP(arrow):
       result = GenerateMemberReference(gen, binary_node);
@@ -8478,6 +8652,18 @@ IRNode* GenerateExpression(Generator* gen, ASTNode* node) {
 
     case AST_OP(builtin_atomic_fetch_sub):
       result = GenerateBuiltinAtomic(gen, vector_node, IR_OP(atomic_fetch_sub));
+      break;
+
+    case AST_OP(builtin_atomic_fetch_and):
+      result = GenerateBuiltinAtomicFetchBitwise(gen, vector_node, IR_OP(andi));
+      break;
+
+    case AST_OP(builtin_atomic_fetch_or):
+      result = GenerateBuiltinAtomicFetchBitwise(gen, vector_node, IR_OP(ori));
+      break;
+
+    case AST_OP(builtin_atomic_fetch_xor):
+      result = GenerateBuiltinAtomicFetchBitwise(gen, vector_node, IR_OP(xori));
       break;
 
     case AST_OP(builtin_atomic_add_fetch):

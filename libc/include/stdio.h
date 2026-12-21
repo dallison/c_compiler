@@ -50,6 +50,15 @@ typedef int ssize_t;
 #define __SSIZE_T
 #endif
 
+#ifndef __OFF_T
+#define __OFF_T
+#if defined(__DAVECC_NATIVE_DARWIN__)
+typedef long long off_t;
+#else
+typedef long off_t;
+#endif
+#endif
+
 #ifndef __mode_t
 #define __mode_t
 #if defined(__6502__)
@@ -204,8 +213,10 @@ size_t fwrite(const void * restrict ptr, size_t size, size_t nmemb,
 FILE * restrict stream);
 int fgetpos(FILE * restrict stream, fpos_t * restrict pos);
 int fseek(FILE *stream, long int offset, int whence);
+int fseeko(FILE *stream, off_t offset, int whence);
 int fsetpos(FILE *stream, const fpos_t *pos);
 long int ftell(FILE *stream);
+off_t ftello(FILE *stream);
 void rewind(FILE *stream);
 void clearerr(FILE *stream);
 int feof(FILE *stream);

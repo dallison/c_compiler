@@ -34,8 +34,15 @@
 #include <sys/wait.h>
 #include <syscall.h>
 #include <termios.h>
+#include <sys/times.h>
 #include <time.h>
 #include <unistd.h>
+#include <fcntl.h>
+#include <langinfo.h>
+#include <limits.h>
+#include <pwd.h>
+#include <sys/random.h>
+#include <sys/uio.h>
 
 #if defined(__DAVECC_DAVEOS__)
 
@@ -1682,6 +1689,31 @@ int tcsetattr(int fd, int actions, const struct termios* termios_p) {
   return DaveosIoctl(fd, request, (void*)termios_p);
 }
 
+int tcdrain(int fd) {
+  return DaveosIoctl(fd, DAVEOS_TCSBRK, (void*)1);
+}
+
+int tcsendbreak(int fd, int duration) {
+  (void)duration;
+  return DaveosIoctl(fd, DAVEOS_TCSBRK, (void*)0);
+}
+
+int tcflow(int fd, int action) {
+  if (action < TCOOFF || action > TCION) {
+    errno = EINVAL;
+    return -1;
+  }
+  return DaveosIoctl(fd, DAVEOS_TCXONC, (void*)(uintptr_t)action);
+}
+
+int tcflush(int fd, int queue) {
+  if (queue != TCIFLUSH && queue != TCOFLUSH && queue != TCIOFLUSH) {
+    errno = EINVAL;
+    return -1;
+  }
+  return DaveosIoctl(fd, DAVEOS_TCFLSH, (void*)(uintptr_t)queue);
+}
+
 int fsync(int fd) { return Fail(syscall(SYS_fsync, fd)); }
 
 int fdatasync(int fd) { return Fail(syscall(SYS_fdatasync, fd)); }
@@ -1752,6 +1784,327 @@ char* getpass(const char* prompt) {
     close(fd);
   }
   return buf;
+}
+
+int dup3(int oldfd, int newfd, int flags) {
+  return Fail(syscall(SYS_dup3, (long)oldfd, (long)newfd, (long)flags));
+}
+
+pid_t wait(int* status) { return waitpid(-1, status, 0); }
+
+pid_t wait4(pid_t pid, int* status, int options, struct rusage* rusage) {
+  long result =
+      syscall(SYS_wait4, (long)pid, status, (long)options, rusage);
+  return (pid_t)FailLong(result);
+}
+
+pid_t wait3(int* status, int options, struct rusage* rusage) {
+  return wait4(-1, status, options, rusage);
+}
+
+pid_t getsid(pid_t pid) {
+  return (pid_t)FailErrno(syscall(SYS_getsid, (long)pid));
+}
+
+int getrusage(int who, struct rusage* usage) {
+  return Fail(syscall(SYS_getrusage, (long)who, usage));
+}
+
+ssize_t getrandom(void* buf, size_t buflen, unsigned int flags) {
+  return (ssize_t)FailLong(syscall(SYS_getrandom, buf, buflen, flags));
+}
+
+int getentropy(void* buf, size_t buflen) {
+  if (buflen > 256) {
+    errno = EIO;
+    return -1;
+  }
+  ssize_t n = getrandom(buf, buflen, 0);
+  if (n < 0) return -1;
+  if ((size_t)n != buflen) {
+    errno = EIO;
+    return -1;
+  }
+  return 0;
+}
+
+int getresuid(uid_t* ruid, uid_t* euid, uid_t* suid) {
+  return Fail(syscall(SYS_getresuid, ruid, euid, suid));
+}
+
+int getresgid(gid_t* rgid, gid_t* egid, gid_t* sgid) {
+  return Fail(syscall(SYS_getresgid, rgid, egid, sgid));
+}
+
+int sethostname(const char* name, size_t len) {
+  return Fail(syscall(SYS_sethostname, name, len));
+}
+
+int killpg(pid_t pgrp, int sig) {
+  if (pgrp < 0) {
+    errno = EINVAL;
+    return -1;
+  }
+  return kill(pgrp == 0 ? 0 : -pgrp, sig);
+}
+
+int nice(int incr) {
+  int cur = getpriority(PRIO_PROCESS, 0);
+  if (cur == -1 && errno != 0) {
+    /* getpriority can return -1 as a valid nice value. */
+  }
+  errno = 0;
+  cur = getpriority(PRIO_PROCESS, 0);
+  if (setpriority(PRIO_PROCESS, 0, cur + incr) != 0) {
+    return -1;
+  }
+  return getpriority(PRIO_PROCESS, 0);
+}
+
+char* getlogin(void) {
+  static char name[32];
+  if (getlogin_r(name, sizeof(name)) != 0) {
+    return NULL;
+  }
+  return name;
+}
+
+int getlogin_r(char* buf, size_t bufsize) {
+  struct passwd* pw = getpwuid(getuid());
+  if (pw == NULL || pw->pw_name == NULL) {
+    errno = ENOENT;
+    return -1;
+  }
+  size_t n = strlen(pw->pw_name);
+  if (n + 1 > bufsize) {
+    errno = ERANGE;
+    return -1;
+  }
+  memcpy(buf, pw->pw_name, n + 1);
+  return 0;
+}
+
+char* ctermid(char* s) {
+  static char buf[L_ctermid];
+  if (s == NULL) s = buf;
+  strcpy(s, "/dev/tty");
+  return s;
+}
+
+long pathconf(const char* path, int name) {
+  if (path == NULL) {
+    errno = EINVAL;
+    return -1;
+  }
+  struct stat st;
+  if (stat(path, &st) != 0) return -1;
+  return fpathconf(-1, name);
+}
+
+long fpathconf(int fd, int name) {
+  (void)fd;
+  switch (name) {
+    case _PC_LINK_MAX:
+      return 127;
+    case _PC_MAX_CANON:
+      return 255;
+    case _PC_MAX_INPUT:
+      return 255;
+    case _PC_NAME_MAX:
+      return NAME_MAX;
+    case _PC_PATH_MAX:
+      return PATH_MAX;
+    case _PC_PIPE_BUF:
+      return 4096;
+    case _PC_CHOWN_RESTRICTED:
+      return 1;
+    case _PC_NO_TRUNC:
+      return 1;
+    case _PC_VDISABLE:
+      return 0;
+    case _PC_SYNC_IO:
+    case _PC_ASYNC_IO:
+    case _PC_PRIO_IO:
+      return -1;
+    case _PC_FILESIZEBITS:
+      return 64;
+    default:
+      errno = EINVAL;
+      return -1;
+  }
+}
+
+int lockf(int fd, int cmd, off_t len) {
+  struct flock fl;
+  memset(&fl, 0, sizeof(fl));
+  fl.l_whence = SEEK_CUR;
+  fl.l_start = 0;
+  fl.l_len = len;
+  switch (cmd) {
+    case F_ULOCK:
+      fl.l_type = F_UNLCK;
+      return fcntl(fd, F_SETLK, &fl);
+    case F_LOCK:
+      fl.l_type = F_WRLCK;
+      return fcntl(fd, F_SETLKW, &fl);
+    case F_TLOCK:
+      fl.l_type = F_WRLCK;
+      return fcntl(fd, F_SETLK, &fl);
+    case F_TEST: {
+      fl.l_type = F_WRLCK;
+      if (fcntl(fd, F_GETLK, &fl) != 0) return -1;
+      if (fl.l_type == F_UNLCK) return 0;
+      errno = EAGAIN;
+      return -1;
+    }
+    default:
+      errno = EINVAL;
+      return -1;
+  }
+}
+
+ssize_t preadv(int fd, const struct iovec* iov, int iovcnt, off_t offset) {
+  return (ssize_t)FailLong(
+      syscall(SYS_preadv, (long)fd, iov, (long)iovcnt, (long)offset));
+}
+
+ssize_t pwritev(int fd, const struct iovec* iov, int iovcnt, off_t offset) {
+  return (ssize_t)FailLong(
+      syscall(SYS_pwritev, (long)fd, iov, (long)iovcnt, (long)offset));
+}
+
+int siginterrupt(int signal_number, int flag) {
+  struct sigaction sa;
+  if (sigaction(signal_number, NULL, &sa) != 0) return -1;
+  if (flag) {
+    sa.sa_flags &= ~SA_RESTART;
+  } else {
+    sa.sa_flags |= SA_RESTART;
+  }
+  return sigaction(signal_number, &sa, NULL);
+}
+
+char* nl_langinfo(nl_item item) {
+  switch (item) {
+    case CODESET:
+      return (char*)"UTF-8";
+    case RADIXCHAR:
+      return (char*)".";
+    case THOUSEP:
+      return (char*)"";
+    case YESEXPR:
+      return (char*)"^[yY]";
+    case NOEXPR:
+      return (char*)"^[nN]";
+    case D_T_FMT:
+      return (char*)"%a %b %e %H:%M:%S %Y";
+    case D_FMT:
+      return (char*)"%m/%d/%y";
+    case T_FMT:
+      return (char*)"%H:%M:%S";
+    case T_FMT_AMPM:
+      return (char*)"%I:%M:%S %p";
+    case AM_STR:
+      return (char*)"AM";
+    case PM_STR:
+      return (char*)"PM";
+    case DAY_1:
+      return (char*)"Sunday";
+    case DAY_2:
+      return (char*)"Monday";
+    case DAY_3:
+      return (char*)"Tuesday";
+    case DAY_4:
+      return (char*)"Wednesday";
+    case DAY_5:
+      return (char*)"Thursday";
+    case DAY_6:
+      return (char*)"Friday";
+    case DAY_7:
+      return (char*)"Saturday";
+    case ABDAY_1:
+      return (char*)"Sun";
+    case ABDAY_2:
+      return (char*)"Mon";
+    case ABDAY_3:
+      return (char*)"Tue";
+    case ABDAY_4:
+      return (char*)"Wed";
+    case ABDAY_5:
+      return (char*)"Thu";
+    case ABDAY_6:
+      return (char*)"Fri";
+    case ABDAY_7:
+      return (char*)"Sat";
+    case MON_1:
+      return (char*)"January";
+    case MON_2:
+      return (char*)"February";
+    case MON_3:
+      return (char*)"March";
+    case MON_4:
+      return (char*)"April";
+    case MON_5:
+      return (char*)"May";
+    case MON_6:
+      return (char*)"June";
+    case MON_7:
+      return (char*)"July";
+    case MON_8:
+      return (char*)"August";
+    case MON_9:
+      return (char*)"September";
+    case MON_10:
+      return (char*)"October";
+    case MON_11:
+      return (char*)"November";
+    case MON_12:
+      return (char*)"December";
+    case ABMON_1:
+      return (char*)"Jan";
+    case ABMON_2:
+      return (char*)"Feb";
+    case ABMON_3:
+      return (char*)"Mar";
+    case ABMON_4:
+      return (char*)"Apr";
+    case ABMON_5:
+      return (char*)"May";
+    case ABMON_6:
+      return (char*)"Jun";
+    case ABMON_7:
+      return (char*)"Jul";
+    case ABMON_8:
+      return (char*)"Aug";
+    case ABMON_9:
+      return (char*)"Sep";
+    case ABMON_10:
+      return (char*)"Oct";
+    case ABMON_11:
+      return (char*)"Nov";
+    case ABMON_12:
+      return (char*)"Dec";
+    case CRNCYSTR:
+      return (char*)"";
+    default:
+      return (char*)"";
+  }
+}
+
+clock_t times(struct tms* buf) {
+  struct timespec ts;
+  if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
+    return (clock_t)-1;
+  }
+  clock_t ticks = (clock_t)(ts.tv_sec * CLOCKS_PER_SEC +
+                            ts.tv_nsec / (1000000000 / CLOCKS_PER_SEC));
+  if (buf != NULL) {
+    buf->tms_utime = ticks;
+    buf->tms_stime = 0;
+    buf->tms_cutime = 0;
+    buf->tms_cstime = 0;
+  }
+  return ticks;
 }
 
 #endif /* __DAVECC_DAVEOS__ */

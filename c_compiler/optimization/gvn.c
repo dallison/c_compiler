@@ -488,6 +488,11 @@ static uint64_t CalculateInstructionKey(ValueSet* set, IRNode* inst,
 
   if (inst->opcode == IR_OP(cast)) {
     key ^= CastResultTypeKey(inst->type);
+  } else if (inst->type != NULL && TypeIsIntegral(inst->type)) {
+    key ^= ((uint64_t)(uint32_t)inst->type->size << 58);
+    if (TypeIsUnsigned(inst->type)) {
+      key ^= UINT64_C(0x9e3779b97f4a7c15);
+    }
   }
 
   return key;
@@ -737,6 +742,14 @@ static void DoLocalValueNumbering(Generator* gen, BlockLayout* layout,
           // Defense in depth: cast keys already mix the result type, so
           // distinct targets should not collide.  Still refuse a rewrite if
           // they do, so signedness/TBAA cannot be lost through a shared VN.
+        } else if (inst->type != NULL && prev_inst->type != NULL &&
+                   TypeIsIntegral(inst->type) &&
+                   TypeIsIntegral(prev_inst->type) &&
+                   (inst->type->size != prev_inst->type->size ||
+                    TypeIsUnsigned(inst->type) !=
+                        TypeIsUnsigned(prev_inst->type))) {
+          // Never conflate integral expressions of differing width or
+          // signedness; downstream comparisons read signedness from node->type.
         } else if (IsConstOffsetAdda(inst) &&
                    HasCallBetweenDominatorAndUse(gen, layout, prev_inst, inst)) {
           // Refresh the entry to the post-call adda so subsequent call-free

@@ -330,6 +330,8 @@ void TargetGeneratorInit(TargetGenerator* target, Generator* gen, TargetVirtuals
   target->symbol_index_count = 0;
   VectorInit(&target->fixups);
   VectorInit(&target->exception_edges);
+  VectorInit(&target->indirect_jump_targets);
+  VectorInit(&target->indirect_jump_symbols);
   target->debug_labels = NULL;
   target->frame_pointer = NULL;
   target->stack_pointer = NULL;
@@ -416,6 +418,8 @@ void TargetGeneratorDestruct(TargetGenerator* gen) {
   // no nested allocations); free them together with the vector backing.
   VectorDestructWithContents(&gen->fixups, NULL, /*free_element=*/true);
   VectorDestructWithContents(&gen->exception_edges, NULL, /*free_element=*/true);
+  VectorDestruct(&gen->indirect_jump_targets);
+  VectorDestruct(&gen->indirect_jump_symbols);
   if (gen->debug_labels != NULL) {
     HashMapDestruct(gen->debug_labels);
     free(gen->debug_labels);
@@ -442,6 +446,36 @@ void TargetRecordExceptionEdge(TargetGenerator* gen,
   edge->try_end = try_end;
   edge->catch_label = catch_label;
   VectorAppend(&gen->exception_edges, edge);
+}
+
+void TargetRecordIndirectJumpTarget(TargetGenerator* gen,
+                                    TargetInstruction* label,
+                                    Symbol* symbol) {
+  if (gen == NULL || label == NULL || symbol == NULL) {
+    return;
+  }
+  for (size_t i = 0; i < gen->indirect_jump_targets.length; i++) {
+    if (gen->indirect_jump_targets.value.p[i] == label) {
+      gen->indirect_jump_symbols.value.p[i] = symbol;
+      return;
+    }
+  }
+  VectorAppend(&gen->indirect_jump_targets, label);
+  VectorAppend(&gen->indirect_jump_symbols, symbol);
+}
+
+Symbol* TargetIndirectJumpSymbol(TargetGenerator* gen,
+                                 TargetInstruction* label) {
+  if (gen == NULL || label == NULL ||
+      gen->indirect_jump_targets.length == 0) {
+    return NULL;
+  }
+  for (size_t i = 0; i < gen->indirect_jump_targets.length; i++) {
+    if (gen->indirect_jump_targets.value.p[i] == label) {
+      return gen->indirect_jump_symbols.value.p[i];
+    }
+  }
+  return NULL;
 }
 
 TargetInstruction* TargetFirstInstruction(TargetGenerator* target) {

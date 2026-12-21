@@ -266,6 +266,9 @@ long daveos_clone(unsigned long flags, void* child_stack, int* parent_tid,
 #define DAVEOS_TCSETS 0x5402
 #define DAVEOS_TCSETSW 0x5403
 #define DAVEOS_TCSETSF 0x5404
+#define DAVEOS_TCSBRK 0x5409
+#define DAVEOS_TCXONC 0x540A
+#define DAVEOS_TCFLSH 0x540B
 /* pty master only: slave index (TIOCGPTN) and slave lock (TIOCSPTLCK). */
 #define DAVEOS_TIOCGPTN 0x80045430UL
 #define DAVEOS_TIOCSPTLCK 0x40045431UL

@@ -1,6 +1,8 @@
 #include <termcap.h>
+#include <term.h>
 
 #include <fcntl.h>
+#include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
 #include <termios.h>
@@ -471,15 +473,15 @@ static int looks_like_entry(const char* s) {
   return strchr(s, ':') != NULL;
 }
 
-static void set_ospeed(void) {
+static void set_ospeed_fd(int fd) {
   struct termios tio;
   speed_t speed;
 
   ospeed = 0;
-  if (!isatty(1)) {
+  if (fd < 0 || !isatty(fd)) {
     return;
   }
-  if (tcgetattr(1, &tio) != 0) {
+  if (tcgetattr(fd, &tio) != 0) {
     return;
   }
   speed = cfgetospeed(&tio);
@@ -501,6 +503,10 @@ static void set_ospeed(void) {
   } else if (speed > 0) {
     ospeed = 8;
   }
+}
+
+static void set_ospeed(void) {
+  set_ospeed_fd(1);
 }
 
 static void set_pad_vars(void) {
@@ -532,6 +538,8 @@ static void set_pad_vars(void) {
 int tgetent(char* bp, const char* name) {
   const char* termcap;
   const char* term;
+  char term_buf[128];
+  char termcap_env[kEntryMax];
   char* file = NULL;
   int found = 0;
   int opened = 0;
@@ -542,6 +550,14 @@ int tgetent(char* bp, const char* name) {
   term = name;
   if (term == NULL || term[0] == '\0') {
     term = getenv("TERM");
+    if (term != NULL && term[0] != '\0') {
+      /* getenv's pointer may be overwritten by the next call. */
+      if (strlen(term) >= sizeof(term_buf)) {
+        return 0;
+      }
+      strcpy(term_buf, term);
+      term = term_buf;
+    }
   }
   if (term == NULL || term[0] == '\0') {
     return 0;
@@ -550,6 +566,11 @@ int tgetent(char* bp, const char* name) {
   termcap_entry[0] = '\0';
   termcap = getenv("TERMCAP");
   if (termcap != NULL && termcap[0] != '\0') {
+    if (strlen(termcap) >= sizeof(termcap_env)) {
+      return 0;
+    }
+    strcpy(termcap_env, termcap);
+    termcap = termcap_env;
     if (termcap[0] == '/') {
       file = read_file(termcap, NULL);
       if (file == NULL) {
@@ -810,4 +831,502 @@ int tputs(const char* str, int affcnt, int (*outc)(int)) {
     outc((unsigned char)*str++);
   }
   return put_pad_chars(pad * 10 + frac, affcnt, outc);
+}
+
+/* Terminfo names used by applications, and the termcap ids that store
+ * them.  A name may be listed twice when either id is acceptable. */
+struct TiName {
+  const char* name;
+  char id[2];
+  char kind;
+};
+
+static const struct TiName k_ti_names[] = {
+    {"am", {'a', 'm'}, 'f'},    {"bs", {'b', 's'}, 'f'},
+    {"km", {'k', 'm'}, 'f'},    {"mi", {'m', 'i'}, 'f'},
+    {"ms", {'m', 's'}, 'f'},    {"xn", {'x', 'n'}, 'f'},
+    {"cols", {'c', 'o'}, 'n'},  {"it", {'i', 't'}, 'n'},
+    {"lines", {'l', 'i'}, 'n'}, {"colors", {'C', 'o'}, 'n'},
+    {"pairs", {'p', 'a'}, 'n'}, {"bel", {'b', 'l'}, 's'},
+    {"blink", {'m', 'b'}, 's'}, {"bold", {'m', 'd'}, 's'},
+    {"civis", {'v', 'i'}, 's'}, {"clear", {'c', 'l'}, 's'},
+    {"cnorm", {'v', 'e'}, 's'}, {"cr", {'c', 'r'}, 's'},
+    {"csr", {'c', 's'}, 's'},   {"cub", {'L', 'E'}, 's'},
+    {"cub1", {'l', 'e'}, 's'},  {"cud", {'D', 'O'}, 's'},
+    {"cud1", {'d', 'o'}, 's'},  {"cuf", {'R', 'I'}, 's'},
+    {"cuf1", {'n', 'd'}, 's'},  {"cup", {'c', 'm'}, 's'},
+    {"cuu", {'U', 'P'}, 's'},   {"cuu1", {'u', 'p'}, 's'},
+    {"cvvis", {'v', 's'}, 's'}, {"dch", {'D', 'C'}, 's'},
+    {"dch1", {'d', 'c'}, 's'},  {"dl", {'D', 'L'}, 's'},
+    {"dl1", {'d', 'l'}, 's'},   {"ech", {'e', 'c'}, 's'},
+    {"ed", {'c', 'd'}, 's'},    {"el", {'c', 'e'}, 's'},
+    {"el1", {'c', 'b'}, 's'},   {"flash", {'v', 'b'}, 's'},
+    {"home", {'h', 'o'}, 's'},  {"hpa", {'c', 'h'}, 's'},
+    {"ich", {'I', 'C'}, 's'},   {"ich1", {'i', 'c'}, 's'},
+    {"il", {'A', 'L'}, 's'},    {"il1", {'a', 'l'}, 's'},
+    {"ind", {'s', 'f'}, 's'},   {"indn", {'S', 'F'}, 's'},
+    {"kbs", {'k', 'b'}, 's'},   {"kcub1", {'k', 'l'}, 's'},
+    {"kcud1", {'k', 'd'}, 's'}, {"kcuf1", {'k', 'r'}, 's'},
+    {"kcuu1", {'k', 'u'}, 's'}, {"kdch1", {'k', 'D'}, 's'},
+    {"kend", {'@', '7'}, 's'},  {"kend", {'k', 'H'}, 's'},
+    {"kf1", {'k', '1'}, 's'},   {"kf2", {'k', '2'}, 's'},
+    {"kf3", {'k', '3'}, 's'},   {"kf4", {'k', '4'}, 's'},
+    {"kf5", {'k', '5'}, 's'},   {"kf6", {'k', '6'}, 's'},
+    {"kf7", {'k', '7'}, 's'},   {"kf8", {'k', '8'}, 's'},
+    {"kf9", {'k', '9'}, 's'},   {"kf10", {'k', ';'}, 's'},
+    {"kf11", {'F', '1'}, 's'},  {"kf12", {'F', '2'}, 's'},
+    {"khome", {'k', 'h'}, 's'}, {"kich1", {'k', 'I'}, 's'},
+    {"knp", {'k', 'N'}, 's'},   {"kpp", {'k', 'P'}, 's'},
+    {"pad", {'p', 'c'}, 's'},   {"rev", {'m', 'r'}, 's'},
+    {"ri", {'s', 'r'}, 's'},    {"rin", {'S', 'R'}, 's'},
+    {"rmcup", {'t', 'e'}, 's'}, {"rmir", {'e', 'i'}, 's'},
+    {"rmkx", {'k', 'e'}, 's'},  {"rmso", {'s', 'e'}, 's'},
+    {"rmul", {'u', 'e'}, 's'},  {"setab", {'A', 'B'}, 's'},
+    {"setaf", {'A', 'F'}, 's'}, {"sgr0", {'m', 'e'}, 's'},
+    {"smcup", {'t', 'i'}, 's'}, {"smir", {'i', 'm'}, 's'},
+    {"smkx", {'k', 's'}, 's'},  {"smso", {'s', 'o'}, 's'},
+    {"smul", {'u', 's'}, 's'},  {"vpa", {'c', 'v'}, 's'},
+    {"op", {'o', 'p'}, 's'},
+};
+
+enum { kTiArena = 4096, kTparmMax = 512 };
+
+static int terminfo_ready;
+static char ti_arena[kTiArena];
+static size_t ti_used;
+
+static void setupterm_fail(int code) {
+  const char* msg = "setupterm: unknown error\n";
+  if (code == 0) {
+    msg = "setupterm: could not find terminal\n";
+  } else if (code == -1) {
+    msg = "setupterm: could not find terminfo database\n";
+  }
+  write(2, msg, strlen(msg));
+  _exit(1);
+}
+
+int setupterm(char* term, int fildes, int* errret) {
+  char buf[kEntryMax];
+  int rc = tgetent(buf, term);
+
+  terminfo_ready = 0;
+  ti_used = 0;
+  if (rc != 1) {
+    if (errret != NULL) {
+      *errret = rc;
+    } else {
+      setupterm_fail(rc);
+    }
+    return ERR;
+  }
+  if (fildes >= 0) {
+    set_ospeed_fd(fildes);
+  }
+  terminfo_ready = 1;
+  if (errret != NULL) {
+    *errret = 1;
+  }
+  return OK;
+}
+
+static const struct TiName* ti_find(const char* name, char kind) {
+  size_t i;
+  if (name == NULL) {
+    return NULL;
+  }
+  for (i = 0; i < sizeof(k_ti_names) / sizeof(k_ti_names[0]); i++) {
+    if (k_ti_names[i].kind == kind && strcmp(k_ti_names[i].name, name) == 0) {
+      return &k_ti_names[i];
+    }
+  }
+  return NULL;
+}
+
+static const char* ti_present(const struct TiName* cap) {
+  char id[3];
+  const char* field;
+
+  id[0] = cap->id[0];
+  id[1] = cap->id[1];
+  id[2] = '\0';
+  field = find_cap(termcap_entry, id);
+  if (field == NULL || cap_cancelled(field)) {
+    return NULL;
+  }
+  return field;
+}
+
+int tigetflag(char* capname) {
+  size_t i;
+  int known = 0;
+
+  if (!terminfo_ready || capname == NULL) {
+    return -1;
+  }
+  for (i = 0; i < sizeof(k_ti_names) / sizeof(k_ti_names[0]); i++) {
+    if (k_ti_names[i].kind != 'f' || strcmp(k_ti_names[i].name, capname) != 0) {
+      continue;
+    }
+    known = 1;
+    if (ti_present(&k_ti_names[i]) != NULL) {
+      return 1;
+    }
+  }
+  return known ? 0 : -1;
+}
+
+int tigetnum(char* capname) {
+  const struct TiName* cap;
+  const char* field;
+  int n = 0;
+
+  if (!terminfo_ready) {
+    return -1;
+  }
+  cap = ti_find(capname, 'n');
+  if (cap == NULL) {
+    return -2;
+  }
+  field = ti_present(cap);
+  if (field == NULL || field[2] != '#') {
+    return -1;
+  }
+  field += 3;
+  if (!is_digit((unsigned char)*field)) {
+    return -1;
+  }
+  while (is_digit((unsigned char)*field)) {
+    n = n * 10 + (*field - '0');
+    field++;
+  }
+  return n;
+}
+
+char* tigetstr(char* capname) {
+  size_t i;
+  int known = 0;
+  char decoded[kEntryMax];
+  int n;
+  char* out;
+
+  if (!terminfo_ready || capname == NULL) {
+    return (char*)-1;
+  }
+  for (i = 0; i < sizeof(k_ti_names) / sizeof(k_ti_names[0]); i++) {
+    const char* field;
+    if (k_ti_names[i].kind != 's' ||
+        strcmp(k_ti_names[i].name, capname) != 0) {
+      continue;
+    }
+    known = 1;
+    field = ti_present(&k_ti_names[i]);
+    if (field == NULL || field[2] != '=') {
+      continue;
+    }
+    n = decode_string(field + 3, decoded, sizeof(decoded));
+    if (n < 0) {
+      return NULL;
+    }
+    if (ti_used + (size_t)n + 1 > sizeof(ti_arena)) {
+      return NULL;
+    }
+    out = ti_arena + ti_used;
+    memcpy(out, decoded, (size_t)n + 1);
+    ti_used += (size_t)n + 1;
+    return out;
+  }
+  if (!known) {
+    return (char*)-1;
+  }
+  /* Known name, cancelled or absent from this terminal. */
+  return NULL;
+}
+
+static int ti_putc(char* dst, size_t cap, size_t* n, int c) {
+  if (*n + 1 >= cap) {
+    return -1;
+  }
+  dst[(*n)++] = (char)c;
+  return 0;
+}
+
+static int ti_putd(char* dst, size_t cap, size_t* n, int v) {
+  char tmp[16];
+  int i = 0;
+  unsigned int u;
+
+  if (v < 0) {
+    if (ti_putc(dst, cap, n, '-') != 0) {
+      return -1;
+    }
+    v = -v;
+  }
+  u = (unsigned int)v;
+  do {
+    tmp[i++] = (char)('0' + (u % 10));
+    u /= 10;
+  } while (u != 0 && i < (int)sizeof(tmp));
+  while (i > 0) {
+    if (ti_putc(dst, cap, n, tmp[--i]) != 0) {
+      return -1;
+    }
+  }
+  return 0;
+}
+
+static int ti_is_terminfo(const char* str) {
+  while (*str != '\0') {
+    if (str[0] == '%' && str[1] == 'p' && str[2] >= '1' && str[2] <= '9') {
+      return 1;
+    }
+    str++;
+  }
+  return 0;
+}
+
+static char* tparm_termcap(const char* str, int* p) {
+  static char result[kTparmMax];
+  size_t n = 0;
+  int pi = 0;
+  int which = p[0];
+
+  while (*str != '\0') {
+    int c = (unsigned char)*str++;
+    if (c != '%') {
+      if (ti_putc(result, sizeof(result), &n, c) != 0) {
+        return NULL;
+      }
+      continue;
+    }
+    c = (unsigned char)*str++;
+    switch (c) {
+      case 'd':
+        if (ti_putd(result, sizeof(result), &n, which) != 0) {
+          return NULL;
+        }
+        if (pi < 8) {
+          pi++;
+        }
+        which = p[pi];
+        break;
+      case '2':
+        if (ti_putc(result, sizeof(result), &n, (which / 10) + '0') != 0 ||
+            ti_putc(result, sizeof(result), &n, (which % 10) + '0') != 0) {
+          return NULL;
+        }
+        if (pi < 8) {
+          pi++;
+        }
+        which = p[pi];
+        break;
+      case '3':
+        if (ti_putc(result, sizeof(result), &n, (which / 100) + '0') != 0 ||
+            ti_putc(result, sizeof(result), &n,
+                    ((which / 10) % 10) + '0') != 0 ||
+            ti_putc(result, sizeof(result), &n, (which % 10) + '0') != 0) {
+          return NULL;
+        }
+        if (pi < 8) {
+          pi++;
+        }
+        which = p[pi];
+        break;
+      case 'i':
+        if (pi < 9) {
+          p[pi]++;
+        }
+        if (pi + 1 < 9) {
+          p[pi + 1]++;
+        }
+        which = p[pi];
+        break;
+      case '%':
+        if (ti_putc(result, sizeof(result), &n, '%') != 0) {
+          return NULL;
+        }
+        break;
+      case 'r':
+        if (pi + 1 < 9) {
+          int swap = p[pi];
+          p[pi] = p[pi + 1];
+          p[pi + 1] = swap;
+          which = p[pi];
+        }
+        break;
+      case '+':
+        which += (unsigned char)*str++;
+        /* Fall through. */
+      case '.':
+        if (ti_putc(result, sizeof(result), &n, which) != 0) {
+          return NULL;
+        }
+        if (pi < 8) {
+          pi++;
+        }
+        which = p[pi];
+        break;
+      case '\0':
+        return NULL;
+      default:
+        return NULL;
+    }
+  }
+  result[n] = '\0';
+  return result;
+}
+
+static char* tparm_terminfo(const char* str, int* p) {
+  static char result[kTparmMax];
+  int stack[16];
+  int sp = 0;
+  size_t n = 0;
+
+  while (*str != '\0') {
+    int c = (unsigned char)*str++;
+    int a;
+    int b;
+    if (c != '%') {
+      if (ti_putc(result, sizeof(result), &n, c) != 0) {
+        return NULL;
+      }
+      continue;
+    }
+    c = (unsigned char)*str++;
+    switch (c) {
+      case '%':
+        if (ti_putc(result, sizeof(result), &n, '%') != 0) {
+          return NULL;
+        }
+        break;
+      case 'p':
+        c = (unsigned char)*str++;
+        if (c < '1' || c > '9' || sp >= 16) {
+          return NULL;
+        }
+        stack[sp++] = p[c - '1'];
+        break;
+      case 'i':
+        p[0]++;
+        p[1]++;
+        break;
+      case 'd':
+        if (sp <= 0 || ti_putd(result, sizeof(result), &n, stack[--sp]) != 0) {
+          return NULL;
+        }
+        break;
+      case 'c':
+        if (sp <= 0 || ti_putc(result, sizeof(result), &n, stack[--sp]) != 0) {
+          return NULL;
+        }
+        break;
+      case '\'':
+        if (*str == '\0' || str[1] != '\'' || sp >= 16) {
+          return NULL;
+        }
+        stack[sp++] = (unsigned char)*str;
+        str += 2;
+        break;
+      case '+':
+      case '-':
+      case '*':
+      case '/':
+      case 'm':
+      case '&':
+      case '|':
+      case '^':
+      case '=':
+      case '>':
+      case '<':
+      case 'A':
+      case 'O':
+        if (sp < 2) {
+          return NULL;
+        }
+        b = stack[--sp];
+        a = stack[--sp];
+        if (c == '/' && b == 0) {
+          return NULL;
+        }
+        if (c == 'm' && b == 0) {
+          return NULL;
+        }
+        switch (c) {
+          case '+':
+            a += b;
+            break;
+          case '-':
+            a -= b;
+            break;
+          case '*':
+            a *= b;
+            break;
+          case '/':
+            a /= b;
+            break;
+          case 'm':
+            a %= b;
+            break;
+          case '&':
+            a &= b;
+            break;
+          case '|':
+            a |= b;
+            break;
+          case '^':
+            a ^= b;
+            break;
+          case '=':
+            a = a == b;
+            break;
+          case '>':
+            a = a > b;
+            break;
+          case '<':
+            a = a < b;
+            break;
+          case 'A':
+            a = a && b;
+            break;
+          case 'O':
+            a = a || b;
+            break;
+          default:
+            break;
+        }
+        stack[sp++] = a;
+        break;
+      case '!':
+      case '~':
+        if (sp < 1) {
+          return NULL;
+        }
+        a = stack[--sp];
+        stack[sp++] = (c == '!') ? !a : ~a;
+        break;
+      default:
+        return NULL;
+    }
+  }
+  result[n] = '\0';
+  return result;
+}
+
+char* tparm(const char* str, ...) {
+  va_list ap;
+  int p[9];
+  int i;
+
+  if (str == NULL) {
+    return NULL;
+  }
+  va_start(ap, str);
+  for (i = 0; i < 9; i++) {
+    p[i] = va_arg(ap, int);
+  }
+  va_end(ap);
+  if (ti_is_terminfo(str)) {
+    return tparm_terminfo(str, p);
+  }
+  return tparm_termcap(str, p);
 }

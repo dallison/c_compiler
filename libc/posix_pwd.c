@@ -412,3 +412,116 @@ char* getusershell(void) {
     return g_shell_line;
   }
 }
+
+static int CopyPasswd(struct passwd* dst, const struct passwd* src, char* buf,
+                      size_t buflen) {
+  size_t n0 = strlen(src->pw_name) + 1;
+  size_t n1 = strlen(src->pw_passwd) + 1;
+  size_t n2 = strlen(src->pw_gecos) + 1;
+  size_t n3 = strlen(src->pw_dir) + 1;
+  size_t n4 = strlen(src->pw_shell) + 1;
+  if (n0 + n1 + n2 + n3 + n4 > buflen) {
+    return ERANGE;
+  }
+  char* p = buf;
+  memcpy(p, src->pw_name, n0);
+  dst->pw_name = p;
+  p += n0;
+  memcpy(p, src->pw_passwd, n1);
+  dst->pw_passwd = p;
+  p += n1;
+  dst->pw_uid = src->pw_uid;
+  dst->pw_gid = src->pw_gid;
+  memcpy(p, src->pw_gecos, n2);
+  dst->pw_gecos = p;
+  p += n2;
+  memcpy(p, src->pw_dir, n3);
+  dst->pw_dir = p;
+  p += n3;
+  memcpy(p, src->pw_shell, n4);
+  dst->pw_shell = p;
+  return 0;
+}
+
+int getpwnam_r(const char* name, struct passwd* pwd, char* buf, size_t buflen,
+               struct passwd** result) {
+  if (result != NULL) *result = NULL;
+  if (name == NULL || pwd == NULL || buf == NULL) return EINVAL;
+  struct passwd* found = getpwnam(name);
+  if (found == NULL) return 0;
+  int err = CopyPasswd(pwd, found, buf, buflen);
+  if (err != 0) return err;
+  if (result != NULL) *result = pwd;
+  return 0;
+}
+
+int getpwuid_r(uid_t uid, struct passwd* pwd, char* buf, size_t buflen,
+               struct passwd** result) {
+  if (result != NULL) *result = NULL;
+  if (pwd == NULL || buf == NULL) return EINVAL;
+  struct passwd* found = getpwuid(uid);
+  if (found == NULL) return 0;
+  int err = CopyPasswd(pwd, found, buf, buflen);
+  if (err != 0) return err;
+  if (result != NULL) *result = pwd;
+  return 0;
+}
+
+static int CopyGroup(struct group* dst, const struct group* src, char* buf,
+                     size_t buflen) {
+  size_t n0 = strlen(src->gr_name) + 1;
+  size_t n1 = strlen(src->gr_passwd) + 1;
+  int nmem = 0;
+  size_t names = 0;
+  if (src->gr_mem != NULL) {
+    while (src->gr_mem[nmem] != NULL) {
+      names += strlen(src->gr_mem[nmem]) + 1;
+      nmem++;
+    }
+  }
+  size_t ptrs = (size_t)(nmem + 1) * sizeof(char*);
+  if (n0 + n1 + names + ptrs > buflen) return ERANGE;
+  char* p = buf;
+  memcpy(p, src->gr_name, n0);
+  dst->gr_name = p;
+  p += n0;
+  memcpy(p, src->gr_passwd, n1);
+  dst->gr_passwd = p;
+  p += n1;
+  dst->gr_gid = src->gr_gid;
+  char** mem = (char**)p;
+  p += ptrs;
+  for (int i = 0; i < nmem; i++) {
+    size_t n = strlen(src->gr_mem[i]) + 1;
+    memcpy(p, src->gr_mem[i], n);
+    mem[i] = p;
+    p += n;
+  }
+  mem[nmem] = NULL;
+  dst->gr_mem = mem;
+  return 0;
+}
+
+int getgrnam_r(const char* name, struct group* grp, char* buf, size_t buflen,
+               struct group** result) {
+  if (result != NULL) *result = NULL;
+  if (name == NULL || grp == NULL || buf == NULL) return EINVAL;
+  struct group* found = getgrnam(name);
+  if (found == NULL) return 0;
+  int err = CopyGroup(grp, found, buf, buflen);
+  if (err != 0) return err;
+  if (result != NULL) *result = grp;
+  return 0;
+}
+
+int getgrgid_r(gid_t gid, struct group* grp, char* buf, size_t buflen,
+               struct group** result) {
+  if (result != NULL) *result = NULL;
+  if (grp == NULL || buf == NULL) return EINVAL;
+  struct group* found = getgrgid(gid);
+  if (found == NULL) return 0;
+  int err = CopyGroup(grp, found, buf, buflen);
+  if (err != 0) return err;
+  if (result != NULL) *result = grp;
+  return 0;
+}

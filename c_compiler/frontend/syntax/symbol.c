@@ -311,6 +311,7 @@ void SymbolInit(Symbol* sym, const char* name, struct TypeRecord* type,
   sym->flags.name_independent_lookup_ambiguous = false;
   sym->value.fvalue = 0;
   sym->stack_offset = 0;
+  sym->lexical_scope = 0;
   sym->lambda_capture_by_reference = false;
   sym->overload_next = NULL;
   sym->is_constexpr_representable = false;
@@ -2222,6 +2223,7 @@ Symbol* SymbolClone(Symbol* sym) {
   new_sym->usage_info = sym->usage_info;
   new_sym->value = sym->value;
   new_sym->stack_offset = sym->stack_offset;
+  new_sym->lexical_scope = sym->lexical_scope;
   new_sym->lambda_capture_by_reference =
       sym->lambda_capture_by_reference;
   new_sym->overload_next = NULL;

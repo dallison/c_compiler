@@ -530,6 +530,52 @@ retry:
   return r;
 }
 
+static int sparse_unsigned_ioctl_switch(unsigned long long req) {
+  switch (req) {
+    case 0x5401ULL: return 1;
+    case 0x5402ULL: return 2;
+    case 0x5403ULL: return 3;
+    case 0x5404ULL: return 4;
+    case 0x5409ULL: return 5;
+    case 0x540aULL: return 6;
+    case 0x540bULL: return 7;
+    case 0x540eULL: return 8;
+    case 0x540fULL: return 9;
+    case 0x5410ULL: return 10;
+    case 0x5413ULL: return 11;
+    case 0x5414ULL: return 12;
+    case 0x541bULL: return 13;
+    case 0x5422ULL: return 14;
+    case 0x40045431ULL: return 15;
+    case 0x80045430ULL: return 16;
+    case 0x8000000000000001ULL: return 17;
+    default: return -1;
+  }
+}
+
+static int sparse_signed64_switch(long long v) {
+  switch (v) {
+    case -0x100000001LL: return 1;
+    case -100LL: return 2;
+    case -1LL: return 3;
+    case 0LL: return 4;
+    case 1LL: return 5;
+    case 2LL: return 6;
+    case 3LL: return 7;
+    case 4LL: return 8;
+    case 5LL: return 9;
+    case 6LL: return 10;
+    case 7LL: return 11;
+    case 8LL: return 12;
+    case 9LL: return 13;
+    case 10LL: return 14;
+    case 0x7fffffffLL: return 15;
+    case 0x80045430LL: return 16;
+    case 0x100000001LL: return 17;
+    default: return -1;
+  }
+}
+
 int main(void) {
   int result = 0;
   int checkpoint_input = 31;
@@ -634,6 +680,19 @@ int main(void) {
   if (fallthrough_preheader_hoist(3, 1002, 1) != (4 + 8 + 1 + 2000) ||
       fallthrough_preheader_hoist(3, -1, 1) != (4 + 8)) {
     result |= 1;
+  }
+  if (sparse_unsigned_ioctl_switch(0x5401ULL) != 1 ||
+      sparse_unsigned_ioctl_switch(0x540fULL) != 9 ||
+      sparse_unsigned_ioctl_switch(0x40045431ULL) != 15 ||
+      sparse_unsigned_ioctl_switch(0x80045430ULL) != 16 ||
+      sparse_unsigned_ioctl_switch(0x8000000000000001ULL) != 17 ||
+      sparse_unsigned_ioctl_switch(0x80045431ULL) != -1 ||
+      sparse_signed64_switch(-0x100000001LL) != 1 ||
+      sparse_signed64_switch(-1LL) != 3 ||
+      sparse_signed64_switch(0x80045430LL) != 16 ||
+      sparse_signed64_switch(0x100000001LL) != 17 ||
+      sparse_signed64_switch(42LL) != -1) {
+    result |= 128;
   }
   return result;
 }

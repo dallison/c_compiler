@@ -3946,6 +3946,10 @@ static TargetInstruction* LowerBranch(AARCH64Generator* g, IRNode* node) {
 static TargetInstruction* LowerLabel(AARCH64Generator* g, IRNode* label) {
   TargetInstruction* inst =  Emit(g, NewInstruction(AARCH64_OP(label)));
   label->data.ptr = inst;
+  if (IRIsAddressTakenLabel(label)) {
+    inst->flags |= AARCH64_EXPORTED_LABEL | TARGET_INST_KEEP_UNREACHABLE;
+    TargetRecordIndirectJumpTarget(&g->base, inst, (Symbol*)label->aux);
+  }
   ApplyFixups(g, label);
   return inst;
 }
@@ -6024,6 +6028,16 @@ static TargetInstruction* LowerComputedBranch(AARCH64Generator* g, IRNode* node)
 
 }
 
+static TargetInstruction* LowerIndirectBranch(AARCH64Generator* g,
+                                              IRNode* node) {
+  assert(node->inputs.length == 1);
+  TargetInstruction* target = Materialize(g, node->inputs.value.p[0]);
+  TargetInstruction* br = Emit(g, NewInstruction1(AARCH64_OP(br), target));
+  br->flags |= TARGET_INST_INDIRECT_JUMP;
+  SetLoweredNode(node, br);
+  return br;
+}
+
 // The first input is the address of the 'ap' variable.  The second is the
 // address of the last function argument (ignored in RISC-V).  This
 // simply stores the value of the frame pointer in the address passed
@@ -6697,6 +6711,9 @@ static TargetInstruction* LowerIRNode(AARCH64Generator* g, Generator* gen,
     case IR_OP(cbra):
       return LowerComputedBranch(g, node);
 
+    case IR_OP(indirect_bra):
+      return LowerIndirectBranch(g, node);
+
     case IR_OP(label):
       return LowerLabel(g, node);
 
@@ -7147,6 +7164,15 @@ static TargetInstruction* LoadIntArgumentIntoRegisterVariable(AARCH64Generator* 
 
 // Assign a register to a variable or argument if possible.  The
 // var_offset is below the stack frame.
+// Place one non-argument local. Disjoint lexical scopes share a slot.
+static void AssignLocalStackSlot(PoolEntry* entry, int* var_offset,
+                                 int64_t size) {
+  int off = StackColorAlloc(entry->value.symbol, size,
+                            PoolEntryStackAlignment(entry), var_offset);
+  entry->pooled->data.ivalue = off;
+  SetDebugStackLocation(entry, off);
+}
+
 static void AssignRegisterOrOffset(AARCH64Generator* g, PoolEntry* entry,
                                    Vector* args, int* var_offset) {
   switch (entry->pooled->opcode) {
@@ -7208,9 +7234,7 @@ static void AssignRegisterOrOffset(AARCH64Generator* g, PoolEntry* entry,
         SetDebugStackLocation(entry, entry->pooled->data.ivalue);
       }
     } else {
-      entry->pooled->data.ivalue = *var_offset;
-      SetDebugStackLocation(entry, *var_offset);
-      *var_offset += size;
+      AssignLocalStackSlot(entry, var_offset, size);
     }
   } else if (TypeUsesHardwareFloatRegister(entry->pooled->type)) {
     if (UseRegisterForVariable(g, entry->pooled)) {
@@ -7242,10 +7266,7 @@ static void AssignRegisterOrOffset(AARCH64Generator* g, PoolEntry* entry,
           SetDebugStackLocation(entry, entry->pooled->data.ivalue);
         }
       } else {
-        AlignOffset(entry, var_offset);
-        entry->pooled->data.ivalue = *var_offset;
-        SetDebugStackLocation(entry, *var_offset);
-        *var_offset += size;
+        AssignLocalStackSlot(entry, var_offset, size);
       }
     }
   } else if (TypeIsMemberPointerAggregate(variable_type)) {
@@ -7273,9 +7294,7 @@ static void AssignRegisterOrOffset(AARCH64Generator* g, PoolEntry* entry,
         SetDebugStackLocation(entry, entry->pooled->data.ivalue);
       }
     } else {
-      entry->pooled->data.ivalue = *var_offset;
-      SetDebugStackLocation(entry, *var_offset);
-      *var_offset += size;
+      AssignLocalStackSlot(entry, var_offset, size);
     }
   } else if (TypePassedAsAArch64Aggregate(variable_type)) {
     if (is_arg) {
@@ -7339,10 +7358,7 @@ static void AssignRegisterOrOffset(AARCH64Generator* g, PoolEntry* entry,
         move->dest = var;
         SetHoldsAddress(g, var);
       } else {
-        AlignOffset(entry, var_offset);
-        entry->pooled->data.ivalue = *var_offset;
-        SetDebugStackLocation(entry, *var_offset);
-        *var_offset += size;
+        AssignLocalStackSlot(entry, var_offset, size);
       }
     }
   } else if (TypeIsVLAObject(entry->pooled->type)) {
@@ -7351,10 +7367,7 @@ static void AssignRegisterOrOffset(AARCH64Generator* g, PoolEntry* entry,
   } else if (TypeIsArray(entry->pooled->type) &&
              !is_arg) {
     // Array local variable, always on the stack.
-    AlignOffset(entry, var_offset);
-    entry->pooled->data.ivalue = *var_offset;
-    SetDebugStackLocation(entry, *var_offset);
-    *var_offset += size;
+    AssignLocalStackSlot(entry, var_offset, size);
   } else if (TypeIsFunction(entry->pooled->type)) {
     IRVariable* var = (IRVariable*)entry->pooled;
     TargetInstruction* inst = GetSymbol(g, NULL, var->symbol);
@@ -7410,10 +7423,7 @@ static void AssignRegisterOrOffset(AARCH64Generator* g, PoolEntry* entry,
           SetDebugStackLocation(entry, entry->pooled->data.ivalue);
         }
       } else {
-        AlignOffset(entry, var_offset);
-        entry->pooled->data.ivalue = *var_offset;
-        SetDebugStackLocation(entry, *var_offset);
-        *var_offset += size;
+        AssignLocalStackSlot(entry, var_offset, size);
       }
     }
   }
@@ -7455,10 +7465,12 @@ static void AssignRegisterVars(AARCH64Generator* g, Generator* gen, Vector* vars
 
   int32_t var_offset = 0;
 
+  StackColorBegin(gen);
   for (size_t i = 0; i < vars->length; i++) {
     PoolEntry* entry = vars->value.p[i];
     AssignRegisterOrOffset(g, entry, args, &var_offset);
   }
+  StackColorEnd();
 
   AssignAnonymousUnionMemberOffsets(gen);
   

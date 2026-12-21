@@ -61,6 +61,10 @@ extern "C" {
 #endif
 
 pid_t waitpid(pid_t pid, int* status, int options);
+pid_t wait(int* status);
+struct rusage;
+pid_t wait3(int* status, int options, struct rusage* rusage);
+pid_t wait4(pid_t pid, int* status, int options, struct rusage* rusage);
 #if defined(__DAVECC_DAVEOS__)
 int waitid(idtype_t idtype, id_t id, siginfo_t* infop, int options);
 #endif

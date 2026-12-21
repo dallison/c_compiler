@@ -98,6 +98,7 @@ typedef struct Generator {
   Vector variable_pool;      // Pooled variables.
   Vector exception_ranges;   // ExceptionHandlerRange* entries.
   Vector exception_keep_labels;  // IR labels reachable only through EH pads.
+  Vector address_taken_labels;   // IR labels whose address was taken (`&&L`).
   Vector exception_typeinfos; // EHTypeInfo* entries emitted for this function.
   Vector cleanup_pads;       // PendingCleanupPad* entries, emitted at fn end.
   // TemporaryCleanup* entries for the full-expression temporaries whose
@@ -166,6 +167,14 @@ IRNode* GeneratorGetVariable(Generator* gen, Symbol* sym);
 // symbol's requested alignment has to be consulted as well as the type's.
 int PoolEntryStackAlignment(PoolEntry* entry);
 int SymbolStackAlignment(Symbol* symbol);
+
+// Overlay automatic stack slots whose lexical scopes cannot be live together.
+// Call Begin before assigning a function's locals and End after. A scope id
+// of 0, a computed goto, or a direct setjmp call disables sharing for that
+// function and every local gets its own slot, as before.
+void StackColorBegin(Generator* gen);
+void StackColorEnd(void);
+int32_t StackColorAlloc(Symbol* sym, int64_t size, int align, int* frame_end);
 bool SymbolNeedsDynamicStackAllocation(Symbol* symbol);
 bool SymbolIsAnonymousUnionMemberView(Symbol* symbol);
 void AssignAnonymousUnionMemberOffsets(Generator* gen);
@@ -191,6 +200,10 @@ bool TypePassedByObjectAddress(TypeRecord* type);
 // parameter types in `saved`; Restore puts them back.
 void GeneratorBindObjectAddressParameters(TypeRecord* func, Vector* saved);
 void GeneratorRestoreObjectAddressParameters(Vector* saved);
+
+void GeneratorRecordAddressTakenLabel(Generator* gen, IRNode* label,
+                                      Symbol* symbol);
+bool IRIsAddressTakenLabel(const IRNode* node);
 
 void OptimizeFunctionIR(Generator* gen);
 void GenerateFunctionIR(Generator* gen);

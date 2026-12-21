@@ -1070,12 +1070,33 @@ static bool InitAddressConstant(ASTNode* expr, AddressConstant* out) {
         return false;
       }
       return InitDesignatedObject(((UnaryASTNode*)expr)->sub, out);
+    case AST_OP(label_address): {
+      LabelAddressASTNode* la = (LabelAddressASTNode*)expr;
+      if (la->label == NULL) {
+        return false;
+      }
+      LabelASTNode* lbl = (LabelASTNode*)la->label;
+      if (lbl->address_symbol == NULL) {
+        return false;
+      }
+      out->symbol = lbl->address_symbol;
+      out->addend = 0;
+      return true;
+    }
     case AST_OP(identifier):
       // An array or function name used as a value is the address of the object
       // itself.
       return InitDesignatedObject(expr, out);
     case AST_OP(structmember):
       return InitDesignatedObject(expr, out);
+    case AST_OP(dot):
+    case AST_OP(arrow):
+    case AST_OP(subscript):
+      // A member or sub-element of array type decays to its own address.
+      if (TypeIsArray(expr->type)) {
+        return InitDesignatedObject(expr, out);
+      }
+      return false;
     case AST_OP(plus):
     case AST_OP(minus): {
       if (ASTNodeGetShape(expr) != kASTShapeBinary) {
@@ -5294,10 +5315,13 @@ static void ParseStandardOption(Compiler* compiler, Vector* options) {
               StringEndsWith(&compiler->infile, ".ixx")
           ? kLanguageStandardCXX20
           : kLanguageStandardC99;
+  // GCC defaults to a GNU dialect when -std is omitted.
+  compiler->gnu_dialect = true;
   String* value = OptionStringValue(kOptionStandard, options);
   if (value == NULL) {
     return;
   }
+  compiler->gnu_dialect = StringStartsWith(value, "gnu");
 
   if (StringEqual(value, "c89") || StringEqual(value, "c90") ||
       StringEqual(value, "iso9899:1990") || StringEqual(value, "gnu89") ||

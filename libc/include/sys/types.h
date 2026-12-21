@@ -10,6 +10,9 @@
 #define sys_types_h
 
 #include <stddef.h>
+#if !defined(__DAVECC_NATIVE_DARWIN__)
+#include <sys/select.h>
+#endif
 
 #if defined(__DAVECC_NATIVE_DARWIN__)
 // Native code calls libSystem, and SDK headers expect every BSD type from the

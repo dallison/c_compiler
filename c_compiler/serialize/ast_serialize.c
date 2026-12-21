@@ -672,6 +672,13 @@ static void WriteASTSub(SerializeContext* ctx, WireBuffer* buf, ASTNode* n,
       SWriteStringPtr(ctx, buf, 16, g->label_name);
       SWriteRef(ctx, buf, 17, kSerialKindAST, g->label);
       SWriteRef(ctx, buf, 18, kSerialKindAST, g->lca);
+      SWriteRef(ctx, buf, 19, kSerialKindAST, g->target_expr);
+      break;
+    }
+    case kASTShapeLabelAddress: {
+      LabelAddressASTNode* la = (LabelAddressASTNode*)n;
+      SWriteStringPtr(ctx, buf, 16, la->label_name);
+      SWriteRef(ctx, buf, 17, kSerialKindAST, la->label);
       break;
     }
     case kASTShapePtrScale: {
@@ -1477,6 +1484,22 @@ static void ReadASTSubField(DeserializeContext* ctx, WireBuffer* buf,
       }
       if (field == 18) {
         g->lca = (ASTNode*)SReadRef(ctx, buf, kSerialKindAST);
+        return;
+      }
+      if (field == 19) {
+        g->target_expr = (ASTNode*)SReadRef(ctx, buf, kSerialKindAST);
+        return;
+      }
+      break;
+    }
+    case kASTShapeLabelAddress: {
+      LabelAddressASTNode* la = (LabelAddressASTNode*)n;
+      if (field == 16) {
+        la->label_name = SReadStringPtr(ctx, buf);
+        return;
+      }
+      if (field == 17) {
+        la->label = (ASTNode*)SReadRef(ctx, buf, kSerialKindAST);
         return;
       }
       break;
