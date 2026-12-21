@@ -1154,7 +1154,7 @@ case AST_OP(ast_op): \
            ExpressionIsTemplateDependent(snode->expr))) {
         return false;
       }
-      if (snode->expr != NULL && TypeIsVLA(snode->expr->type)) {
+      if (snode->expr != NULL && TypeIsVLAObject(snode->expr->type)) {
         return false;
       }
       if (snode->expr != NULL) {
@@ -1176,7 +1176,7 @@ case AST_OP(ast_op): \
             operand_type->info.array.is_flexible) {
           return false;
         }
-        if (operand_type != NULL && !TypeIsVLA(operand_type)) {
+        if (operand_type != NULL && !TypeIsVLAObject(operand_type)) {
           TypeRecordCalculateSize(operand_type);
           *result = node->op == AST_OP(alignof)
                         ? TypeRecordAlignment(operand_type)

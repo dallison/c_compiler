@@ -189,6 +189,13 @@ inline bool TypeIsVLA(TypeRecord* type) {
       type->info.array.is_vla;
 }
 
+// True only for a VLA object.  A VLA parameter is a pointer, so it is not
+// dynamically allocated and sizeof yields the pointer size.
+inline bool TypeIsVLAObject(TypeRecord* type) {
+  return type != NULL && type->declarator == kDeclArray &&
+         type->info.array.is_vla;
+}
+
 // Do two array declarators have the same bound?  A dependent or variable bound is
 // an expression rather than a value, and the pointer to that expression shares
 // storage with the fixed size, so neither can be read as a number.  Two variable

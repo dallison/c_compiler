@@ -1217,7 +1217,7 @@ static IRNode* ContainsVLA(DeclarationListASTNode* decl_list) {
      VariableDeclarationASTNode* decl =
          (VariableDeclarationASTNode*)declaration;
      if (decl->saved_sp != NULL &&
-         (TypeIsVLA(decl->symbol->type) ||
+         (TypeIsVLAObject(decl->symbol->type) ||
           SymbolNeedsDynamicStackAllocation(decl->symbol))) {
        return decl->saved_sp;
      }
@@ -1366,7 +1366,7 @@ static void GenerateVariableDeclaration(Generator* gen,
   if (StorageIs(node->symbol->storage, STO(typedef))) {
     return;
   }
-  if (TypeIsVLA(node->symbol->type)) {
+  if (TypeIsVLAObject(node->symbol->type)) {
     // Variable Length Array.
     IRNode* addr = GenerateVLADefinition(gen, node->symbol->type, node);
     node->symbol->value.other = addr;
@@ -1408,7 +1408,7 @@ static void GenerateVariableDeclaration(Generator* gen,
         GenerateExpression(gen, node->initializer);
       }
     }
-  } else if (!TypeIsVLA(node->symbol->type)) {
+  } else if (!TypeIsVLAObject(node->symbol->type)) {
     // Non-aggregate class declarations are initialized by a separately
     // synthesized constructor statement, which may already have run.
     bool constructed_separately =

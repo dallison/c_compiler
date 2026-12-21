@@ -681,6 +681,7 @@ void PreprocessorDefineArchitectureMacros(Preprocessor* p) {
     PreprocessorDefineMacro(p, "__aarch64__", "1");
     PreprocessorDefineMacro(p, "__arm64__", "1");
     PreprocessorDefineMacro(p, "__ARM_ARCH", "8");
+    PreprocessorDefineMacro(p, "__ARM_64BIT_STATE", "1");
     PreprocessorDefineMacro(p, "__ARM_NEON", "1");
     PreprocessorDefineMacro(p, "__ARM_NEON__", "1");
     PreprocessorDefineMacro(p, "__WORDSIZE", "64");
@@ -692,6 +693,7 @@ void PreprocessorDefineArchitectureMacros(Preprocessor* p) {
              StringEqual(compiler->target_name, "arm32")) {
     PreprocessorDefineMacro(p, "__arm__", "1");
     PreprocessorDefineMacro(p, "__ARM_ARCH_7A__", "1");
+    PreprocessorDefineMacro(p, "__ARM_32BIT_STATE", "1");
     PreprocessorDefineMacro(p, "__WORDSIZE", "32");
     PreprocessorDefineMacro(p, "__ILP32__", "1");
     PreprocessorDefineMacro(p, "_ILP32", "1");
@@ -5005,6 +5007,11 @@ bool PreprocessorParseDirective(Preprocessor* p, String* line) {
     TrackIncludeGuardDirective(p, src, &command_name, line, pos);
   }
   if (command == NULL) {
+    // A line containing only `#` is a null directive and is ignored.
+    if (command_name.length == 0) {
+      StringDestruct(&command_name);
+      return true;
+    }
     // Unknown preprocessor command, we have an unknown preprocessor directive.
     // Only give this error if the line is compiled in.
     if (p->is_compiled_in) {

@@ -1319,8 +1319,8 @@ void AnalyzeSizeofExpression(SizeofASTNode* node) {
     DiagnoseSizeofFunctionType(node, operand_type, is_alignof);
     SemanticRejectIncompleteObjectType((ASTNode*)node, operand_type,
                                        incomplete_format);
-    if (TypeIsVLA(operand_type)) {
-      // sizeof(vla) is calculated at runtime.
+    if (TypeIsVLAObject(operand_type)) {
+      // sizeof(vla) is calculated at runtime.  A VLA parameter is a pointer.
     } else {
       node->base.value.ivalue =
           is_alignof ? TypeRecordAlignment(operand_type) : operand_type->size;

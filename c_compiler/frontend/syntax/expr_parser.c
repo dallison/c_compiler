@@ -1467,7 +1467,7 @@ static ASTNode* ParseSizeof(Syntax* syntax, TokenClass followers) {
     int size = -1;
     Symbol* sym = TypeParserParseDeclarator(&parser, type);
     if (sym != NULL) {
-      if (TypeIsVLA(sym->type)) {
+      if (TypeIsVLAObject(sym->type)) {
         // The size of a VLA is its size expression.
         result = GetSizeofVLA(sym->type,
                               syntax->lex->current_token_location);

@@ -423,6 +423,226 @@ __NEON_INLINE poly64x1_t vget_low_p64(poly64x2_t value) {
   return result;
 }
 
+typedef struct {
+  uint8x16_t val[2];
+} uint8x16x2_t;
+
+typedef struct {
+  uint16x8_t val[2];
+} uint16x8x2_t;
+
+typedef struct {
+  uint8x16_t val[4];
+} uint8x16x4_t;
+
+typedef struct {
+  uint32x4_t val[2];
+} uint32x4x2_t;
+
+__NEON_INLINE uint16x8_t vreinterpretq_u16_u8(uint8x16_t value) {
+  return (uint16x8_t)value;
+}
+
+__NEON_INLINE uint8x16_t vreinterpretq_u8_u16(uint16x8_t value) {
+  return (uint8x16_t)value;
+}
+
+__NEON_INLINE uint32x4_t vreinterpretq_u32_u64(uint64x2_t value) {
+  return (uint32x4_t)value;
+}
+
+__NEON_INLINE uint64x2_t vreinterpretq_u64_u32(uint32x4_t value) {
+  return (uint64x2_t)value;
+}
+
+__NEON_INLINE uint64x2_t veorq_u64(uint64x2_t left, uint64x2_t right) {
+  return left ^ right;
+}
+
+__NEON_INLINE uint32x4_t vmulq_u32(uint32x4_t left, uint32x4_t right) {
+  return left * right;
+}
+
+__NEON_INLINE uint64x2_t vdupq_n_u64(uint64_t value) {
+  uint64x2_t result;
+  result[0] = value;
+  result[1] = value;
+  return result;
+}
+
+__NEON_INLINE uint8x8_t vshrn_n_u16(uint16x8_t value, const int shift) {
+  uint8x8_t result;
+  for (int i = 0; i < 8; ++i) result[i] = (uint8_t)(value[i] >> shift);
+  return result;
+}
+
+__NEON_INLINE uint32x2_t vshrn_n_u64(uint64x2_t value, const int shift) {
+  uint32x2_t result;
+  result[0] = (uint32_t)(value[0] >> shift);
+  result[1] = (uint32_t)(value[1] >> shift);
+  return result;
+}
+
+__NEON_INLINE uint32x2_t vmovn_u64(uint64x2_t value) {
+  uint32x2_t result;
+  result[0] = (uint32_t)value[0];
+  result[1] = (uint32_t)value[1];
+  return result;
+}
+
+__NEON_INLINE uint8x8_t vsli_n_u8(uint8x8_t dest, uint8x8_t src,
+                                 const int shift) {
+  uint8x8_t result;
+  uint8_t keep = (uint8_t)((1u << shift) - 1u);
+  for (int i = 0; i < 8; ++i) {
+    result[i] = (uint8_t)((src[i] << shift) | (dest[i] & keep));
+  }
+  return result;
+}
+
+__NEON_INLINE uint8x16_t vsriq_n_u8(uint8x16_t dest, uint8x16_t src,
+                                   const int shift) {
+  uint8x16_t result;
+  uint8_t keep = (uint8_t)~((1u << (8 - shift)) - 1u);
+  for (int i = 0; i < 16; ++i) {
+    result[i] = (uint8_t)((dest[i] & keep) | (src[i] >> shift));
+  }
+  return result;
+}
+
+__NEON_INLINE uint32x2_t vget_low_u32(uint32x4_t value) {
+  uint32x2_t result;
+  result[0] = value[0];
+  result[1] = value[1];
+  return result;
+}
+
+__NEON_INLINE uint32x2_t vget_high_u32(uint32x4_t value) {
+  uint32x2_t result;
+  result[0] = value[2];
+  result[1] = value[3];
+  return result;
+}
+
+__NEON_INLINE uint64x2_t vmlal_u32(uint64x2_t acc, uint32x2_t left,
+                                  uint32x2_t right) {
+  uint64x2_t result;
+  result[0] = acc[0] + (uint64_t)left[0] * (uint64_t)right[0];
+  result[1] = acc[1] + (uint64_t)left[1] * (uint64_t)right[1];
+  return result;
+}
+
+__NEON_INLINE uint16x8x2_t vld2q_u16(const uint16_t* source) {
+  uint16x8x2_t result;
+  for (int i = 0; i < 8; ++i) {
+    result.val[0][i] = source[i * 2];
+    result.val[1][i] = source[i * 2 + 1];
+  }
+  return result;
+}
+
+__NEON_INLINE uint8x16x4_t vld4q_u8(const uint8_t* source) {
+  uint8x16x4_t result;
+  for (int i = 0; i < 16; ++i) {
+    result.val[0][i] = source[i * 4];
+    result.val[1][i] = source[i * 4 + 1];
+    result.val[2][i] = source[i * 4 + 2];
+    result.val[3][i] = source[i * 4 + 3];
+  }
+  return result;
+}
+
+__NEON_INLINE uint8x16_t vaddq_u8(uint8x16_t left, uint8x16_t right) {
+  return left + right;
+}
+
+__NEON_INLINE uint8x16_t vsubq_u8(uint8x16_t left, uint8x16_t right) {
+  return left - right;
+}
+
+__NEON_INLINE uint8x16_t vqsubq_u8(uint8x16_t left, uint8x16_t right) {
+  uint8x16_t result;
+  for (int i = 0; i < 16; ++i) {
+    result[i] = left[i] > right[i] ? (uint8_t)(left[i] - right[i]) : 0;
+  }
+  return result;
+}
+
+__NEON_INLINE uint8x16_t vorrq_u8(uint8x16_t left, uint8x16_t right) {
+  return left | right;
+}
+
+__NEON_INLINE uint8x16_t vshrq_n_u8(uint8x16_t value, const int shift) {
+  uint8x16_t result;
+  for (int i = 0; i < 16; ++i) result[i] = (uint8_t)(value[i] >> shift);
+  return result;
+}
+
+__NEON_INLINE uint8x16_t vcltq_u8(uint8x16_t left, uint8x16_t right) {
+  uint8x16_t result;
+  for (int i = 0; i < 16; ++i) result[i] = left[i] < right[i] ? 0xff : 0;
+  return result;
+}
+
+__NEON_INLINE uint8x16_t vcgtq_u8(uint8x16_t left, uint8x16_t right) {
+  uint8x16_t result;
+  for (int i = 0; i < 16; ++i) result[i] = left[i] > right[i] ? 0xff : 0;
+  return result;
+}
+
+__NEON_INLINE uint32_t vmaxvq_u32(uint32x4_t value) {
+  uint32_t result = value[0];
+  for (int i = 1; i < 4; ++i) {
+    if (value[i] > result) result = value[i];
+  }
+  return result;
+}
+
+__NEON_INLINE int32x4_t vreinterpretq_s32_u8(uint8x16_t value) {
+  return (int32x4_t)value;
+}
+
+__NEON_INLINE int32_t vgetq_lane_s32(int32x4_t value, const int lane) {
+  return value[lane];
+}
+
+__NEON_INLINE uint8x16x2_t vld2q_u8(const uint8_t* source) {
+  uint8x16x2_t result;
+  for (int i = 0; i < 16; ++i) {
+    result.val[0][i] = source[i * 2];
+    result.val[1][i] = source[i * 2 + 1];
+  }
+  return result;
+}
+
+__NEON_INLINE uint8x16_t vqtbl2q_u8(uint8x16x2_t table, uint8x16_t indices) {
+  uint8x16_t result;
+  for (int i = 0; i < 16; ++i) {
+    uint8_t index = indices[i];
+    if (index < 16) {
+      result[i] = table.val[0][index];
+    } else if (index < 32) {
+      result[i] = table.val[1][index - 16];
+    } else {
+      result[i] = 0;
+    }
+  }
+  return result;
+}
+
+__NEON_INLINE uint32x4x2_t vuzpq_u32(uint32x4_t left, uint32x4_t right) {
+  uint32x4x2_t result;
+  result.val[0][0] = left[0];
+  result.val[0][1] = left[2];
+  result.val[0][2] = right[0];
+  result.val[0][3] = right[2];
+  result.val[1][0] = left[1];
+  result.val[1][1] = left[3];
+  result.val[1][2] = right[1];
+  result.val[1][3] = right[3];
+  return result;
+}
+
 #undef __NEON_INLINE
 
 #endif

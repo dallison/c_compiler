@@ -1613,7 +1613,7 @@ static TargetInstruction* Materialize(X86Generator* rv, IRNode* node) {
   }
   if (IRIsAutoVariable(node)) {
     IRVariable* var = (IRVariable*)node;
-    if (TypeIsVLA(node->type)) {
+    if (TypeIsVLAObject(node->type)) {
       IRNode* addr = var->symbol->value.other;
       return GetLoweredNode(addr);
     } else {
@@ -2521,7 +2521,7 @@ static bool GetRegAndOffset(X86Generator* rv, IRNode* addr_node,
                             TargetInstruction** offset) {
   if (IRIsAutoVariable(addr_node)) {
     IRVariable* var = (IRVariable*)addr_node;
-    if (TypeIsVLA(var->symbol->type)) {
+    if (TypeIsVLAObject(var->symbol->type)) {
       IRNode* vla_addr = var->symbol->value.other;
       *addr = GetLoweredNode(vla_addr);
       *offset = Zero(rv);
@@ -6278,7 +6278,7 @@ static void AssignRegisterOrOffset(X86Generator* rv, PoolEntry* entry,
                                    int* var_offset) {
   // Variable length arrays are not given offsets until their block
   // is entered.
-  if (TypeIsVLA(entry->pooled->type)) {
+  if (TypeIsVLAObject(entry->pooled->type)) {
     return;
   }
   if (SymbolIsAnonymousUnionMemberView(entry->value.symbol)) {
@@ -6513,7 +6513,7 @@ static void AssignRegisterOrOffset(X86Generator* rv, PoolEntry* entry,
         *var_offset += size;
       }
     }
-  } else if (TypeIsVLA(entry->pooled->type)) {
+  } else if (TypeIsVLAObject(entry->pooled->type)) {
     // No stack spac allocated for it at entry.  It's allocated
     // by the generated code.
   } else if (TypeIsArray(entry->pooled->type) &&
@@ -6636,7 +6636,7 @@ static void AssignRegisterVars(X86Generator* rv, Generator* gen, Vector* vars,
                                  variable->symbol->type != NULL
                              ? variable->symbol->type
                              : entry->pooled->type;
-      if (type == NULL || TypeIsVLA(type) ||
+      if (type == NULL || TypeIsVLAObject(type) ||
           !TypeUsesHardwareFloatRegister(type) ||
           !UseRegisterForVariable(rv, entry->pooled)) {
         continue;

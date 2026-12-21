@@ -349,12 +349,11 @@ static void MarkFunctionDefinedWithBody(Symbol* sym, Symbol* old_sym) {
     if (old_sym != NULL && TypeIsFunction(old_sym->type)) {
       old_sym->type->info.function.is_inline = true;
     }
-  } else if (sym->type->info.function.is_inline &&
-             (StorageIs(sym->storage, STO(static)) ||
-              (old_sym != NULL &&
-               StorageIs(old_sym->storage, STO(static))))) {
-    // C11 6.7.4p7 inline-definition rules apply only to external linkage;
-    // a `static inline` function is an ordinary internal definition.
+  } else if (sym->type->info.function.is_inline) {
+    // C inline definitions still need a body in this translation unit when
+    // the function is called here, or when a non-inline declaration requires
+    // an external definition (`extern` prototype plus `inline` body, as in
+    // bzip2's BZ2_indexIntoF).  Emission treats external inline as weak.
     sym->flags.is_inline_defn = true;
   }
 }

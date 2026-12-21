@@ -1680,7 +1680,7 @@ static TargetInstruction* Materialize(RVGenerator* rv, IRNode* node) {
   }
   if (IRIsAutoVariable(node)) {
     IRVariable* var = (IRVariable*)node;
-    if (TypeIsVLA(node->type)) {
+    if (TypeIsVLAObject(node->type)) {
       IRNode* addr = var->symbol->value.other;
       return GetLoweredNode(addr);
     } else {
@@ -2526,7 +2526,7 @@ static bool GetRegAndOffset(RVGenerator* rv, IRNode* addr_node,
     *offset = Zero(rv);
   } else if (IRIsAutoVariable(addr_node)) {
     IRVariable* var = (IRVariable*)addr_node;
-    if (TypeIsVLA(var->symbol->type)) {
+    if (TypeIsVLAObject(var->symbol->type)) {
       IRNode* vla_addr = var->symbol->value.other;
       *addr = GetLoweredNode(vla_addr);
       *offset = Zero(rv);
@@ -5441,7 +5441,7 @@ static void AssignRegisterOrOffset(RVGenerator* rv, PoolEntry* entry,
 
   // Variable length arrays are not given offsets until their block
   // is entered.
-  if (TypeIsVLA(entry->pooled->type)) {
+  if (TypeIsVLAObject(entry->pooled->type)) {
     return;
   }
   if (SymbolIsAnonymousUnionMemberView(entry->value.symbol)) {
@@ -5603,7 +5603,7 @@ static void AssignRegisterOrOffset(RVGenerator* rv, PoolEntry* entry,
         *var_offset += size;
       }
     }
-  } else if (TypeIsVLA(entry->pooled->type)) {
+  } else if (TypeIsVLAObject(entry->pooled->type)) {
     // No stack spac allocated for it at entry.  It's allocated
     // by the generated code.
   } else if (TypeIsArray(entry->pooled->type) &&

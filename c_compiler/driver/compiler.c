@@ -4782,6 +4782,18 @@ static void DeclarePredefinedTypesAndMacros(Preprocessor* preprocessor) {
         "#define __restrict__ restrict\n");
   }
   StringAppend(code, "\n");
+  // GCC memory builtins used by code that keys off __GNUC__.  Calls are
+  // rewritten to the libc names so the linked memcpy/memmove/memset run.
+  if (CompilerIsCXX()) {
+    StringAppend(code, "extern \"C\" {\n");
+  }
+  StringAppend(code,
+               "void* __builtin_memcpy(void*, const void*, __SIZE_TYPE__);\n"
+               "void* __builtin_memmove(void*, const void*, __SIZE_TYPE__);\n"
+               "void* __builtin_memset(void*, int, __SIZE_TYPE__);\n");
+  if (CompilerIsCXX()) {
+    StringAppend(code, "}\n");
+  }
   if (CompilerIsCXX()) {
     StringAppend(code,
                  "extern \"C\" int __cxa_guard_acquire(unsigned long long*);\n"

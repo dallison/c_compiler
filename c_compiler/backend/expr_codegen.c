@@ -2379,7 +2379,7 @@ static IRNode* GenerateVariableReference(Generator* gen,
   // A VLA object declaration stores its runtime address holder in value.other.
   // A function parameter uses the same union slot for arg_number, even when
   // its adjusted array type still contains a variable bound.
-  if (!node->symbol->flags.is_argument && TypeIsVLA(node->symbol->type) &&
+  if (!node->symbol->flags.is_argument && TypeIsVLAObject(node->symbol->type) &&
       node->symbol->value.other != NULL) {
     IRNode* address_holder = node->symbol->value.other;
     return GeneratorReloadSpilledValue(
@@ -4910,7 +4910,7 @@ static void GenerateConstexprObjectMarker(Generator* gen, Symbol* symbol,
       StorageIs(symbol->storage, STO(static) | STO(thread)) ||
       symbol->type == NULL || symbol->type->size <= 0 ||
       TypeIsReference(symbol->type) || TypeIsFunction(symbol->type) ||
-      TypeIsVLA(symbol->type) || SymbolNeedsDynamicStackAllocation(symbol)) {
+      TypeIsVLAObject(symbol->type) || SymbolNeedsDynamicStackAllocation(symbol)) {
     return;
   }
   if (IRIsVariable(address)) {
@@ -4931,7 +4931,7 @@ void GenerateConstexprUninitializedObjectMarker(Generator* gen,
       StorageIs(symbol->storage, STO(static) | STO(thread) | STO(extern)) ||
       symbol->type == NULL || symbol->type->size <= 0 ||
       TypeIsReference(symbol->type) || TypeIsFunction(symbol->type) ||
-      TypeIsVLA(symbol->type) || SymbolNeedsDynamicStackAllocation(symbol)) {
+      TypeIsVLAObject(symbol->type) || SymbolNeedsDynamicStackAllocation(symbol)) {
     return;
   }
   IRNode* address = IRSetType(
@@ -5686,7 +5686,7 @@ static IRNode* GenerateOperandAddress(Generator* gen, ASTNode* owner,
     return expr;
   }
   if (sub->op == AST_OP(identifier) &&
-      (TypeIsVLA(((IdentifierASTNode*)sub)->symbol->type) ||
+      (TypeIsVLAObject(((IdentifierASTNode*)sub)->symbol->type) ||
        SymbolNeedsDynamicStackAllocation(
            ((IdentifierASTNode*)sub)->symbol))) {
     IRSetType(expr, pointer_type);
@@ -8366,7 +8366,7 @@ IRNode* GenerateExpression(Generator* gen, ASTNode* node) {
     case AST_OP(sizeof):
     case AST_OP(alignof):
       if (node->op == AST_OP(sizeof) && sizeof_node->expr != NULL &&
-          TypeIsVLA(sizeof_node->expr->type)) {
+          TypeIsVLAObject(sizeof_node->expr->type)) {
         result = sizeof_node->expr->type->info.array.size.vla.codegen_info;
         assert(result != NULL);
       } else {

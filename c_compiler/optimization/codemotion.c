@@ -72,7 +72,7 @@ static bool UsesVLAStorageImpl(IRNode* inst, Set* visited) {
     return false;
   }
   SetInsert(visited, inst);
-  if (IRIsAutoVariable(inst) && TypeIsVLA(inst->type)) {
+  if (IRIsAutoVariable(inst) && TypeIsVLAObject(inst->type)) {
     return true;
   }
   for (size_t i = 0; i < inst->inputs.length; i++) {

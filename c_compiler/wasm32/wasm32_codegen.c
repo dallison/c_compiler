@@ -1072,7 +1072,7 @@ static bool IRIsVLAVariable(IRNode* node) {
     return false;
   }
   Symbol* symbol = ((IRVariable*)node)->symbol;
-  return symbol != NULL && TypeIsVLA(symbol->type);
+  return symbol != NULL && TypeIsVLAObject(symbol->type);
 }
 
 // Where a variable-length array actually lives.  The declaration lowers to a
@@ -3549,7 +3549,7 @@ void Wasm32Lower(Wasm32Generator* wasm, Generator* gen) {
         continue;
       }
       TypeRecord* type = entry->value.symbol->type;
-      if (TypeIsVLA(type)) {
+      if (TypeIsVLAObject(type)) {
         // A variable-length array has no fixed slot.  Its storage comes off
         // the shadow stack when the declaration is reached, and its address
         // is whatever the savesp at that point recorded.

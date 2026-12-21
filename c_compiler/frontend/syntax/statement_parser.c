@@ -2561,6 +2561,18 @@ static ASTNode* ParseStatement(Syntax* syntax, TokenClass followers,
     SyntaxParseCXXAttributes(syntax, &attrs);
     AttributeListDestruct(&attrs);
   }
+  // GCC statement attributes: `__attribute__((fallthrough));` and the same
+  // specifier in front of the next statement.
+  while (LexLookingAt(lex, TOK(attribute)) || LexLookingAt(lex, TOK(declspec))) {
+    Vector attrs = {0};
+    VectorInit(&attrs);
+    SyntaxParseAnyAttribute(syntax, &attrs);
+    AttributeListDestruct(&attrs);
+  }
+  if (LexLookingAt(lex, TOK(semicolon))) {
+    LexNextToken(lex);
+    return NULL;
+  }
 
   if (CompilerIsCXX() && LexLookingAt(lex, TOK(template))) {
     LexCheckpoint template_checkpoint;

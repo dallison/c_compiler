@@ -2006,7 +2006,7 @@ static TargetInstruction* Materialize(W65C02Generator* g, IRNode* node, int size
   if (node->opcode == IR_OP(pusharg)) {
     node = node->inputs.value.p[0];
   }
-  if (IRIsAutoVariable(node) && TypeIsVLA(node->type)) {
+  if (IRIsAutoVariable(node) && TypeIsVLAObject(node->type)) {
     Symbol* symbol = ((IRVariable*)node)->symbol;
     if (symbol != NULL && symbol->value.other != NULL) {
       return Materialize(g, symbol->value.other, compiler->pointer_size,
@@ -9063,7 +9063,7 @@ static void AssignRegisterOrOffset(W65C02Generator* g, PoolEntry* entry,
   RegisterVariableSet* varset;
   if (entry->pooled->opcode == IR_OP(localvar) ||
       entry->pooled->opcode == IR_OP(tempvar)) {
-    if (TypeIsVLA(entry->value.symbol->type)) {
+    if (TypeIsVLAObject(entry->value.symbol->type)) {
       return;
     }
     if (SymbolIsAnonymousUnionMemberView(entry->value.symbol)) {

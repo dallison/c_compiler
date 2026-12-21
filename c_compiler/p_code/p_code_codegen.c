@@ -828,7 +828,7 @@ static TargetInstruction* Materialize(PCodeGenerator* pcode, IRNode* node) {
         !IRIsThreadVariable(variable) &&
         (IRIsAutoVariable(variable) || IRIsArgument(variable) ||
          IRIsStaticVariable(variable)) &&
-        !(TypeIsVLA(variable->type) && IRIsAutoVariable(variable))) {
+        !(TypeIsVLAObject(variable->type) && IRIsAutoVariable(variable))) {
       return Materialize(pcode, variable);
     }
   }
@@ -841,7 +841,7 @@ static TargetInstruction* Materialize(PCodeGenerator* pcode, IRNode* node) {
   }
   if (IRIsAutoVariable(node)) {
     IRVariable* var = (IRVariable*)node;
-    if (TypeIsVLA(node->type) && var->symbol != NULL &&
+    if (TypeIsVLAObject(node->type) && var->symbol != NULL &&
         var->symbol->value.other != NULL) {
       return GetLoweredNode(var->symbol->value.other);
     }
@@ -2919,7 +2919,7 @@ void PCodeLower(PCodeGenerator* pcode, Generator* gen) {
         continue;
       }
       TypeRecord* type = entry->value.symbol->type;
-      if (TypeIsVLA(type)) {
+      if (TypeIsVLAObject(type)) {
         continue;
       }
       if (type->size == 0) {

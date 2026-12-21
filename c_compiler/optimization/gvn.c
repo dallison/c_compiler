@@ -244,7 +244,7 @@ static bool IsRegisterScalar(Symbol* symbol) {
          !TypeIsStructOrUnion(type) && !TypeIsArray(type) &&
          !TypeIsVector(type) && !TypeIsReference(type) &&
          !TypeUsesLongDoubleRepresentation(type) && !TypeIsInt128(type) &&
-         !TypeIsVLA(type) && !SymbolNeedsDynamicStackAllocation(symbol);
+         !TypeIsVLAObject(type) && !SymbolNeedsDynamicStackAllocation(symbol);
 }
 
 // In SSA form every write to an automatic creates a new ssavar, so a version

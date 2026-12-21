@@ -64,7 +64,7 @@ static uint32_t AccessSize(IRNode* inst) {
 
 static bool IsPromotableAggregate(TypeRecord* type) {
   if (type == NULL || TypeIsVolatile(type) || TypeIsAtomic(type) ||
-      TypeIsVLA(type) || type->size <= 0 ||
+      TypeIsVLAObject(type) || type->size <= 0 ||
       type->size > kMaxSroaObjectSize) {
     return false;
   }

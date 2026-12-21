@@ -3609,6 +3609,22 @@ static bool SystemRegisterMrsEncoding(AARCH64Assembler* assembler,
       {"cntv_tval_el0", A64_SYSREG_MRS(3, 3, 14, 3, 0)},
       {"cntv_ctl_el0", A64_SYSREG_MRS(3, 3, 14, 3, 1)},
       {"cntv_cval_el0", A64_SYSREG_MRS(3, 3, 14, 3, 2)},
+      // Performance monitors (PMUv3), EL0 counters and EL1 interrupt enables.
+      {"pmcr_el0", A64_SYSREG_MRS(3, 3, 9, 12, 0)},
+      {"pmcntenset_el0", A64_SYSREG_MRS(3, 3, 9, 12, 1)},
+      {"pmcntenclr_el0", A64_SYSREG_MRS(3, 3, 9, 12, 2)},
+      {"pmovsclr_el0", A64_SYSREG_MRS(3, 3, 9, 12, 3)},
+      {"pmswinc_el0", A64_SYSREG_MRS(3, 3, 9, 12, 4)},
+      {"pmselr_el0", A64_SYSREG_MRS(3, 3, 9, 12, 5)},
+      {"pmceid0_el0", A64_SYSREG_MRS(3, 3, 9, 12, 6)},
+      {"pmceid1_el0", A64_SYSREG_MRS(3, 3, 9, 12, 7)},
+      {"pmccntr_el0", A64_SYSREG_MRS(3, 3, 9, 13, 0)},
+      {"pmxevtyper_el0", A64_SYSREG_MRS(3, 3, 9, 13, 1)},
+      {"pmxevcntr_el0", A64_SYSREG_MRS(3, 3, 9, 13, 2)},
+      {"pmuserenr_el0", A64_SYSREG_MRS(3, 3, 9, 14, 0)},
+      {"pmintenset_el1", A64_SYSREG_MRS(3, 0, 9, 14, 1)},
+      {"pmintenclr_el1", A64_SYSREG_MRS(3, 0, 9, 14, 2)},
+      {"pmovsset_el0", A64_SYSREG_MRS(3, 3, 9, 14, 3)},
   };
   for (size_t i = 0; i < sizeof(kSysRegs) / sizeof(kSysRegs[0]); i++) {
     if (StringEqualCaseBlind(&ASM.lex.spelling, kSysRegs[i].name)) {

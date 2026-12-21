@@ -412,6 +412,110 @@ static bool StructContainsSubobject(const Struct* outer, const Struct* target,
   return false;
 }
 
+static bool PointerMayReachStruct(TypeRecord* type, const Struct* target,
+                                  int depth);
+
+// True when a callee holding |from*| can follow pointer members and reach an
+// object of type |target|.  Nested struct subobjects are not enough: the
+// ChargeCycles pattern `Sounding(interp->bbc)` must stay distinct from
+// `interp->x`.  A pointer member is enough: bzip2 `handle_compress(strm)`
+// writes `strm->state->avail_in_expect`, so a `bz_stream*` argument can clobber
+// an `EState` field.
+static bool StructPointerMayReach(const Struct* from, const Struct* target,
+                                  int depth) {
+  if (from == NULL || target == NULL || depth > 16) {
+    return true;
+  }
+  for (size_t i = 0; i < from->bases.length; i++) {
+    const CXXBaseSpecifier* base = from->bases.value.p[i];
+    if (base == NULL || base->type == NULL) {
+      continue;
+    }
+    const Struct* base_str = DirectStructOf(base->type);
+    if (base_str != NULL &&
+        StructPointerMayReach(base_str, target, depth + 1)) {
+      return true;
+    }
+  }
+  for (size_t i = 0; i < from->virtual_bases.length; i++) {
+    const CXXVirtualBaseInfo* vbase = from->virtual_bases.value.p[i];
+    if (vbase == NULL || vbase->type == NULL) {
+      continue;
+    }
+    const Struct* vbase_str = DirectStructOf(vbase->type);
+    if (vbase_str != NULL &&
+        StructPointerMayReach(vbase_str, target, depth + 1)) {
+      return true;
+    }
+  }
+  for (size_t i = 0; i < from->members.length; i++) {
+    const StructMember* member = from->members.value.p[i];
+    if (member == NULL || member->is_static || member->is_member_function ||
+        member->is_using_declaration || member->symbol == NULL ||
+        member->symbol->type == NULL) {
+      continue;
+    }
+    TypeRecord* mtype = member->symbol->type;
+    if (PointerMayReachStruct(mtype, target, depth + 1)) {
+      return true;
+    }
+    while (mtype != NULL && TypeIsArray(mtype)) {
+      mtype = mtype->next;
+    }
+    if (mtype != NULL && TypeIsPrimitive(mtype) &&
+        (mtype->type & kTypeUnion) != 0) {
+      return true;
+    }
+    const Struct* mstr = DirectStructOf(mtype);
+    if (mstr != NULL && StructPointerMayReach(mstr, target, depth + 1)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+static bool PointerMayReachStruct(TypeRecord* type, const Struct* target,
+                                  int depth) {
+  if (type == NULL || target == NULL || depth > 16) {
+    return true;
+  }
+  while (type != NULL && TypeIsArray(type)) {
+    type = type->next;
+  }
+  if (type == NULL) {
+    return true;
+  }
+  if (!TypeIsPointer(type)) {
+    return false;
+  }
+  TypeRecord* pointee = type->next;
+  while (pointee != NULL && TypeIsArray(pointee)) {
+    pointee = pointee->next;
+  }
+  if (pointee == NULL) {
+    return true;
+  }
+  if (TypeIsVoid(pointee) || TypeIsCharFamily(pointee)) {
+    return true;
+  }
+  if (TypeIsPointer(pointee) || TypeIsArray(pointee)) {
+    return PointerMayReachStruct(pointee, target, depth + 1);
+  }
+  if (TypeIsPrimitive(pointee) && (pointee->type & kTypeUnion) != 0) {
+    return true;
+  }
+  const Struct* pointee_str = DirectStructOf(pointee);
+  if (pointee_str == NULL) {
+    return TypeIsStructOrUnion(pointee);
+  }
+  if (SameStructIdentity(pointee_str, target) ||
+      StructContainsSubobject(pointee_str, target, 0) ||
+      StructContainsSubobject(target, pointee_str, 0)) {
+    return true;
+  }
+  return StructPointerMayReach(pointee_str, target, depth + 1);
+}
+
 static bool DistinctNonOverlappingStructs(const Struct* loc_str,
                                           TypeRecord* candidate_ptr_type) {
   const Struct* arg_str = PointerStructTarget(candidate_ptr_type);
@@ -421,8 +525,13 @@ static bool DistinctNonOverlappingStructs(const Struct* loc_str,
   if (SameStructIdentity(loc_str, arg_str)) {
     return false;
   }
-  return !StructContainsSubobject(loc_str, arg_str, 0) &&
-         !StructContainsSubobject(arg_str, loc_str, 0);
+  if (StructContainsSubobject(loc_str, arg_str, 0) ||
+      StructContainsSubobject(arg_str, loc_str, 0)) {
+    return false;
+  }
+  // Distinct tags can still alias when the argument struct holds a pointer
+  // that can reach the location struct.
+  return !StructPointerMayReach(arg_str, loc_str, 0);
 }
 
 static IRNode* PeelPointerArithmeticBase(IRNode* ptr) {
@@ -493,7 +602,9 @@ static bool IndirectPointersMayAlias(IRNode* loc_ptr, IRNode* arg_ptr,
  // can therefore write that object).  A pointer *value* loaded from a field of
  // the object (e.g. `Sounding(interpreter->bbc)`) roots a different struct
  // type and does not give the callee access to |location|, whereas `void*`,
- // character pointers, or pointers to compatible/overlapping structs may alias.
+ // character pointers, pointers to compatible/overlapping structs, or a
+ // pointer to a struct that itself holds a pointer to the location type may
+ // alias.
 static bool CallArgProvidesAccessTo(const IRMemoryLocation* location,
                                     IRNode* arg) {
   IRNode* raw_arg = arg;

@@ -414,7 +414,7 @@ void CheckForVarUse(IRNode* read, ASTNode* node) {
   switch (node->op) {
     case AST_OP(identifier): {
       IdentifierASTNode* id = (IdentifierASTNode*)node;
-      if (!TypeIsVLA(id->symbol->type) &&
+      if (!TypeIsVLAObject(id->symbol->type) &&
           !SymbolNeedsDynamicStackAllocation(id->symbol)) {
         IRSetVarUse(read, id->symbol);
       }
@@ -480,7 +480,7 @@ void CheckForVarDef(IRNode* write, ASTNode* node) {
   switch (node->op) {
     case AST_OP(identifier): {
       IdentifierASTNode* id = (IdentifierASTNode*)node;
-      if (!TypeIsVLA(id->symbol->type) &&
+      if (!TypeIsVLAObject(id->symbol->type) &&
           !SymbolNeedsDynamicStackAllocation(id->symbol)) {
         IRSetVarDef(write, id->symbol);
       }

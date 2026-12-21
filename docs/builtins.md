@@ -12,10 +12,10 @@ There are three layers:
 | C++ type traits | Compile-time type queries | `__davecc_is_* (Type, …)` |
 | Target headers / runtime | Inline wrappers or assembly helpers | `_mm_*`, `vaddq_*`, 6502 `__builtin_isalnum`, … |
 
-GCC names that are **not** recognized include
-`__builtin_memcpy` as a compiler builtin,
-`__builtin_ia32_*`, and `__builtin_neon_*`. SIMD is the header API, not
-those GCC machine builtins. `__builtin_bswap16` / `__builtin_bswap32` /
+`__builtin_memcpy`, `__builtin_memmove`, and `__builtin_memset` are
+recognized and call the matching libc functions. GCC names that are
+**not** recognized include `__builtin_ia32_*` and `__builtin_neon_*`.
+SIMD is the header API, not those GCC machine builtins. `__builtin_bswap16` / `__builtin_bswap32` /
 `__builtin_bswap64`, `__builtin_clz` / `__builtin_clzll`,
 `__builtin_ctz` / `__builtin_ctzll`, and `__builtin_popcount` /
 `__builtin_popcountll` are recognized (width comes from the operand type).
@@ -205,7 +205,8 @@ rest of `<xmmintrin.h>`) is not implemented.
 
 `<arm_neon.h>` is available when `__aarch64__` or `__arm__` is set. The
 compiler predefined `__ARM_NEON` / `__ARM_NEON__` only on **AArch64**.
-ARM32 can still include the header.
+ARM32 can still include the header. AArch64 also predefines
+`__ARM_64BIT_STATE` as 1; AArch32 predefines `__ARM_32BIT_STATE` as 1.
 
 Types are GNU vectors of 8 or 16 bytes: `int8x8_t`, `uint8x8_t`,
 `uint64x1_t`, `float32x2_t`, `int8x16_t`, `uint8x16_t`, `int16x8_t`,
@@ -223,8 +224,17 @@ Types are GNU vectors of 8 or 16 bytes: `int8x8_t`, `uint8x8_t`,
 | `vceqq_u8` / `vcgtq_s8` | 16-byte compare |
 | `vreinterpret_u64_u8` / `vreinterpret_s8_u8` / `vreinterpret_u8_s8` | Same bits, new type |
 | `vget_lane_u64(v, lane)` | Extract one `uint64x1_t` lane |
-| `vaddq_s32` / `vaddq_f32` / `vaddq_f64` | 128-bit add |
-| `vmulq_f32` | 128-bit float multiply |
+| `vaddq_s32` / `vaddq_f32` / `vaddq_f64` / `vaddq_u64` | 128-bit add |
+| `vmulq_f32` / `vmulq_u32` | 128-bit multiply |
+| `veorq_u64` | 128-bit xor |
+| `vreinterpretq_*` | Same bits, new type |
+| `vshrn_n_u16` / `vshrn_n_u64` / `vmovn_u64` | Narrowing shift / truncate |
+| `vsli_n_u8` / `vsriq_n_u8` | Shift-left / shift-right insert |
+| `vld2q_u8` / `vld2q_u16` / `vld4q_u8` / `vuzpq_u32` | Deinterleave / unzip |
+| `vqtbl2q_u8` | Two-register table lookup |
+| `vaddq_u8` / `vsubq_u8` / `vqsubq_u8` / `vorrq_u8` / `vshrq_n_u8` | 16-byte arithmetic |
+| `vcltq_u8` / `vcgtq_u8` / `vmaxvq_u32` | Unsigned compare / max across lanes |
+| `vmlal_u32` / `vget_low_u32` / `vget_high_u32` | Widening multiply-accumulate |
 
 This is a subset of ACLE. There is no `arm_acle.h`, SVE, or
 `__builtin_arm_*`.

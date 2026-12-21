@@ -1162,6 +1162,7 @@ bool TypeIsFloatingPointConstant(TypeRecord* type);
 bool TypeIsUnknown(TypeRecord* type);
 bool TypeIsFixedArray(TypeRecord* type);
 bool TypeIsVLA(TypeRecord* type);
+bool TypeIsVLAObject(TypeRecord* type);
 
 static bool FunctionParameterTypesEquivalent(TypeRecord* left, TypeRecord* right);
 

@@ -889,6 +889,33 @@ ASTNode* ParseIdentifier(Syntax* syntax,
 
   // Find the symbol by searching all symbol tables.  It must exist.
   Symbol* symbol = SyntaxFindQualifiedSymbol(syntax, &name);
+  // `__builtin_memcpy` and friends are declared in the builtin preamble.
+  // Bind the call to the libc function so codegen and the linker see memcpy.
+  if (symbol != NULL && !name.is_qualified && name.components.length == 1) {
+    const char* builtin = symbol->name.value;
+    const char* libc_name = NULL;
+    if (builtin != NULL && strcmp(builtin, "__builtin_memcpy") == 0) {
+      libc_name = "memcpy";
+    } else if (builtin != NULL && strcmp(builtin, "__builtin_memmove") == 0) {
+      libc_name = "memmove";
+    } else if (builtin != NULL && strcmp(builtin, "__builtin_memset") == 0) {
+      libc_name = "memset";
+    }
+    if (libc_name != NULL) {
+      String libc;
+      StringInit(&libc, libc_name);
+      Symbol* libc_sym = SyntaxFindSymbol(syntax, &libc);
+      StringDestruct(&libc);
+      if (libc_sym != NULL) {
+        symbol = libc_sym;
+      } else {
+        libc_sym = NewSymbol(libc_name, TypeRecordCopy(symbol->type), STO(extern));
+        libc_sym->flags.is_forward_declared = true;
+        SyntaxAddSymbol(syntax, libc_sym);
+        symbol = libc_sym;
+      }
+    }
+  }
   // In a nested-name-specifier, a member function can hide an enclosing class
   // with the same ordinary name (`ReflectionVisit::ExtensionSet()` versus the
   // namespace type `ExtensionSet`).  If value lookup cannot complete the
