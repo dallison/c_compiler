@@ -92,7 +92,7 @@ FILE* fopen(const char* filename, const char* mode) {
   if (exclusive) {
     open_mode |= O_EXCL;
   }
-  int fd = open(filename, open_mode, 0777);
+  int fd = open(filename, open_mode, 0666);
   if (fd == -1) {
     return NULL;
   }
