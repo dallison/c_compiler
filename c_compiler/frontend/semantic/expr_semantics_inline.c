@@ -31,6 +31,7 @@
 #include "member_pointer.h"
 #include "statement_parser.h"
 #include "type_parse.h"
+#include "type_core.h"
 #include "type_class_internal.h"
 #include "type_inheritance.h"
 #include "type_special_member.h"
@@ -451,6 +452,79 @@ bool CXXConstructorCallElidesPrvalueSource(VectorASTNode* call) {
 // moves actuals into param init decls (`CopyArguments`). Temporarily sets
 // `current_function` to the callee for access checks during clone callback.
 // Caller replaces `call` with the returned node.
+// A VLA bound lives on the type, not in the statement tree. Cloning the body
+// remaps identifiers in statements but leaves the bound naming the callee's
+// original formal. Codegen then reads that formal as an argument of the
+// caller (x0), so `char x[inlen + 1]` allocates `(uintptr_t)first_arg` bytes.
+static bool RemapInlinedIdentifier(ASTNode* node, void* data, int child_id,
+                                   VisitorMode mode) {
+  (void)child_id;
+  if (mode != kVisitPreChildren || node == NULL ||
+      node->op != AST_OP(identifier)) {
+    return true;
+  }
+  Inliner* inliner = data;
+  IdentifierASTNode* id_node = (IdentifierASTNode*)node;
+  MapKeyType key;
+  key.p = id_node->symbol;
+  void* new_sym = MapFind(&inliner->argument_map, key);
+  if (new_sym != NULL) {
+    id_node->symbol = new_sym;
+  }
+  return true;
+}
+
+// A private copy of a type that contains a VLA, with the bound expression
+// rewritten onto the caller's symbols. The callee keeps its own type.
+static TypeRecord* CopyInlinedVLAType(TypeRecord* type, Inliner* inliner) {
+  TypeRecord* copy = TypeRecordCopy(type);
+  if (TypeIsVLA(copy) && copy->info.array.size.vla.size != NULL) {
+    // TypeRecordCopy aliases the bound (CloneVLAExpr). A private clone can be
+    // remapped without changing the callee's type.
+    ASTNode* bound = ASTNodeClone(copy->info.array.size.vla.size,
+                                  IdentityCloneNode, NULL, NULL);
+    ASTNodeVisit(bound, RemapInlinedIdentifier, 0, inliner);
+    copy->info.array.size.vla.size = bound;
+  }
+  if (copy->next != NULL && TypeIsVLA(copy->next)) {
+    TypeRecord* shared_next = copy->next;
+    TypeRecord* private_next = CopyInlinedVLAType(shared_next, inliner);
+    // Undo the ref TypeRecordCopy took on the callee's element type.
+    TypeRecordDecRef(shared_next);
+    copy->next = TypeRecordAdopt(private_next);
+  }
+  return copy;
+}
+
+static bool RebindInlinedVLABounds(ASTNode* node, void* data, int child_id,
+                                   VisitorMode mode) {
+  (void)child_id;
+  if (mode != kVisitPreChildren || node == NULL ||
+      node->op != AST_OP(vardecl)) {
+    return true;
+  }
+  VariableDeclarationASTNode* decl = (VariableDeclarationASTNode*)node;
+  Symbol* sym = decl->symbol;
+  if (sym == NULL || sym->type == NULL) {
+    return true;
+  }
+  bool has_vla = false;
+  for (TypeRecord* t = sym->type; t != NULL; t = t->next) {
+    if (TypeIsVLA(t)) {
+      has_vla = true;
+      break;
+    }
+  }
+  if (!has_vla) {
+    return true;
+  }
+  // The symbol is a counted owner (refs 1). A later pointer to the array
+  // takes a second ref. Leaving the copy at refs 0 makes that pointer's
+  // destructor free the array the symbol still holds.
+  sym->type = TypeRecordAdopt(CopyInlinedVLAType(sym->type, data));
+  return true;
+}
+
 // Inline a function call.
 // 1. Create new symbols for all formal args.
 // 2. Assign all actual values to new symbols.
@@ -497,6 +571,7 @@ ASTNode* InlineFunctionCall(FunctionInfo* info, VectorASTNode* call) {
   ASTNode* new_body = ASTNodeClone(info->body,
                                    InlineFunctionBodyStatement,
                                    &inliner, NULL);
+  ASTNodeVisit(new_body, RebindInlinedVLABounds, 0, &inliner);
   VectorAppend(statements, new_body);
   VectorAppend(statements, inliner.end_label);
 
