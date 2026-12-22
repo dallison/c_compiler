@@ -59,27 +59,19 @@ int getc(FILE* stream) {
   stream->rindex = 0;
   stream->rlimit = 0;
   if (stream->buffering_mode == _IOFBF) {
-    // Inlined: a nested call would load the stream from the wrong frame slot.
-    char* p = stream->buf;
-    int remaining = stream->bufsize;
-    ssize_t nread_buf[1];
-    while (remaining > 0) {
-      nread_buf[0] = read(stream->fd, p, remaining);
-      if (nread_buf[0] < 1) {
-        // EOF/error only if nothing was buffered this fill.
-        if (stream->rlimit == stream->rindex) {
-          SetErrorOrEof(stream, nread_buf[0]);
-        }
-        break;
-      }
-      stream->rlimit += nread_buf[0];
+    /* One read. A terminal or pipe often returns a short count; reading
+     * again to fill BUFSIZ would block until thousands more bytes arrive.
+     * Inlined: a nested call would load the stream from the wrong frame slot. */
+    ssize_t nread = read(stream->fd, stream->buf, (size_t)stream->bufsize);
+    if (nread < 1) {
+      SetErrorOrEof(stream, nread);
+    } else {
+      stream->rlimit = (int)nread;
 #if !defined(__6502__)
       if (stream->fd_pos_valid) {
-        stream->fd_pos += nread_buf[0];
+        stream->fd_pos += nread;
       }
 #endif
-      p += nread_buf[0];
-      remaining -= nread_buf[0];
     }
   } else {
     char* p = stream->buf + stream->rlimit;
