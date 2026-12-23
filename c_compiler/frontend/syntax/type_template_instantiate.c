@@ -143,6 +143,11 @@ static TypeRecord* SubstituteClassMemberType(TypeParser* parser, Struct* source,
 // compiler's non-conforming member-access extension.  The extension is retried
 // (flag cleared) only if a parameter is left unbound with no usable default.
 static bool g_deduce_defer_bare_member = false;
+// Partial ordering ([temp.deduct.partial]) matches parameter types, so a
+// cv-qualified placeholder such as `const T` in `const T*` only matches a
+// cv-qualified argument. Call deduction still ignores that cv and lets the
+// qualification conversion accept `T*` ([temp.deduct.call]).
+static bool g_deduce_partial_ordering = false;
 // Primary member templates are numbered after the enclosing class parameters
 // (`template_parameter_base`).  A call bound to that primary, rather than the
 // rebased instantiation, still has those absolute indices.  Deduction's
@@ -6091,6 +6096,21 @@ static bool DeduceFunctionTemplateTypeArgument(Vector* args,
   }
   int bare_parameter_index = -1;
   if (TypeIsTemplateParameterPlaceholder(formal, &bare_parameter_index)) {
+    Qualifiers pattern_cv =
+        GetQualifiers(formal) & (kQualConst | kQualVolatile);
+    if (g_deduce_partial_ordering && pattern_cv != 0) {
+      Qualifiers actual_cv =
+          GetQualifiers(actual) & (kQualConst | kQualVolatile);
+      if ((pattern_cv & ~actual_cv) != 0) {
+        return false;
+      }
+      TypeRecord* unqualified = TypeRecordCopy(actual);
+      SetQualifiers(unqualified, GetQualifiers(unqualified) & ~pattern_cv);
+      bool ok = SetDeducedFunctionTemplateTypeArgument(
+          args, explicit_arg_count, bare_parameter_index, unqualified);
+      TypeRecordDelete(unqualified);
+      return ok;
+    }
     return SetDeducedFunctionTemplateTypeArgument(
         args, explicit_arg_count, bare_parameter_index, actual);
   }
@@ -8233,8 +8253,10 @@ static bool DeducePartialOrderingTypeAlone(TypeRecord* func,
                                            TypeRecord* parameter,
                                            TypeRecord* argument) {
   int saved_base = g_deduce_template_parameter_base;
+  bool saved_partial = g_deduce_partial_ordering;
   g_deduce_template_parameter_base =
       FunctionExtraOf(&func->info.function)->template_parameter_base;
+  g_deduce_partial_ordering = true;
   size_t explicit_arg_count = 0;
   Vector* args =
       NewFunctionTemplateDeductionArguments(func, NULL, &explicit_arg_count);
@@ -8246,6 +8268,7 @@ static bool DeducePartialOrderingTypeAlone(TypeRecord* func,
                              /*free_element=*/false);
   }
   g_deduce_template_parameter_base = saved_base;
+  g_deduce_partial_ordering = saved_partial;
   return ok;
 }
 
@@ -8328,9 +8351,11 @@ static bool FunctionParametersAtLeastAsSpecialized(Symbol* specialized,
   }
   int saved_base = g_deduce_template_parameter_base;
   bool saved_defer = g_deduce_defer_bare_member;
+  bool saved_partial = g_deduce_partial_ordering;
   g_deduce_template_parameter_base =
       FunctionExtraOf(&gfunc->info.function)->template_parameter_base;
   g_deduce_defer_bare_member = true;
+  g_deduce_partial_ordering = true;
   size_t explicit_arg_count = 0;
   Vector* args =
       NewFunctionTemplateDeductionArguments(gfunc, NULL, &explicit_arg_count);
@@ -8357,6 +8382,7 @@ static bool FunctionParametersAtLeastAsSpecialized(Symbol* specialized,
   }
   g_deduce_template_parameter_base = saved_base;
   g_deduce_defer_bare_member = saved_defer;
+  g_deduce_partial_ordering = saved_partial;
   return ok;
 }
 
