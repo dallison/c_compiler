@@ -55,20 +55,6 @@ static int64_t DataStartAddress(Linker* linker, int64_t code_start,
   return address;
 }
 
-// Find the relocation associated with pc.
-static Relocation* FindRelocation(Linker* linker, int64_t pc) {
-  for (size_t file_index = 0; file_index < linker->files.length; file_index++) {
-    ObjectFile* file = linker->files.value.p[file_index];
-    for (size_t reloc_index = 0; reloc_index < file->relocations.length; reloc_index++) {
-      Relocation* reloc = file->relocations.value.p[reloc_index];
-      int64_t target_address = reloc->section->address + reloc->offset;
-      if (target_address == pc) {
-        return reloc;
-      }
-    }
-  }
-  return NULL;
-}
 
 static uint32_t EncodeAdrp(int rd, uint64_t pc, uint64_t target) {
   int64_t page_delta = ((int64_t)(target & ~0xfffULL) - (int64_t)(pc & ~0xfffULL)) >> 12;
@@ -134,6 +120,7 @@ static void HandlePICRelocation(
     int (*append_to_plt)(DynamicLinker*, LinkerSymbol*)) {
   switch (reloc->type) {
     case R_AARCH64_ADR_GOT_PAGE:
+    case R_AARCH64_LD64_GOT_LO12_NC:
       if (symbol != NULL) {
         symbol->got_index = append_data_to_got(dynamic, symbol);
       }
@@ -603,26 +590,28 @@ static void ApplyRelocation(Linker* linker, ObjectFile* file, Relocation* reloc,
     }
 
     case R_AARCH64_LD64_GOT_LO12_NC: {
-      Relocation* page_reloc = FindRelocation(linker, (int64_t)(P - 4));
-      if (page_reloc == NULL ||
-          page_reloc->type != R_AARCH64_ADR_GOT_PAGE) {
-        LinkerError(file, "Missing ADR_GOT_PAGE for LD64_GOT_LO12_NC");
-        return;
-      }
-      if (linker->dynamic_linker->got_group == NULL) {
+      // The lo12 field names the GOT slot of this relocation's own symbol.
+      // Non-allocatable sections such as .debug_line keep address 0, so a
+      // line-table relocation can share a numeric address with the ADRP
+      // that belongs to this pair.
+      if (linker->dynamic_linker == NULL ||
+          linker->dynamic_linker->got_group == NULL) {
         LinkerError(file, "GOT relocation in a link with no GOT");
         return;
       }
-      LinkerSymbol* got_symbol =
-          ObjectFileFindSymbol(file, page_reloc->symbol_name.value);
-      if (got_symbol == NULL) {
+      if (symbol == NULL) {
         LinkerError(file, "No symbol '%s' for LD64_GOT_LO12_NC",
-                    page_reloc->symbol_name.value);
+                    reloc->symbol_name.value);
+        return;
+      }
+      if (symbol->got_index < 0) {
+        LinkerError(file, "No GOT slot for LD64_GOT_LO12_NC symbol '%s'",
+                    reloc->symbol_name.value);
         return;
       }
       uint64_t got_address = linker->dynamic_linker->got_group->address;
-      uint64_t addr = got_address + (uint64_t)got_symbol->got_index * 8 +
-                      (uint64_t)page_reloc->addend;
+      uint64_t addr = got_address + (uint64_t)symbol->got_index * 8 +
+                      (uint64_t)A;
       // A load's unsigned immediate is scaled by the access size, so a 64 bit
       // ldr encodes the byte offset divided by 8.  Writing the byte offset
       // straight into the field multiplies the offset by 8.

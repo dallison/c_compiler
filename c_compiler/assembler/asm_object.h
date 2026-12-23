@@ -63,6 +63,8 @@ typedef struct AssemblerSymbol {
   bool is_constant;
   // Named by a `.local` directive, as opposed to only being referenced.
   bool explicit_local;
+  // ELF st_other visibility: 0 default, 1 internal, 2 hidden, 3 protected.
+  int visibility;
   // `.eqv` stores the expression and evaluates it at each use.
   bool is_eqv;
   bool eqv_busy;

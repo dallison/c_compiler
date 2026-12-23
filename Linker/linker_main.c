@@ -6,6 +6,7 @@
 //  Copyright © 2019 David Allison. All rights reserved.
 //
 #include <errno.h>
+#include <stdio.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -13,6 +14,35 @@
 #include <string.h>
 #include "linker_dynamic.h"
 #include <stdlib.h>
+
+static bool FileHasPrefix(const char* path, const char* prefix, size_t n) {
+  FILE* fp = fopen(path, "rb");
+  if (fp == NULL) {
+    return false;
+  }
+  char buf[8];
+  size_t got = fread(buf, 1, n, fp);
+  fclose(fp);
+  return got == n && memcmp(buf, prefix, n) == 0;
+}
+
+static bool FileIsElfRelocatable(const char* path) {
+  FILE* fp = fopen(path, "rb");
+  if (fp == NULL) {
+    return false;
+  }
+  unsigned char buf[18];
+  size_t got = fread(buf, 1, sizeof(buf), fp);
+  fclose(fp);
+  if (got < 18 || buf[0] != 0x7f || buf[1] != 'E' || buf[2] != 'L' ||
+      buf[3] != 'F') {
+    return false;
+  }
+  // e_type is at offset 16.  ET_REL is 1.  ELFDATA2LSB is 1.
+  unsigned type = buf[5] == 1 ? (unsigned)buf[16] | ((unsigned)buf[17] << 8)
+                              : ((unsigned)buf[16] << 8) | (unsigned)buf[17];
+  return type == 1;
+}
 
 /* Shared objects are named libfoo.so or a versioned libfoo.so.1 / .so.1.0. */
 static bool IsSharedLibraryArg(String* arg) {
@@ -62,7 +92,13 @@ String* Link(int argc, char** argv) {
     if (argv[i][0] == '-') {
       // Check for whole-word arguments first.
       bool option_ok = false;
-      if (strcmp(argv[i], "-shared") == 0) {
+      if (strcmp(argv[i], "-v") == 0 || strcmp(argv[i], "--version") == 0 ||
+          strcmp(argv[i], "-V") == 0) {
+        // Libtool and configure identify a GNU-compatible linker from this
+        // line.  daveld accepts the GNU ld options those tools emit.
+        printf("GNU ld (daveld) 0.1\n");
+        exit(0);
+      } else if (strcmp(argv[i], "-shared") == 0) {
         linker.building_dso = true;
         option_ok = true;
       } else if (strcmp(argv[i], "-pie") == 0 ||
@@ -108,10 +144,44 @@ String* Link(int argc, char** argv) {
                  strcmp(argv[i], "-pthreads") == 0) {
         /* Host packages pass -pthread; DaveOS libc is already threaded. */
         option_ok = true;
-      } else if (strcmp(argv[i], "-whole-archive") == 0) {
+      } else if (strcmp(argv[i], "--as-needed") == 0 ||
+                 strcmp(argv[i], "--no-as-needed") == 0 ||
+                 strcmp(argv[i], "-as-needed") == 0 ||
+                 strcmp(argv[i], "-no-as-needed") == 0) {
+        /* DaveOS records every DT_NEEDED library that is named on the
+         * command line.  GNU --as-needed would drop unused ones; accepting
+         * the flag keeps JDK and libtool link lines working. */
+        option_ok = true;
+      } else if (strcmp(argv[i], "--disable-new-dtags") == 0) {
+        linker.rpath_is_rpath = true;
+        option_ok = true;
+      } else if (strcmp(argv[i], "-z") == 0) {
+        i++;
+        if (i >= argc) {
+          fprintf(stderr, "-z needs a keyword\n");
+          break;
+        }
+        if (strcmp(argv[i], "origin") == 0) {
+          linker.origin_flag = true;
+        } else if (strcmp(argv[i], "defs") == 0) {
+          linker.no_undefined = true;
+        } else if (strcmp(argv[i], "nodefs") == 0) {
+          linker.no_undefined = false;
+        } else if (strcmp(argv[i], "now") == 0) {
+          linker.bind_now = true;
+        } else if (strcmp(argv[i], "lazy") == 0) {
+          linker.bind_now = false;
+        } else {
+          fprintf(stderr, "Unknown -z keyword %s\n", argv[i]);
+          break;
+        }
+        option_ok = true;
+      } else if (strcmp(argv[i], "-whole-archive") == 0 ||
+                 strcmp(argv[i], "--whole-archive") == 0) {
         whole_archive = true;
         option_ok = true;
-      } else if (strcmp(argv[i], "-no-whole-archive") == 0) {
+      } else if (strcmp(argv[i], "-no-whole-archive") == 0 ||
+                 strcmp(argv[i], "--no-whole-archive") == 0) {
         whole_archive = false;
         option_ok = true;
       } else if (strcmp(argv[i], "-rpath") == 0) {
@@ -122,7 +192,8 @@ String* Link(int argc, char** argv) {
         }
         VectorAppend(&linker.rpath, NewString(argv[i]));
         option_ok = true;
-      } else if (strcmp(argv[i], "-soname") == 0) {
+      } else if (strcmp(argv[i], "-soname") == 0 ||
+                 strcmp(argv[i], "--soname") == 0) {
         i++;
         if (i >= argc) {
           fprintf(stderr, "-soname needs a name\n");
@@ -145,6 +216,21 @@ String* Link(int argc, char** argv) {
             break;
           }
           option_ok = true;
+      } else if (strcmp(argv[i], "--version-script") == 0 ||
+                 strcmp(argv[i], "-version-script") == 0) {
+        i++;
+        if (i >= argc) {
+          fprintf(stderr, "--version-script needs a file\n");
+          break;
+        }
+        StringSet(&linker.version_script, argv[i]);
+        option_ok = true;
+      } else if (strncmp(argv[i], "--version-script=", 17) == 0) {
+        StringSet(&linker.version_script, argv[i] + 17);
+        option_ok = true;
+      } else if (strncmp(argv[i], "-version-script=", 16) == 0) {
+        StringSet(&linker.version_script, argv[i] + 16);
+        option_ok = true;
       } else if (strcmp(argv[i], "-origin") == 0) {
         i++;
         if (i >= argc) {
@@ -243,15 +329,18 @@ String* Link(int argc, char** argv) {
       String arg;
       StringInit(&arg, argv[i]);
       // Static libraries end in ".a". Bazel names an alwayslink archive
-      // ".lo" and expects every member to be linked.
-      if (StringEndsWith(&arg, ".lo")) {
+      // ".lo". zlib and libtool also emit ".lo" files that are ELF
+      // relocatable objects, so the suffix alone is not enough.
+      if (StringEndsWith(&arg, ".lo") &&
+          FileHasPrefix(argv[i], "!<arch>\n", 8)) {
         VectorAppend(&whole_static_library_names, (void*)argv[i]);
-      } else if (StringEndsWith(&arg, ".a")) {
+      } else if (StringEndsWith(&arg, ".a") ||
+                 FileHasPrefix(argv[i], "!<arch>\n", 8)) {
         VectorAppend(whole_archive ? &whole_static_library_names
                                   : &static_library_names,
                      (void*)argv[i]);
-      } else if (StringEndsWith(&arg, ".o")) {
-        // Object files end in ".o".
+      } else if (StringEndsWith(&arg, ".o") || StringEndsWith(&arg, ".lo") ||
+                 FileIsElfRelocatable(argv[i])) {
         String* filename = NewString(argv[i]);
         VectorAppend(&object_files, filename);
       } else if (IsSharedLibraryArg(&arg)) {
@@ -278,9 +367,10 @@ String* Link(int argc, char** argv) {
       // name with the extension .so
       for (size_t i = 0; i < object_files.length; i++) {
         String* filename = object_files.value.p[i];
-        if (StringEndsWith(filename, ".o")) {
-          StringSubstring(filename, 0,
-                          filename->length - 2, &linker.output_filename);
+        if (StringEndsWith(filename, ".o") || StringEndsWith(filename, ".lo")) {
+          size_t trim = StringEndsWith(filename, ".lo") ? 3 : 2;
+          StringSubstring(filename, 0, filename->length - trim,
+                          &linker.output_filename);
           StringAppend(&linker.output_filename, ".so");
           break;
         }

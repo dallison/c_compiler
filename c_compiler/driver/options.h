@@ -22,6 +22,7 @@ typedef enum {
   kOptionCompileOnly,        // Compile only, don't link.
   kOptionAssemblyOutput,     // Output asembly only, dont assemble.
   kOptionSyntaxOnly,         // Parse and analyze only; skip code generation.
+  kOptionPreprocessOnly,     // -E: write preprocessed tokens and stop.
   kOptionOutputFile,         // Output file name.
   kOptionIncludePath,        // Add to user include search path.
   kOptionSystemIncludePath,  // Add to system include search path.
@@ -30,6 +31,12 @@ typedef enum {
   kOptionDefineMacro,        // Define a macro.
   kOptionUndefineMacro,      // Undefine a macro.
   kOptionPic,                // Position Independent Code.
+  kOptionNoPic,              // -fno-PIC / -fno-PIE.
+  kOptionStrictAliasing,     // -fstrict-aliasing.
+  kOptionNoStrictAliasing,   // -fno-strict-aliasing.
+  kOptionVisibility,         // -fvisibility=default|hidden|protected|internal.
+  kOptionVisibilityInlinesHidden,    // -fvisibility-inlines-hidden.
+  kOptionNoVisibilityInlinesHidden,  // -fno-visibility-inlines-hidden.
   kOptionExceptions,         // -fexceptions: enable C++ exceptions.
   kOptionNoExceptions,       // -fno-exceptions: disable C++ exceptions.
   kOptionRtti,               // -frtti: accepted; RTTI stays enabled.

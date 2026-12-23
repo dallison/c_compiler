@@ -580,6 +580,31 @@ static bool IdentifierStartsType(Syntax* syntax) {
     return UndeclaredIdentifierStartsType(syntax);
   }
   if (StorageIs(sym->storage , STO(typedef))) {
+    // [basic.lookup.unqual]: inside a class or member function body, a
+    // non-type member of the enclosing class (or its bases) hides a
+    // namespace-scope typedef of the same name (`script_langsys_map = ...`).
+    if (CompilerIsCXX() && !sym->flags.is_block_scope &&
+        sym->member_lookup_class == NULL &&
+        !SyntaxCurrentIdentifierFollowedByScopeOperator(syntax)) {
+      Struct* owner = syntax->cxx_class_head;
+      if (owner == NULL && compiler != NULL &&
+          compiler->current_function != NULL &&
+          TypeIsFunction(compiler->current_function)) {
+        owner = compiler->current_function->info.function.cxx_member_owner;
+      }
+      bool is_injected_class_name =
+          owner != NULL && sym->type != NULL &&
+          TypeIsStructOrUnion(sym->type) &&
+          sym->type->info.struct_info == owner;
+      if (owner != NULL && !is_injected_class_name) {
+        StructMember* member = FindStructMember(owner, &syntax->lex->spelling);
+        if (member != NULL && !StructMemberIsNestedType(member) &&
+            !(member->symbol != NULL && TypeIsFunction(member->symbol->type) &&
+              member->symbol->type->info.function.is_constructor)) {
+          return false;
+        }
+      }
+    }
     // `C::m` and `C<T>::m` name a type only if `m` does.
     if (CompilerIsCXX() && sym->type != NULL &&
         TypeIsStructOrUnion(sym->type) &&
@@ -774,7 +799,23 @@ static bool CXXTypeStartsTemporaryExpression(Syntax* syntax) {
         case TOK(false):
         case TOK(nullptr):
         case TOK(this):
+        case TOK(rparen):
+          // `T()` is value-initialization.  A declarator cannot be empty.
           not_declarator = true;
+          break;
+        case TOK(star):
+          // `T(*this)` cannot declare the keyword `this`, so it is a
+          // functional cast of `*this` (HarfBuzz `Base (*this) = o`).
+          {
+            LexCheckpoint star;
+            LexCheckpointSave(syntax->lex, &star);
+            LexNextToken(syntax->lex);
+            if (LexLookingAt(syntax->lex, TOK(this))) {
+              not_declarator = true;
+            }
+            LexCheckpointRestore(syntax->lex, &star);
+            LexCheckpointDestruct(&star);
+          }
           break;
         default:
           break;
@@ -804,7 +845,10 @@ static bool CXXTypeStartsTemporaryExpression(Syntax* syntax) {
         depth == 0 &&
         (not_declarator || interior_member ||
          LexLookingAt(syntax->lex, TOK(dot)) ||
-         LexLookingAt(syntax->lex, TOK(arrow)));
+         LexLookingAt(syntax->lex, TOK(arrow)) ||
+         // `T()(args)` and `T(x)(y)` construct a temporary and call it.
+         // A declarator cannot be followed by another argument list.
+         LexLookingAt(syntax->lex, TOK(lparen)));
   }
   LexCheckpointRestore(syntax->lex, &checkpoint);
   LexCheckpointDestruct(&checkpoint);

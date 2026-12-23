@@ -79,3 +79,63 @@ int strncasecmp(const char *a, const char *b, size_t n) {
   }
   return tolower((unsigned char)*a) - tolower((unsigned char)*b);
 }
+
+char* strcasestr(const char* haystack, const char* needle) {
+  if (haystack == NULL || needle == NULL) {
+    return NULL;
+  }
+  if (needle[0] == '\0') {
+    return (char*)haystack;
+  }
+  for (; *haystack != '\0'; haystack++) {
+    const char* h = haystack;
+    const char* n = needle;
+    while (*h != '\0' && *n != '\0' &&
+           tolower((unsigned char)*h) == tolower((unsigned char)*n)) {
+      h++;
+      n++;
+    }
+    if (*n == '\0') {
+      return (char*)haystack;
+    }
+  }
+  return NULL;
+}
+
+int strverscmp(const char* s1, const char* s2) {
+  const unsigned char* p1 = (const unsigned char*)s1;
+  const unsigned char* p2 = (const unsigned char*)s2;
+  for (;;) {
+    while (*p1 != '\0' && *p1 == *p2) {
+      p1++;
+      p2++;
+    }
+    if (!(*p1 >= '0' && *p1 <= '9' && *p2 >= '0' && *p2 <= '9')) {
+      return (int)*p1 - (int)*p2;
+    }
+    while (*p1 == '0') {
+      p1++;
+    }
+    while (*p2 == '0') {
+      p2++;
+    }
+    const unsigned char* d1 = p1;
+    const unsigned char* d2 = p2;
+    while (*d1 >= '0' && *d1 <= '9') {
+      d1++;
+    }
+    while (*d2 >= '0' && *d2 <= '9') {
+      d2++;
+    }
+    if ((d1 - p1) != (d2 - p2)) {
+      return (d1 - p1) < (d2 - p2) ? -1 : 1;
+    }
+    while (p1 < d1) {
+      if (*p1 != *p2) {
+        return *p1 < *p2 ? -1 : 1;
+      }
+      p1++;
+      p2++;
+    }
+  }
+}

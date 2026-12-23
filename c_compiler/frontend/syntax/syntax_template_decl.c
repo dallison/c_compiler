@@ -93,6 +93,12 @@ void MaterializeDeferredClassTemplateType(Syntax* syntax, Symbol* sym) {
       TypeIsClassTemplatePlaceholder(sym->type)) {
     return;
   }
+  // A typedef does not need the specialization complete.  Instantiating
+  // `Table<Cfg>` while `Cfg` is still forward-declared leaves `CONFIG::Value`
+  // unresolved and caches that broken specialization.
+  if (StorageIs(sym->storage, STO(typedef))) {
+    return;
+  }
   TypeRecord* materialized =
       TypeMaterializeClassTemplateSpecialization(syntax, sym->type);
   if (materialized != sym->type) {
@@ -294,6 +300,55 @@ static void ValidateLiteralOperatorTemplate(Syntax* syntax, Symbol* symbol) {
   }
 }
 
+// True when an enclosing class of `str` is a class template.
+static bool NestedInClassTemplate(Struct* str) {
+  if (str == NULL) {
+    return false;
+  }
+  for (Struct* parent = str->lexical_parent; parent != NULL;
+       parent = parent->lexical_parent) {
+    if (parent->is_template || parent->template_parameters.length > 0 ||
+        (parent->tag_symbol != NULL && parent->tag_symbol->flags.is_template)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// `template<class T> class Outer<T>::Nested { ... };` defines a nested class
+// of the class template `Outer`.  The template head belongs to `Outer`.
+// Marking `Nested` as a class template leaves `Outer<int>::Nested`
+// unspecialized.  A nested class template keeps its own head:
+// `template<class T> template<class U> class Outer<T>::Inner` is parsed
+// while `T` is already in scope, so this head is `Inner`'s.
+static bool TemplateHeadBelongsToEnclosingClass(Syntax* syntax) {
+  if (syntax == NULL || syntax->last_parsed_tag == NULL ||
+      syntax->last_parsed_tag->type == NULL ||
+      !TypeIsStructOrUnion(syntax->last_parsed_tag->type) ||
+      syntax->last_parsed_tag->type->info.struct_info == NULL) {
+    return false;
+  }
+  Struct* nested = syntax->last_parsed_tag->type->info.struct_info;
+  if (!NestedInClassTemplate(nested)) {
+    return false;
+  }
+  bool nested_is_template =
+      nested->is_template ||
+      (nested->tag_symbol != NULL && nested->tag_symbol->flags.is_template);
+  if (!nested_is_template) {
+    return true;
+  }
+  int current_len = CurrentTemplateParameterListLength(syntax);
+  int nested_len = nested->template_parameters.length > 0
+                       ? (int)nested->template_parameters.length
+                       : nested->template_parameter_count;
+  int total = syntax->current_template_parameter_count;
+  if (total > current_len && current_len == nested_len) {
+    return false;
+  }
+  return true;
+}
+
 // Marks entities in a parsed `template` declaration as templates and attaches
 // the current parameter list, constraints, and variable-template state.
 static void MarkTemplateDeclaration(Syntax* syntax, ASTNode* node) {
@@ -372,6 +427,9 @@ static void MarkTemplateDeclaration(Syntax* syntax, ASTNode* node) {
         SyntaxError(syntax, "Template parameter pack must be last");
         break;
       }
+    }
+    if (TemplateHeadBelongsToEnclosingClass(syntax)) {
+      return;
     }
     bool already_class_template =
         syntax->last_parsed_tag->flags.is_template;
@@ -714,7 +772,10 @@ ASTNode* ParseTemplateDeclaration(Syntax* syntax) {
   bool old_parsing_specialization = syntax->parsing_template_specialization;
   bool is_specialization = syntax->current_template_parameters->length == 0;
   syntax->parsing_template_declaration = !is_specialization;
-  syntax->parsing_template_specialization = is_specialization;
+  // `template<> template<typename T> T C<8>::f(T)` keeps the outer
+  // explicit specialization while the inner head is still a template.
+  syntax->parsing_template_specialization =
+      is_specialization || old_parsing_specialization;
   if (is_specialization && LexLookingAt(syntax->lex, TOK(concept))) {
     SyntaxError(syntax, "concept specialization is not permitted");
     SyntaxRecover(syntax, TC(semicolon));

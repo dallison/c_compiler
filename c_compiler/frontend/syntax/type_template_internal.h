@@ -211,6 +211,7 @@ size_t TypeDeferredNestedMemberBodyMark(void);
 void TypeFlushDeferredNestedMemberBodiesOutsideClass(TypeParser* parser,
                                                      size_t watermark);
 void ReanalyzeDeferredDependentAssignments(TypeParser* parser, TypeRecord* type);
+bool TypeMentionsSubstitutionPattern(TypeParser* parser, TypeRecord* type);
 
 TemplateArgument* NewEmptyPackTemplateArgument(TemplateParameterKind kind);
 

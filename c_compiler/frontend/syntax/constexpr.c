@@ -763,18 +763,25 @@ static Symbol* ConstexprResolveVirtualMember(ConstexprObject* object,
   return resolved->symbol;
 }
 
+static bool ConstexprIsNamespaceAllocationName(Symbol* symbol,
+                                              const char* name) {
+  return symbol != NULL && StringEqual(&symbol->name, name) &&
+         symbol->type != NULL && TypeIsFunction(symbol->type) &&
+         symbol->type->info.function.cxx_member_owner == NULL;
+}
+
 static bool ConstexprIsAllocationFunction(Symbol* symbol) {
   return symbol != NULL &&
          (StringEqual(&symbol->name, "operator new") ||
           StringEqual(&symbol->name, "operator new[]") ||
-          StringEqual(&symbol->name, "malloc"));
+          ConstexprIsNamespaceAllocationName(symbol, "malloc"));
 }
 
 static bool ConstexprIsDeallocationFunction(Symbol* symbol) {
   return symbol != NULL &&
          (StringEqual(&symbol->name, "operator delete") ||
           StringEqual(&symbol->name, "operator delete[]") ||
-          StringEqual(&symbol->name, "free"));
+          ConstexprIsNamespaceAllocationName(symbol, "free"));
 }
 
 static bool ConstexprIsReallocationFunction(Symbol* symbol) {
@@ -965,9 +972,10 @@ static bool ConstexprEvaluateAllocationCall(ConstEvalContext* ctx,
       }
       return true;
     }
-    ReportConstexprPlacementFailure(
-        node, "selected placement allocation function is not permitted in a "
-              "constant expression");
+    // A call named `malloc` with extra arguments is not the C allocation
+    // function and is not a placement new.  HotSpot `os::malloc(size, flags,
+    // stack)` is an ordinary runtime call; a failed pointer-constant probe
+    // must not diagnose it as a placement allocation.
     return false;
   }
   ASTNode* size_expr = call->children->value.p[0];

@@ -224,6 +224,64 @@ long double powl(long double x, long double y);
 
 #ifdef __cplusplus
 }
+
+static inline int fpclassify(float value) {
+  return __davecc_fpclassify((double)value);
+}
+static inline int fpclassify(double value) {
+  return __davecc_fpclassify(value);
+}
+static inline int fpclassify(long double value) {
+  return sizeof(long double) > sizeof(double)
+             ? __davecc_fpclassifyl(value)
+             : __davecc_fpclassify((double)value);
+}
+static inline int isfinite(float value) {
+  return fpclassify(value) > FP_INFINITE;
+}
+static inline int isfinite(double value) {
+  return fpclassify(value) > FP_INFINITE;
+}
+static inline int isfinite(long double value) {
+  return fpclassify(value) > FP_INFINITE;
+}
+static inline int isinf(float value) {
+  return fpclassify(value) == FP_INFINITE;
+}
+static inline int isinf(double value) {
+  return fpclassify(value) == FP_INFINITE;
+}
+static inline int isinf(long double value) {
+  return fpclassify(value) == FP_INFINITE;
+}
+static inline int isnan(float value) {
+  return fpclassify(value) == FP_NAN;
+}
+static inline int isnan(double value) {
+  return fpclassify(value) == FP_NAN;
+}
+static inline int isnan(long double value) {
+  return fpclassify(value) == FP_NAN;
+}
+static inline int isnormal(float value) {
+  return fpclassify(value) == FP_NORMAL;
+}
+static inline int isnormal(double value) {
+  return fpclassify(value) == FP_NORMAL;
+}
+static inline int isnormal(long double value) {
+  return fpclassify(value) == FP_NORMAL;
+}
+static inline int signbit(float value) {
+  return __davecc_signbit((double)value);
+}
+static inline int signbit(double value) {
+  return __davecc_signbit(value);
+}
+static inline int signbit(long double value) {
+  return sizeof(long double) > sizeof(double) ? __davecc_signbitl(value)
+                                              : __davecc_signbit((double)value);
+}
 #endif
 
 #endif /* math_h */

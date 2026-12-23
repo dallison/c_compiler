@@ -341,7 +341,7 @@ static ASTNode* ParseBinaryOperand(Syntax* syntax, TokenClass followers,
     syntax->found_open_paren = true;
     return ParsePostfixExpression(syntax, followers);
   }
-  return ParseCastExpression(syntax, followers);
+  return ParsePmExpression(syntax, followers);
 }
 
 
@@ -383,7 +383,14 @@ ASTNode* ParseConditionalExpression(Syntax* syntax,
   ASTNode* result =
       ParseBinaryExpression(syntax, followers, kBinaryPrecedenceLogicalOr);
   if (LexMatch(syntax->lex, TOK(question))) {
-    ASTNode* left = SyntaxParseExpression(syntax, followers);
+    // GNU `cond ?: alt` omits the middle operand.  The true arm is a clone of
+    // the condition so later analysis sees an ordinary conditional; codegen
+    // evaluates that condition once.  The colon carries the marker because
+    // every question-node flag bit is already assigned.
+    bool gnu_omitted_middle = syntax->lex->current_token == TOK(colon);
+    ASTNode* left = gnu_omitted_middle
+                        ? ASTNodeClone(result, IdentityCloneNode, NULL, NULL)
+                        : SyntaxParseExpression(syntax, followers);
     ASTNode* right = NULL;
     if (LexMatch(syntax->lex, TOK(colon))) {
       right = ParseConditionalExpression(syntax, followers);
@@ -407,6 +414,9 @@ ASTNode* ParseConditionalExpression(Syntax* syntax,
     right =
         NewBinaryASTNode(AST_OP(colon), NULL,
                          syntax->lex->current_token_location, left, right);
+    if (gnu_omitted_middle) {
+      right->flags |= kASTCompilerGeneratedGoto;
+    }
     result =
         NewBinaryASTNode(AST_OP(question), NULL,
                          syntax->lex->current_token_location, result, right);

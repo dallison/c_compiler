@@ -17,7 +17,7 @@ static const char* k_locale_names[] = {
     "POSIX.utf8",  "en_US",        "en_US.UTF-8", "en_US.utf8", NULL,
 };
 
-static const char* cat_name[6];
+static const char* cat_name[7];
 static char all_name[160];
 
 static char decimal_point[] = ".";
@@ -84,19 +84,19 @@ static struct lconv en_us_locale = {
 };
 
 static int valid_category(int category) {
-  return category >= LC_ALL && category <= LC_TIME;
+  return category >= LC_ALL && category <= LC_MESSAGES;
 }
 
 static void locale_init(void) {
   int i;
   if (cat_name[LC_CTYPE] != NULL) return;
-  for (i = LC_COLLATE; i <= LC_TIME; i++) cat_name[i] = "C";
+  for (i = LC_COLLATE; i <= LC_MESSAGES; i++) cat_name[i] = "C";
 }
 
 static int locale_is_en_us(void) {
   int i;
   locale_init();
-  for (i = LC_COLLATE; i <= LC_TIME; i++) {
+  for (i = LC_COLLATE; i <= LC_MESSAGES; i++) {
     if (strncmp(cat_name[i], "en_US", 5) == 0) return 1;
   }
   return 0;
@@ -115,12 +115,12 @@ static char* locale_all(void) {
   int i;
   int same = 1;
   size_t used = 0;
-  for (i = LC_COLLATE + 1; i <= LC_TIME; i++) {
+  for (i = LC_COLLATE + 1; i <= LC_MESSAGES; i++) {
     if (strcmp(cat_name[i], cat_name[LC_COLLATE]) != 0) same = 0;
   }
   if (same) return (char*)cat_name[LC_COLLATE];
   all_name[0] = '\0';
-  for (i = LC_COLLATE; i <= LC_TIME; i++) {
+  for (i = LC_COLLATE; i <= LC_MESSAGES; i++) {
     size_t n = strlen(cat_name[i]);
     if (i != LC_COLLATE) {
       if (used + 1 >= sizeof all_name) break;
@@ -146,7 +146,7 @@ char* setlocale(int category, const char* locale) {
   name = locale_canon(locale);
   if (name == NULL) return NULL;
   if (category == LC_ALL) {
-    for (i = LC_COLLATE; i <= LC_TIME; i++) cat_name[i] = name;
+    for (i = LC_COLLATE; i <= LC_MESSAGES; i++) cat_name[i] = name;
     return (char*)name;
   }
   cat_name[category] = name;
@@ -156,6 +156,72 @@ char* setlocale(int category, const char* locale) {
 struct lconv* localeconv(void) {
   if (locale_is_en_us()) return &en_us_locale;
   return &c_locale;
+}
+
+struct __davecc_locale {
+  char name[32];
+};
+
+static struct __davecc_locale global_locale = {"C"};
+static __thread locale_t thread_locale;
+
+locale_t newlocale(int category_mask, const char* locale, locale_t base) {
+  const char* name;
+  locale_t loc;
+  (void)base;
+  if (category_mask == 0 || (category_mask & ~LC_ALL_MASK) != 0) {
+    errno = EINVAL;
+    return NULL;
+  }
+  if (locale == NULL) {
+    errno = EINVAL;
+    return NULL;
+  }
+  name = locale_canon(locale[0] == '\0' ? "C" : locale);
+  if (name == NULL) {
+    errno = ENOENT;
+    return NULL;
+  }
+  loc = (locale_t)malloc(sizeof(*loc));
+  if (loc == NULL) {
+    errno = ENOMEM;
+    return NULL;
+  }
+  strncpy(loc->name, name, sizeof(loc->name) - 1);
+  loc->name[sizeof(loc->name) - 1] = '\0';
+  return loc;
+}
+
+locale_t duplocale(locale_t locobj) {
+  if (locobj == NULL) {
+    errno = EINVAL;
+    return NULL;
+  }
+  if (locobj == LC_GLOBAL_LOCALE) {
+    return newlocale(LC_ALL_MASK, setlocale(LC_ALL, NULL), NULL);
+  }
+  return newlocale(LC_ALL_MASK, locobj->name, NULL);
+}
+
+void freelocale(locale_t locobj) {
+  if (locobj == NULL || locobj == LC_GLOBAL_LOCALE) {
+    return;
+  }
+  free(locobj);
+}
+
+locale_t uselocale(locale_t newloc) {
+  locale_t prev = thread_locale != NULL ? thread_locale : LC_GLOBAL_LOCALE;
+  if (newloc == NULL) {
+    return prev;
+  }
+  if (newloc == LC_GLOBAL_LOCALE) {
+    thread_locale = NULL;
+    return prev;
+  }
+  thread_locale = newloc;
+  (void)global_locale;
+  return prev;
 }
 
 /* Message catalog: lines of "set msg text…" (set and msg are positive ints). */

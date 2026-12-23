@@ -100,6 +100,7 @@ void SyntaxInit(Syntax* syntax, Lex* lex) {
   syntax->parsing_friend_declaration_specifier = false;
   syntax->case_label_chains_to_next_label = false;
   syntax->parsing_default_member_initializer = false;
+  syntax->parsing_sizeof_operand = 0;
   syntax->expression_nesting_depth = 0;
   syntax->struct_definition_depth = 0;
   syntax->enum_bodies_parsed = 0;
@@ -488,22 +489,34 @@ static Symbol* FindCurrentClassMemberTag(Syntax* syntax, String* name) {
   if (owner == NULL) {
     return NULL;
   }
-  StructMember* member = NULL;
-  for (Struct* scope = owner; scope != NULL && member == NULL;
-       scope = scope->lexical_parent) {
-    member = FindStructMember(scope, name);
-  }
-  if (member == NULL || member->symbol == NULL ||
-      !StorageIs(member->symbol->storage, STO(typedef)) ||
-      member->symbol->type == NULL) {
-    return NULL;
-  }
-  TypeRecord* type = member->symbol->type;
-  if (TypeIsStructOrUnion(type) && type->info.struct_info != NULL) {
-    return type->info.struct_info->tag_symbol;
-  }
-  if (TypeIsEnum(type) && type->info.enum_info != NULL) {
-    return type->info.enum_info->tag_symbol;
+  // A base constructor has the same spelling as the base class.
+  // `FindStructMember` returns that constructor, which would hide the
+  // nested type / injected-class-name that tag lookup needs (`Base::n`
+  // inside `Derived::f`).
+  for (Struct* scope = owner; scope != NULL; scope = scope->lexical_parent) {
+    StructMember* member = FindStructMember(scope, name);
+    if (member != NULL && member->symbol != NULL &&
+        member->is_member_function && member->symbol->type != NULL &&
+        TypeIsFunction(member->symbol->type) &&
+        member->symbol->type->info.function.is_constructor) {
+      Symbol* injected = FindInheritedInjectedClassName(scope, name);
+      if (injected != NULL) {
+        return injected;
+      }
+      member = NULL;
+    }
+    if (member == NULL || member->symbol == NULL ||
+        !StorageIs(member->symbol->storage, STO(typedef)) ||
+        member->symbol->type == NULL) {
+      continue;
+    }
+    TypeRecord* type = member->symbol->type;
+    if (TypeIsStructOrUnion(type) && type->info.struct_info != NULL) {
+      return type->info.struct_info->tag_symbol;
+    }
+    if (TypeIsEnum(type) && type->info.enum_info != NULL) {
+      return type->info.enum_info->tag_symbol;
+    }
   }
   return NULL;
 }

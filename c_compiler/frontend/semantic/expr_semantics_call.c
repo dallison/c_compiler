@@ -533,7 +533,7 @@ ASTNode* NewAnalyzedBuiltinAddressOf(ASTNode* sub,
       NewUnaryASTNode(AST_OP(address), pointer_type, location, sub);
   ASTNodeSetType(address, pointer_type);
   sub->flags |= kASTNeedAddress;
-  address->flags |= kASTAnalyzed;
+  address->flags |= kASTAnalyzed | kASTBuiltinAddress;
   return address;
 }
 
@@ -1479,6 +1479,12 @@ bool CurrentFunctionCanAccessMember(Struct* lookup_context,
   } else if (current_owner == NULL && func != NULL &&
              TypeIsFunction(func)) {
     current_owner = CXXLambdaEnclosingClassAccessContext(func);
+  } else if (current_owner == NULL && func == NULL &&
+             compiler->syntax.cxx_class_head != NULL) {
+    // Trailing return types (`auto f() -> decltype(member)`) and other
+    // class-body declarator expressions are analyzed before `current_function`
+    // is entered, while `cxx_class_head` already names the enclosing class.
+    current_owner = compiler->syntax.cxx_class_head;
   }
   if (CurrentFunctionIsFriendOf(owner) ||
       (lookup_context != owner && CurrentFunctionIsFriendOf(lookup_context)) ||
@@ -3101,6 +3107,9 @@ static void FunctionCallAnalyzeAndAttachCallee(VectorASTNode* node,
   *syntactic_class_construction =
       old_callee != NULL &&
       (old_callee->flags & kASTCXXFunctionalConstruction) != 0;
+  if (old_callee != NULL) {
+    old_callee->flags |= kASTCalleeExpression;
+  }
   ASTNode* analyzed_callee =
       *syntactic_class_construction ? old_callee : AnalyzeExpression(old_callee);
   if (analyzed_callee != old_callee) {
@@ -3516,7 +3525,12 @@ static ASTNode* FunctionCallResolveCalleeAndTemplates(VectorASTNode* node,
   }
   IdentifierASTNode* id = (IdentifierASTNode*)node->left;
   CheckDeletedFunctionUse(id->symbol, (ASTNode*)node);
+  // A static data member of a class template is marked `is_template` because
+  // its out-of-line definition is a template.  Calling that member
+  // (`_load_func(addr)`) is an ordinary function-pointer call, not a
+  // function-template instantiation.
   if (id->symbol == NULL || !id->symbol->flags.is_template ||
+      id->symbol->type == NULL || !TypeIsFunction(id->symbol->type) ||
       has_pack_expansion_actual) {
     return NULL;
   }
@@ -3750,9 +3764,6 @@ static void FunctionCallConvertOneFixedArgument(VectorASTNode* node,
         actual = FoldConstantArgument(actual);
       }
     }
-    bool discards_qualifiers =
-        TypeIsEffectivelyConst(actual->type) &&
-        !TypeIsEffectivelyConst(reference_type->next);
     if (!polymorphic_special_this &&
         !TypeEqualIgnoringQualifiers(actual->type, reference_type->next)) {
       ASTNode* base_bound =
@@ -3769,6 +3780,9 @@ static void FunctionCallConvertOneFixedArgument(VectorASTNode* node,
         actual = node->children->value.p[index];
       }
     }
+    bool discards_qualifiers =
+        TypeIsEffectivelyConst(actual->type) &&
+        !TypeIsEffectivelyConst(reference_type->next);
     if (discards_qualifiers) {
       SemanticError(actual, "Reference argument discards qualifiers");
     } else if (!ReferenceCanBind(actual, reference_type)) {
@@ -3807,7 +3821,6 @@ static void FunctionCallConvertOneFixedArgument(VectorASTNode* node,
         TypeIsFunction(formal->type->next)) {
       ASTNode* lambda_expr = CXXLambdaConversionExpression(actual);
       if (lambda_expr != NULL &&
-          (lambda_expr->flags & kASTLambdaExpression) != 0 &&
           LambdaCallMatchesFunctionPointer(lambda_expr, formal->type)) {
         ASTNode* converted = LambdaToFunctionPointer(
             lambda_expr, formal->type->next);

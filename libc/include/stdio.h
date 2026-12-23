@@ -158,6 +158,8 @@ int fflush(FILE *stream);
 FILE *fopen(const char * restrict filename,
      const char * restrict mode);
 FILE *fdopen(int fd, const char *mode);
+FILE *popen(const char *command, const char *mode);
+int pclose(FILE *stream);
 static inline int fileno(FILE* file) {
   return file == NULL ? -1 : file->fd;
 }
@@ -196,6 +198,8 @@ int vsscanf(const char * restrict s,
 int fgetc(FILE *stream);
 char *fgets(char * restrict s, int n,
      FILE * restrict stream);
+ssize_t getdelim(char **lineptr, size_t *n, int delim, FILE *stream);
+ssize_t getline(char **lineptr, size_t *n, FILE *stream);
 int fputc(int c, FILE *stream);
 int putc(int c, FILE *stream);
 int fputs(const char * restrict s,
@@ -223,6 +227,9 @@ int feof(FILE *stream);
 int ferror(FILE *stream);
 void perror(const char *s);
 char* strerror(int errnum);
+void flockfile(FILE* stream);
+int ftrylockfile(FILE* stream);
+void funlockfile(FILE* stream);
 
 #ifdef __cplusplus
 }

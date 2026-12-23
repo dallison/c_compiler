@@ -107,6 +107,19 @@ struct daveos_thread_create {
 #define DAVEOS_SYS_PMEM_SYNC (DAVEOS_SYS_BASE + 68)
 /* x0 = ssid user pointer, x1 = psk user pointer. WPA2-PSK join on wlan0. */
 #define DAVEOS_SYS_WLAN_JOIN (DAVEOS_SYS_BASE + 69)
+/* x0 = link-map index, x1 = DaveOsDlPhdr*. Returns 1 when an object was
+ * written, 0 when index is past the last object, or -errno. */
+#define DAVEOS_SYS_DL_ITERATE (DAVEOS_SYS_BASE + 72)
+
+#ifndef DAVEOS_DL_PHDR_STRUCT
+#define DAVEOS_DL_PHDR_STRUCT
+struct DaveOsDlPhdr {
+  unsigned long long load_bias;
+  unsigned long long map_start;
+  unsigned long long map_end;
+  char name[64];
+};
+#endif
 
 #ifndef DAVEOS_PMEM_INFO_STRUCT
 #define DAVEOS_PMEM_INFO_STRUCT
@@ -168,8 +181,12 @@ struct DaveOsPmemInfo {
 #define DAVEOS_NETIF_LIST 2
 
 /* Linux-compatible clone / pidfd bits (DaveOS subset). */
+#ifndef CLONE_PIDFD
 #define CLONE_PIDFD 0x1000
+#endif
+#ifndef PIDFD_NONBLOCK
 #define PIDFD_NONBLOCK 0x800
+#endif
 
 #define DAVEOS_NETSTAT_TCP 6
 #define DAVEOS_NETSTAT_UDP 17
@@ -285,6 +302,7 @@ struct DaveOsTermios {
   unsigned int c_oflag;
   unsigned int c_cflag;
   unsigned int c_lflag;
+  unsigned char c_line;
   unsigned char c_cc[32];
   unsigned int c_ispeed;
   unsigned int c_ospeed;

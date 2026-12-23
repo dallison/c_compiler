@@ -442,9 +442,24 @@ static Type ParseEnumConstants(TypeParser* parser, Enum* e,
       // C enumerators have type int.  C++ enumerators have the enumeration
       // type ([dcl.enum]), so `E(k)` is an exact match and beats a
       // conversion of the value 0 to a pointer.
-      Symbol* ec = (e->is_scoped || CompilerIsCXX())
-          ? NewScopedEnumConstant(const_name.value, assigned_value, enum_type)
-          : NewEnumConstant(const_name.value, assigned_value);
+      // [dcl.enum]: before the closing brace, enumerators of an enum with a
+      // fixed underlying type have that underlying type, so `enum class R {
+      // event, service = event + 6 }` can add integers.
+      Symbol* ec;
+      if (e->is_scoped && e->has_fixed_underlying) {
+        TypeRecord* underlying = NewTypeRecordWithSize(
+            e->fixed_underlying_type, kQualPlain);
+        underlying->size = e->fixed_underlying_size;
+        underlying->bit_width = e->fixed_underlying_bit_width;
+        SetQualifiers(underlying, kQualConst);
+        ec = NewSymbol(const_name.value, underlying, STO(implicit));
+        ec->value.ivalue = assigned_value;
+        ec->flags.value_set = true;
+      } else if (e->is_scoped || CompilerIsCXX()) {
+        ec = NewScopedEnumConstant(const_name.value, assigned_value, enum_type);
+      } else {
+        ec = NewEnumConstant(const_name.value, assigned_value);
+      }
       if (!CompilerIsCXX() && e->has_fixed_underlying) {
         TypeRecordDelete(ec->type);
         ec->type = TypeRecordCopy(enum_type);
@@ -503,7 +518,8 @@ static Type ParseEnumConstants(TypeParser* parser, Enum* e,
 static Symbol* ParseEnumBody(TypeParser* parser, String* tag_name,
                              bool is_scoped,
                              TypeRecord* explicit_underlying,
-                             Vector* attributes) {
+                             Vector* attributes,
+                             Symbol* qualified_definition_tag) {
   // We have an enum body.
   // First check that this is not a duplicate definition.
   parser->syntax->enum_bodies_parsed++;
@@ -512,7 +528,9 @@ static Symbol* ParseEnumBody(TypeParser* parser, String* tag_name,
   if (empty_tag_name) {
     SyntaxFakeTagName(parser->syntax, tag_name);
   }
-  Symbol* tag = SyntaxFindTopScopeTag(parser->syntax, tag_name);
+  Symbol* tag = qualified_definition_tag != NULL
+                    ? qualified_definition_tag
+                    : SyntaxFindTopScopeTag(parser->syntax, tag_name);
   if (tag != NULL && (tag->flags.is_using_alias || tag->type == NULL)) {
     // A using-directive made this name visible; an enum definition in this
     // scope still introduces a distinct enumeration.
@@ -611,8 +629,13 @@ static Symbol* ParseEnumBody(TypeParser* parser, String* tag_name,
   if (e->is_scoped || CompilerIsCXX()) {
     for (size_t i = 0; i < e->constants.length; i++) {
       Symbol* constant = e->constants.value.p[i];
-      constant->type->type |= t;
-      constant->type->size = tag->type->size;
+      // During the enumerator list a scoped enumerator has the underlying
+      // integer type, which may be a shared interned record.  After the
+      // closing brace it has the enumeration type.
+      TypeRecord* enum_const_type = TypeRecordCopy(tag->type);
+      SetQualifiers(enum_const_type,
+                    GetQualifiers(enum_const_type) | kQualConst);
+      SymbolSetType(constant, enum_const_type);
     }
   }
   
@@ -691,12 +714,33 @@ Symbol* TypeParserParseEnum(TypeParser* parser) {
       SyntaxAddTag(parser->syntax, tag);
       goto done;
     }
+    Symbol* qualified_definition_tag = NULL;
     if (has_qualified_tag) {
-      SyntaxError(parser->syntax, "Cannot define qualified enum tag %s",
-                  qualified_tag.spelling.value);
+      // Out-of-line definition of a nested enum:
+      // `enum class Outer::Inner::E { ... };`
+      Symbol* resolved =
+          SyntaxFindQualifiedSymbol(parser->syntax, &qualified_tag);
+      if (resolved == NULL) {
+        resolved = SyntaxFindQualifiedTag(parser->syntax, &qualified_tag);
+      }
+      if (resolved != NULL && resolved->type != NULL &&
+          TypeIsEnum(resolved->type) &&
+          resolved->type->info.enum_info != NULL) {
+        qualified_definition_tag =
+            resolved->type->info.enum_info->tag_symbol;
+        if (qualified_definition_tag == NULL) {
+          qualified_definition_tag = resolved;
+        }
+      }
+      if (qualified_definition_tag == NULL) {
+        SyntaxError(parser->syntax, "Unknown qualified enum tag %s",
+                    qualified_tag.spelling.value);
+      } else {
+        StringSetString(&tag_name, &qualified_definition_tag->name);
+      }
     }
     tag = ParseEnumBody(parser, &tag_name, is_scoped, explicit_underlying,
-                        &attributes);
+                        &attributes, qualified_definition_tag);
   } else {
     // No open brace, this is a reference to an existing enum or the
     // creation of a new one.
@@ -734,7 +778,11 @@ Symbol* TypeParserParseEnum(TypeParser* parser) {
       if (tag->type != NULL && TypeIsEnum(tag->type) &&
           tag->type->info.enum_info != NULL) {
         tag->type->info.enum_info->tag_symbol = tag;
-        if (tag->type->info.enum_info->is_scoped != is_scoped) {
+        // `enum CompileCommand` may name an existing `enum class
+        // CompileCommand`.  Scopedness must match only for an opaque
+        // declaration that redeclares the enum.
+        if (opaque_declaration &&
+            tag->type->info.enum_info->is_scoped != is_scoped) {
           SyntaxError(parser->syntax,
                       "Enum %s redeclared with different scopedness",
                       tag->name.value);

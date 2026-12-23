@@ -45,6 +45,7 @@ typedef struct {
 
 ASTNode* ParseCXXCoYieldExpression(Syntax* syntax, TokenClass followers);
 ASTNode* ParseCastExpression(Syntax* syntax, TokenClass followers);
+ASTNode* ParsePmExpression(Syntax* syntax, TokenClass followers);
 ASTNode* ParsePostfixExpression(Syntax* syntax, TokenClass followers);
 bool CXXExpressionContainsParameterPack(Syntax* syntax, ASTNode* node);
 bool CXXTemplateArgumentReferencesParameterPack( CXXPackExpressionSearch* search, TemplateArgument* argument);

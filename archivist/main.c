@@ -36,6 +36,7 @@ typedef enum  {
   kCreate = 128,        // Don't warn if archive is created.
   kUpdate = 256,        // Update only if newer.
   kVerbose = 512,       // Verbose output, like ar.
+  kIndex = 1024,        // Write the archive symbol table (`s` with r/d/...).
 } Command;
 
 static bool CommandCompatible(Command old, Command new) {
@@ -46,12 +47,21 @@ static bool CommandCompatible(Command old, Command new) {
     return true;
   }
   int mask = kEndCommands - 1;  // Don't include modifiers.
-  return ((old | new) & mask) == old;
+  // `c` and `u` are modifiers.  Traditional `ar cru` is one replace
+  // operation, which is what libtool passes as AR_FLAGS.
+  if ((old & mask) == 0 || (new & mask) == 0) {
+    return true;
+  }
+  return ((old | new) & mask) == (old & mask);
 }
 
 static Command ParseCommand(const char* s) {
   Command command = kNone;
   Command new;
+  /* GNU ar accepts an optional leading dash: `ar -crvs`. */
+  if (*s == '-') {
+    s++;
+  }
   while (*s != '\0') {
     switch (*s) {
       case 't':
@@ -70,7 +80,8 @@ static Command ParseCommand(const char* s) {
          new = kExtract;
          break;
       case 's':
-         new = kSymbols;
+         /* GNU `s` is an index modifier with r/d/q, and a command alone. */
+         new = kIndex;
          break;
       case 'c':
         new = kCreate;
@@ -88,6 +99,9 @@ static Command ParseCommand(const char* s) {
     }
     command |= new;
     s++;
+  }
+  if ((command & (kEndCommands - 1)) == 0 && (command & kIndex) != 0) {
+    command |= kSymbols;
   }
   return command;
 }
@@ -165,17 +179,21 @@ static void AddWasmSymbols(ARArchiveBuilder* builder, Wasm32ObjectFile* object,
   }
 }
 
+// ar stores the member under its basename, even when the operand is a path.
+static const char* ArchiveMemberName(const char* path) {
+  const char* slash = strrchr(path, '/');
+  return slash != NULL ? slash + 1 : path;
+}
+
+static bool ArchiveMemberIsMetadata(const char* name) {
+  return strcmp(name, "/") == 0 || strcmp(name, "//") == 0 ||
+         strcmp(name, "__.SYMDEF") == 0 ||
+         strcmp(name, "__.SYMDEF SORTED") == 0;
+}
+
 static void ReplaceFile(ARArchiveBuilder* builder, ArchiveInput* input,
-                        Command command) {
-  // See if the file exists in the archive.
-  ARFile* file = NULL;
-  for (size_t i = 0; i < builder->files.length; i++) {
-    ARFile* f = builder->files.value.p[i];
-    if (StringEqualString(&input->filename, &f->filename)) {
-      file = f;
-      break;
-    }
-  }
+                        Command command, size_t preexisting_count) {
+  const char* member = ArchiveMemberName(input->filename.value);
   // File timestamp is in seconds since epoch.  On Mac OS the timestamps
   // in the file are in nanoseconds using struct timespec.
 #if defined(__APPLE__)
@@ -185,24 +203,38 @@ static void ReplaceFile(ARArchiveBuilder* builder, ArchiveInput* input,
 #else
 #error "Unknown OS"
 #endif
-  if (file != NULL) {
-    // File exists in archive, check if we need to replace it.
-    if ((command & kUpdate) != 0) {
-      if (timestamp < file->timestamp) {
-        // New file is older, don't replace.
-        return;
+  // `r` replaces members that were already in the archive.  Two operands in
+  // the same command may share a basename, as Bazel does for smp.S and
+  // smp.cc (`_objs/.../0/smp.o` and `_objs/.../1/smp.o`).  Those are distinct
+  // members and both must be kept.
+  bool found = false;
+  for (size_t i = 0; i < preexisting_count; i++) {
+    ARFile* f = builder->files.value.p[i];
+    if (f->deleted || !StringEqual(&f->filename, member)) {
+      continue;
+    }
+    found = true;
+    if ((command & kUpdate) != 0 && timestamp < f->timestamp) {
+      // New file is older, don't replace.
+      return;
+    }
+  }
+  if (found) {
+    for (size_t i = 0; i < preexisting_count; i++) {
+      ARFile* f = builder->files.value.p[i];
+      if (!f->deleted && StringEqual(&f->filename, member)) {
+        f->deleted = true;
       }
     }
-    file->deleted = true;
   }
   if ((command & kVerbose) != 0) {
-    printf("r - %s\n", input->filename.value);
+    printf("r - %s\n", member);
   }
-  file = ARArchiveBuilderAddFile(builder, input->filename.value, input->size,
-                                 input->file_stat.st_uid,
-                                 input->file_stat.st_gid,
-                                 input->file_stat.st_mode, timestamp,
-                                 input->bytes);
+  ARFile* file = ARArchiveBuilderAddFile(builder, member, input->size,
+                                         input->file_stat.st_uid,
+                                         input->file_stat.st_gid,
+                                         input->file_stat.st_mode, timestamp,
+                                         input->bytes);
   if (input->elf != NULL) {
     AddELFSymbols(builder, input->elf, file);
   } else {
@@ -324,8 +356,9 @@ static void ReplaceFiles(String* archive_name, Vector* filenames, Command comman
     ARArchiveBuilderInit(&builder, archive_name->value);
   }
   
+  size_t preexisting_count = builder.files.length;
   for (size_t i = 0; i < inputs.length; i++) {
-    ReplaceFile(&builder, inputs.value.p[i], command);
+    ReplaceFile(&builder, inputs.value.p[i], command, preexisting_count);
   }
   
   ARArchiveBuilderWrite(&builder);
@@ -374,7 +407,7 @@ void ShowArchiveContents(String* archive_name, Vector* filenames, Command comman
   if (ARArchiveOpen(&archive, fp)) {
     for (size_t i = 0; i < archive.files.length; i++) {
       ARFile* file = archive.files.value.p[i];
-      if (file->filename.value[0] == '/') {
+      if (ArchiveMemberIsMetadata(file->filename.value)) {
         continue;
       }
       if ((command & kVerbose) != 0) {
@@ -392,7 +425,7 @@ void ShowArchiveContents(String* archive_name, Vector* filenames, Command comman
 static void DeleteFile(ARArchiveBuilder* builder, const char* filename, bool verbose) {
   for (size_t i = 0; i < builder->files.length; i++) {
     ARFile* f = builder->files.value.p[i];
-    if (StringEqual(&f->filename, filename)) {
+    if (StringEqual(&f->filename, ArchiveMemberName(filename))) {
       f->deleted = true;
       if (verbose) {
         printf("d - %s\n", filename);
@@ -447,7 +480,7 @@ static void DeleteFiles(String* archive_name, Vector* filenames, Command command
 static void ExtractFile(ARArchive* archive, const char* filename, bool verbose, FILE* fp) {
   for (size_t i = 0; i < archive->files.length; i++) {
     ARFile* file = archive->files.value.p[i];
-    if (StringEqual(&file->filename, filename)) {
+    if (StringEqual(&file->filename, ArchiveMemberName(filename))) {
       FILE* outfp = fopen(filename, "w");
       if (outfp == NULL) {
         fprintf(stderr, "archivist: failed to write file %s: %s\n", filename, strerror(errno));
@@ -496,8 +529,19 @@ static void ExtractFiles(String* archive_name, Vector* filenames, Command comman
     fprintf(stderr, "Failed to read archive file %s\n", archive_name->value);
     return;
   }
-  for (size_t i = 0; i < filenames->length; i++) {
-    ExtractFile(&archive, filenames->value.p[i], command & kVerbose, fp);
+  if (filenames->length == 0) {
+    // `ar x archive` extracts every member into the current directory.
+    for (size_t i = 0; i < archive.files.length; i++) {
+      ARFile* file = archive.files.value.p[i];
+      if (ArchiveMemberIsMetadata(file->filename.value)) {
+        continue;
+      }
+      ExtractFile(&archive, file->filename.value, command & kVerbose, fp);
+    }
+  } else {
+    for (size_t i = 0; i < filenames->length; i++) {
+      ExtractFile(&archive, filenames->value.p[i], command & kVerbose, fp);
+    }
   }
   fclose(fp);
 }

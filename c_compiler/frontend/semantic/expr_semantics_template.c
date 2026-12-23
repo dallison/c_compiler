@@ -1778,10 +1778,43 @@ static ASTNode* AnalyzeIdentifierFinishValueCategoryAndFolding(
 // Contract: Types `node`, may fold to constants (except under address/call),
 // materialize variable templates, and apply contract-identifier views. Returns
 // `&node->base` (possibly after parent replacement from folding helpers).
+// A typedef names a type.  Using it as a value (`return pid_t;`,
+// `sizeof((pid_t))`) is ill-formed.  Autoconf's type check depends on
+// `sizeof((pid_t))` being rejected: davecc previously treated the typedef as
+// an object, so fontconfig concluded `pid_t` was missing and then `#define`d
+// it.  C++ functional casts (`I(3)`, `I{}`) still name the type.
+static bool IdentifierIsCXXFunctionalTypeUse(IdentifierASTNode* node) {
+  if (!CompilerIsCXX() || node == NULL) {
+    return false;
+  }
+  if ((node->base.flags & kASTCXXFunctionalConstruction) != 0) {
+    return true;
+  }
+  ASTNode* parent = node->base.parent;
+  if (parent != NULL && parent->op == AST_OP(call) &&
+      ((VectorASTNode*)parent)->left == (ASTNode*)node) {
+    return true;
+  }
+  return false;
+}
+
 ASTNode* AnalyzeIdentifier(IdentifierASTNode* node) {
   ASTNode* stopped = AnalyzeIdentifierHandleCXX26NameIndependentAmbiguity(node);
   if (stopped != NULL) {
     return stopped;
+  }
+
+  // C only: C++ declaration and type contexts still analyze alias names as
+  // identifiers (`using Vec = ...`, `sizeof(NodeAlloc)`), and those are valid.
+  if (!CompilerIsCXX() && node->symbol != NULL &&
+      StorageIs(node->symbol->storage, STO(typedef)) &&
+      (node->base.flags & kASTIsDeclaration) == 0 &&
+      !IdentifierIsCXXFunctionalTypeUse(node)) {
+    SemanticError(&node->base, "typedef '%s' cannot be used as an expression",
+                  node->symbol->name.value);
+    ASTNodeSetType(&node->base,
+                   NewTypeRecordWithSize(kTypeInt, kQualPlain));
+    return &node->base;
   }
 
   AnalyzeIdentifierDiagnoseMainInExpression(node);

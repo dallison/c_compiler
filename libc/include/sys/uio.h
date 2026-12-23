@@ -16,7 +16,7 @@ extern "C" {
 #define IOV_MAX 1024
 #endif
 #ifndef UIO_MAXIOV
-#define UIO_MAXIOV IOV_MAX
+#define UIO_MAXIOV 1024
 #endif
 
 struct iovec {

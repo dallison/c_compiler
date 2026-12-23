@@ -92,6 +92,9 @@ static CompilerOptionDefinition compiler_options[] = {
     {"-fsyntax-only", kCompilerOptionBool, kOptionSyntaxOnly, false,
      "Parse and semantically analyze only; do not generate code",
      kOptionGroupOverall},
+    {"-E", kCompilerOptionBool, kOptionPreprocessOnly, false,
+     "Preprocess only; write the expanded translation unit",
+     kOptionGroupOverall},
     {"-o", kCompilerOptionString, kOptionOutputFile, false,
      "Write the output to <file>", kOptionGroupOverall, "file"},
     {"-target", kCompilerOptionString, kOptionTarget, false,
@@ -153,8 +156,32 @@ static CompilerOptionDefinition compiler_options[] = {
      "level"},
     {"-fPIC", kCompilerOptionBool, kOptionPic, false,
      "Generate position independent code", kOptionGroupCodegen},
+    {"-fPIE", kCompilerOptionBool, kOptionPic, false,
+     "Generate position independent executable code", kOptionGroupCodegen},
+    {"-fpie", kCompilerOptionBool, kOptionPic, false,
+     "Generate position independent executable code", kOptionGroupCodegen},
+    {"-fstrict-aliasing", kCompilerOptionBool, kOptionStrictAliasing, false,
+     "Allow type-based alias analysis", kOptionGroupCodegen},
+    {"-fno-strict-aliasing", kCompilerOptionBool, kOptionNoStrictAliasing, false,
+     "Assume pointers of different types may alias", kOptionGroupCodegen},
+    {"-fvisibility", kCompilerOptionString, kOptionVisibility, false,
+     "Default ELF symbol visibility", kOptionGroupCodegen, "visibility"},
+    {"-fvisibility-inlines-hidden", kCompilerOptionBool,
+     kOptionVisibilityInlinesHidden, false,
+     "Give inline functions hidden ELF visibility", kOptionGroupCodegen},
+    {"-fno-visibility-inlines-hidden", kCompilerOptionBool,
+     kOptionNoVisibilityInlinesHidden, false,
+     "Keep the default visibility of inline functions", kOptionGroupCodegen},
     {"-fpic", kCompilerOptionBool, kOptionPic, false,
      "Generate position independent code", kOptionGroupCodegen},
+    {"-fno-PIC", kCompilerOptionBool, kOptionNoPic, false,
+     "Do not generate position independent code", kOptionGroupCodegen},
+    {"-fno-pic", kCompilerOptionBool, kOptionNoPic, false,
+     "Do not generate position independent code", kOptionGroupCodegen},
+    {"-fno-PIE", kCompilerOptionBool, kOptionNoPic, false,
+     "Do not generate position independent executable code", kOptionGroupCodegen},
+    {"-fno-pie", kCompilerOptionBool, kOptionNoPic, false,
+     "Do not generate position independent executable code", kOptionGroupCodegen},
     {"-ftls-model", kCompilerOptionString, kOptionTlsModel, false,
      "Use thread-local storage model <model>", kOptionGroupCodegen, "model"},
     {"-fprintf-specialize", kCompilerOptionBool, kOptionPrintfSpecialize, false,
@@ -960,13 +987,203 @@ static bool SymbolHasLinkTimeAddress(Symbol* symbol) {
 // Evaluate expr, whose value is an address, as an address constant.
 static bool InitAddressConstant(ASTNode* expr, AddressConstant* out);
 
+static ASTNode* InitStripDesignatorCasts(ASTNode* expr) {
+  while (expr != NULL) {
+    if (expr->op == AST_OP(cast)) {
+      expr = ((CastASTNode*)expr)->expr;
+    } else if (expr->op == AST_OP(expr_init)) {
+      expr = ((ExpressionInitializerASTNode*)expr)->expr;
+    } else {
+      break;
+    }
+  }
+  return expr;
+}
+
+static Symbol* InitCallCalleeSymbol(ASTNode* call) {
+  if (call == NULL || call->op != AST_OP(call)) {
+    return NULL;
+  }
+  ASTNode* callee = InitStripDesignatorCasts(((VectorASTNode*)call)->left);
+  while (callee != NULL && callee->op == AST_OP(comma) &&
+         ASTNodeGetShape(callee) == kASTShapeBinary) {
+    callee = InitStripDesignatorCasts(((BinaryASTNode*)callee)->right);
+  }
+  if (callee == NULL) {
+    return NULL;
+  }
+  if (callee->op == AST_OP(identifier)) {
+    return ((IdentifierASTNode*)callee)->symbol;
+  }
+  if (callee->op == AST_OP(structmember)) {
+    StructMember* member = ((StructMemberASTNode*)callee)->member;
+    return member != NULL ? member->symbol : NULL;
+  }
+  if ((callee->op == AST_OP(dot) || callee->op == AST_OP(arrow)) &&
+      ASTNodeGetShape(callee) == kASTShapeBinary) {
+    ASTNode* right =
+        InitStripDesignatorCasts(((BinaryASTNode*)callee)->right);
+    if (right != NULL && right->op == AST_OP(structmember)) {
+      StructMember* member = ((StructMemberASTNode*)right)->member;
+      return member != NULL ? member->symbol : NULL;
+    }
+  }
+  return NULL;
+}
+
+// A function whose body is a single `return <static lvalue>;` designates that
+// object.  HotSpot's `&LogTagSetMapping<tags>::tagset()` is this shape:
+// `tagset()` returns a reference to the mapping's static `_tagset`.
+static bool InitFindUniqueReturnedExpression(ASTNode* node, ASTNode** found) {
+  if (node == NULL) {
+    return true;
+  }
+  if (node->op == AST_OP(return)) {
+    ASTNode* value = ((CombinedStatementASTNode*)node)->cond;
+    if (value == NULL || *found != NULL) {
+      return false;
+    }
+    *found = value;
+    return true;
+  }
+  if (node->op == AST_OP(compound)) {
+    CompoundStatementASTNode* compound = (CompoundStatementASTNode*)node;
+    if (compound->statements == NULL) {
+      return true;
+    }
+    for (size_t i = 0; i < compound->statements->length; i++) {
+      if (!InitFindUniqueReturnedExpression(compound->statements->value.p[i],
+                                            found)) {
+        return false;
+      }
+    }
+    return true;
+  }
+  if (node->op == AST_OP(label)) {
+    return InitFindUniqueReturnedExpression(((LabelASTNode*)node)->stmt, found);
+  }
+  return false;
+}
+
+static bool InitDesignatedObject(ASTNode* expr, AddressConstant* out);
+
+static bool InitReferenceCallDesignatedObject(ASTNode* call,
+                                              AddressConstant* out) {
+  Symbol* callee = InitCallCalleeSymbol(call);
+  if (callee == NULL || callee->type == NULL || !TypeIsFunction(callee->type) ||
+      callee->type->next == NULL || !TypeIsReference(callee->type->next)) {
+    return false;
+  }
+  TypeEnsureTemplateMemberFunctionDefinition(&compiler->syntax, callee);
+  ASTNode* body = callee->type->info.function.body;
+  ASTNode* returned = NULL;
+  if (body == NULL || !InitFindUniqueReturnedExpression(body, &returned) ||
+      returned == NULL) {
+    return false;
+  }
+  return InitDesignatedObject(returned, out);
+}
+
+// Inlining turns `return obj;` of a reference-returning function into
+// `ret = &obj`.  Resolve every assignment to the inline result temporary.
+static bool InitCollectInlineReferenceReturn(ASTNode* node, Symbol* ret_sym,
+                                             AddressConstant* out,
+                                             bool* found) {
+  if (node == NULL) {
+    return true;
+  }
+  if (node->op == AST_OP(compound)) {
+    CompoundStatementASTNode* compound = (CompoundStatementASTNode*)node;
+    if (compound->statements == NULL) {
+      return true;
+    }
+    for (size_t i = 0; i < compound->statements->length; i++) {
+      if (!InitCollectInlineReferenceReturn(compound->statements->value.p[i],
+                                            ret_sym, out, found)) {
+        return false;
+      }
+    }
+    return true;
+  }
+  if (node->op == AST_OP(label)) {
+    return InitCollectInlineReferenceReturn(((LabelASTNode*)node)->stmt, ret_sym,
+                                            out, found);
+  }
+  if (node->op == AST_OP(goto) || node->op == AST_OP(vardecl) ||
+      node->op == AST_OP(decl_list)) {
+    return true;
+  }
+  ASTNode* expr = node;
+  if (node->op == AST_OP(expr)) {
+    expr = ((ExpressionStatementASTNode*)node)->expr;
+  }
+  expr = InitStripDesignatorCasts(expr);
+  if (expr != NULL && expr->op == AST_OP(assign) &&
+      ASTNodeGetShape(expr) == kASTShapeBinary) {
+    BinaryASTNode* assign = (BinaryASTNode*)expr;
+    ASTNode* left = InitStripDesignatorCasts(assign->left);
+    if (left != NULL && left->op == AST_OP(identifier) &&
+        ((IdentifierASTNode*)left)->symbol == ret_sym) {
+      AddressConstant address;
+      ASTNode* right = InitStripDesignatorCasts(assign->right);
+      bool ok = false;
+      if (right != NULL && right->op == AST_OP(address) &&
+          ASTNodeGetShape(right) == kASTShapeUnary) {
+        ok = InitDesignatedObject(((UnaryASTNode*)right)->sub, &address);
+      } else {
+        ok = InitAddressConstant(right, &address);
+      }
+      if (!ok) {
+        return false;
+      }
+      if (*found && (out->symbol != address.symbol ||
+                     out->addend != address.addend)) {
+        return false;
+      }
+      *out = address;
+      *found = true;
+      return true;
+    }
+  }
+  // Argument copies and other inlined statements do not name the result.
+  // Control flow means the designated object is not unique at compile time.
+  return node->op == AST_OP(expr) || node->op == AST_OP(assign);
+}
+
+static bool InitInlineCallDesignatedObject(ASTNode* expr, AddressConstant* out) {
+  InlineCallASTNode* call = (InlineCallASTNode*)expr;
+  if (call->ret_value == NULL || call->ret_value->op != AST_OP(identifier) ||
+      expr->value_category != kValueCategoryLvalue) {
+    return false;
+  }
+  Symbol* ret_sym = ((IdentifierASTNode*)call->ret_value)->symbol;
+  bool found = false;
+  AddressConstant address = {0};
+  if (ret_sym == NULL ||
+      !InitCollectInlineReferenceReturn(call->inlined, ret_sym, &address,
+                                        &found) ||
+      !found) {
+    return false;
+  }
+  *out = address;
+  return true;
+}
+
 // Evaluate the object expr designates, for an expr that is an lvalue rather than
 // a value: the operand of '&', or the base of a member selection.
 static bool InitDesignatedObject(ASTNode* expr, AddressConstant* out) {
   if (expr == NULL) {
     return false;
   }
+  expr = InitStripDesignatorCasts(expr);
+  if (expr == NULL) {
+    return false;
+  }
   switch (expr->op) {
+    case AST_OP(call):
+      return InitReferenceCallDesignatedObject(expr, out);
+    case AST_OP(inline_call):
+      return InitInlineCallDesignatedObject(expr, out);
     case AST_OP(identifier): {
       Symbol* symbol = ((IdentifierASTNode*)expr)->symbol;
       if (!SymbolHasLinkTimeAddress(symbol)) {
@@ -3488,6 +3705,7 @@ static bool GenerateFunctionDefinition(Syntax* syntax,
     VectorAppend(&compiler->emitted_function_asm_names, NewString(emit_name));
     CompilerStringIndexInsert(compiler->emitted_function_name_index, emit_name,
                               decl->symbol);
+    VectorAppend(&compiler->emitted_function_symbols, decl->symbol);
     decl->base.type->info.function.native_code_emitted = true;
     AddLocalStatics(syntax, decl->base.type);
     GeneratorDestruct(&codegen);
@@ -3499,6 +3717,7 @@ static bool GenerateFunctionDefinition(Syntax* syntax,
       VectorAppend(&compiler->emitted_function_asm_names, NewString(emit_name));
       CompilerStringIndexInsert(compiler->emitted_function_name_index, emit_name,
                                 decl->symbol);
+      VectorAppend(&compiler->emitted_function_symbols, decl->symbol);
       decl->base.type->info.function.native_code_emitted = true;
 
       if (compiler->debug_output) {
@@ -3811,6 +4030,8 @@ static void CompileDeclarationNode(Syntax* syntax, ASTNode* node) {
           // Declaration is a variable or extern function.
           if (TypeIsFunction(decl->base.type)) {
             // Function declaration, not a definition.
+          } else if (SymbolHasAttribute(decl->symbol, "alias")) {
+            // GNU alias: the remainder emitter publishes the alias.
           } else {
             if (StorageIs(decl->symbol->storage, STO(typedef))) {
               if (compiler->debug_output) {
@@ -3834,6 +4055,18 @@ static void CompileDeclarationNode(Syntax* syntax, ASTNode* node) {
             if (decl->symbol->flags.is_defined || decl->symbol->flags.is_tentative_decl) {
               // Extern or static variable definition.
               GiveTranslationUnitLocalLinkage(decl->symbol);
+              // An out-of-class static data member definition is in the scope
+              // of its class, so its initializer may call a private
+              // constructor (`const HeapRegionType HeapRegionType::Eden =
+              // HeapRegionType(EdenTag);`).
+              Struct* saved_static_member_access =
+                  compiler->current_class_access_context;
+              if (CompilerIsCXX() &&
+                  SymbolExtraOf(decl->symbol)->static_data_member_class !=
+                      NULL) {
+                compiler->current_class_access_context =
+                    SymbolExtraOf(decl->symbol)->static_data_member_class;
+              }
               ASTNode* default_image = NULL;
               if (decl->initializer == NULL) {
                 ASTNode* construct =
@@ -3876,6 +4109,8 @@ static void CompileDeclarationNode(Syntax* syntax, ASTNode* node) {
                       decl->symbol, decl->initializer);
                   if (!SemanticDeduceAutoType(decl->symbol, decl->initializer,
                                               (ASTNode*)decl)) {
+                    compiler->current_class_access_context =
+                        saved_static_member_access;
                     continue;
                   }
                   ASTNodeSetType((ASTNode*)decl, decl->symbol->type);
@@ -3910,6 +4145,8 @@ static void CompileDeclarationNode(Syntax* syntax, ASTNode* node) {
                         "constant expression");
                   }
                   // Reflection values have no runtime representation.
+                  compiler->current_class_access_context =
+                      saved_static_member_access;
                   continue;
                 }
                 ASTNode* constant_image =
@@ -3946,6 +4183,8 @@ static void CompileDeclarationNode(Syntax* syntax, ASTNode* node) {
                           decl->symbol, decl->initializer)) {
                     RecordCXXNoOpInitializedVariable(decl->symbol);
                     decl->initializer = NULL;
+                    compiler->current_class_access_context =
+                        saved_static_member_access;
                     continue;
                   }
                   ASTNode* constructor = decl->initializer;
@@ -3963,6 +4202,8 @@ static void CompileDeclarationNode(Syntax* syntax, ASTNode* node) {
                                  decl->symbol);
                     RegisterCXXGlobalDestructor(decl->symbol);
                   }
+                  compiler->current_class_access_context =
+                      saved_static_member_access;
                   continue;
                 }
                 if (SymbolIsThreadLocal(decl->symbol) &&
@@ -3991,6 +4232,8 @@ static void CompileDeclarationNode(Syntax* syntax, ASTNode* node) {
                   VectorAppend(&compiler->cxx_thread_constructor_calls,
                                dynamic_init);
                   RegisterCXXGlobalObject(decl->symbol, true);
+                  compiler->current_class_access_context =
+                      saved_static_member_access;
                   continue;
                 }
                 // C++ namespace-scope objects may be dynamically initialized.
@@ -4054,6 +4297,8 @@ static void CompileDeclarationNode(Syntax* syntax, ASTNode* node) {
                   VectorAppend(&compiler->cxx_global_constructor_objects,
                                decl->symbol);
                   RegisterCXXGlobalDestructor(decl->symbol);
+                  compiler->current_class_access_context =
+                      saved_static_member_access;
                   continue;
                 }
                 if (!VariableDefinitionIsODRDiscardable(decl->symbol)) {
@@ -4092,6 +4337,8 @@ static void CompileDeclarationNode(Syntax* syntax, ASTNode* node) {
                 }
                 RegisterCXXGlobalObject(decl->symbol, true);
               }
+              compiler->current_class_access_context =
+                  saved_static_member_access;
             }
             if (compiler->debug_output) {
               // Built when the translation unit is emitted, once it is known
@@ -4617,6 +4864,7 @@ static Symbol* CompileCXXThreadLifetimeFunction(Syntax* syntax, const char* name
   VectorAppend(&compiler->emitted_function_asm_names, NewString(name));
   CompilerStringIndexInsert(
       compiler->emitted_function_name_index, name, sym);
+  VectorAppend(&compiler->emitted_function_symbols, sym);
   GeneratorDestruct(&codegen);
   compiler->current_function = NULL;
   return sym;
@@ -4811,7 +5059,10 @@ static void DeclarePredefinedTypesAndMacros(Preprocessor* preprocessor) {
   StringAppend(code,
                "void* __builtin_memcpy(void*, const void*, __SIZE_TYPE__);\n"
                "void* __builtin_memmove(void*, const void*, __SIZE_TYPE__);\n"
-               "void* __builtin_memset(void*, int, __SIZE_TYPE__);\n");
+               "void* __builtin_memset(void*, int, __SIZE_TYPE__);\n"
+               "void __builtin___clear_cache(void*, void*);\n"
+               "void __clear_cache(void*, void*);\n"
+               "int __builtin_ffs(int);\n");
   if (CompilerIsCXX()) {
     StringAppend(code, "}\n");
   }
@@ -5127,6 +5378,7 @@ static void InitBasic(Compiler* compiler, const char* filename) {
   VectorInit(&compiler->functions);
   VectorInit(&compiler->emitted_function_asm_names);
   compiler->emitted_function_name_index = NewCompilerStringIndex();
+  VectorInit(&compiler->emitted_function_symbols);
   VectorInit(&compiler->referenced_function_asm_names);
   compiler->referenced_function_name_index = NewCompilerStringIndex();
   VectorInit(&compiler->referenced_variable_asm_names);
@@ -5384,6 +5636,8 @@ static void InitBasicOptionsOrDie(Compiler* compiler,
   compiler->max_template_instantiation_depth =
       OptionIntValue(kOptionTemplateDepth, options, 0);
   compiler->syntax_only = OptionBoolValue(kOptionSyntaxOnly, options, false);
+  compiler->preprocess_only =
+      OptionBoolValue(kOptionPreprocessOnly, options, false);
   compiler->lto = OptionBoolValue(kOptionLTO, options, false);
   compiler->enable_all_warnings = false;
   compiler->convert_warnings_to_errors = false;
@@ -5506,6 +5760,50 @@ static void InitBasicOptionsOrDie(Compiler* compiler,
   }
   compiler->pic = OptionBoolValue(kOptionPic, options, false) ||
                   compiler->native_object;
+  if (options != NULL) {
+    for (size_t i = 0; i < options->length; i++) {
+      CompilerOptionValue* opt = options->value.p[i];
+      if (opt->opt == kOptionPic) {
+        compiler->pic = true;
+      } else if (opt->opt == kOptionNoPic) {
+        compiler->pic = false;
+      }
+    }
+  }
+  if (compiler->native_object) {
+    compiler->pic = true;
+  }
+  compiler->strict_aliasing = true;
+  compiler->default_visibility = 0;
+  compiler->visibility_inlines_hidden = false;
+  if (options != NULL) {
+    for (size_t i = 0; i < options->length; i++) {
+      CompilerOptionValue* opt = options->value.p[i];
+      if (opt->opt == kOptionStrictAliasing) {
+        compiler->strict_aliasing = true;
+      } else if (opt->opt == kOptionNoStrictAliasing) {
+        compiler->strict_aliasing = false;
+      } else if (opt->opt == kOptionVisibility) {
+        const char* vis = opt->value.svalue.value;
+        if (strcmp(vis, "default") == 0) {
+          compiler->default_visibility = 0;
+        } else if (strcmp(vis, "internal") == 0) {
+          compiler->default_visibility = 1;
+        } else if (strcmp(vis, "hidden") == 0) {
+          compiler->default_visibility = 2;
+        } else if (strcmp(vis, "protected") == 0) {
+          compiler->default_visibility = 3;
+        } else {
+          fprintf(stderr, "Invalid -fvisibility=%s\n", vis);
+          exit(1);
+        }
+      } else if (opt->opt == kOptionVisibilityInlinesHidden) {
+        compiler->visibility_inlines_hidden = true;
+      } else if (opt->opt == kOptionNoVisibilityInlinesHidden) {
+        compiler->visibility_inlines_hidden = false;
+      }
+    }
+  }
   if (target->static_linkage_only && compiler->pic) {
     fprintf(stderr, "-fPIC is not supported on this target");
     exit(1);
@@ -5886,6 +6184,7 @@ void CompilerDestruct(Compiler* compiler) {
       (VectorElementDestructor)StringDelete, /*free_element=*/false);
   CompilerStringIndexDelete(compiler->emitted_function_name_index);
   compiler->emitted_function_name_index = NULL;
+  VectorDestruct(&compiler->emitted_function_symbols);
   VectorDestructWithContents(
       &compiler->referenced_function_asm_names,
       (VectorElementDestructor)StringDelete, /*free_element=*/false);
@@ -6501,10 +6800,112 @@ String* CompilerEmitTranslationUnit(Compiler* compiler, Vector* options) {
   return object_filename;
 }
 
+static bool PreprocessIdentChar(char ch) {
+  return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+         (ch >= '0' && ch <= '9') || ch == '_';
+}
+
+// -E must not insert a space that was not in the token stream when the two
+// spellings cannot merge.  Version scripts and other -E consumers depend on
+// `snd_*` and `ALSA_0.9` staying single tokens to their own parsers.
+static bool PreprocessNeedsSpace(const String* previous, const String* next) {
+  if (previous->length == 0 || next->length == 0) {
+    return false;
+  }
+  char left = previous->value[previous->length - 1];
+  char right = next->value[0];
+  if (PreprocessIdentChar(left) && PreprocessIdentChar(right)) {
+    return true;
+  }
+  if (left == '/' && (right == '/' || right == '*')) {
+    return true;
+  }
+  if ((left == '+' || left == '-' || left == '&' || left == '|' ||
+       left == '<' || left == '>' || left == '=' || left == '!' ||
+       left == '*' || left == '%' || left == '^' || left == '#' ||
+       left == ':' || left == '.') &&
+      right == '=') {
+    return true;
+  }
+  if ((left == '+' && right == '+') || (left == '-' && right == '-') ||
+      (left == '-' && right == '>') || (left == '&' && right == '&') ||
+      (left == '|' && right == '|') || (left == '<' && right == '<') ||
+      (left == '>' && right == '>') || (left == '<' && right == ':') ||
+      (left == ':' && right == ':') || (left == '#' && right == '#') ||
+      (left == '.' && right == '.')) {
+    return true;
+  }
+  return false;
+}
+
+static String* EmitPreprocessedTranslationUnit(Compiler* compiler,
+                                               Vector* options) {
+  FILE* out = stdout;
+  bool close_out = false;
+  String* output_filename = OptionStringValue(kOptionOutputFile, options);
+  if (output_filename != NULL && output_filename->length > 0 &&
+      strcmp(output_filename->value, "-") != 0) {
+    out = fopen(output_filename->value, "w");
+    if (out == NULL) {
+      fprintf(stderr, "Unable to open preprocessor output %s\n",
+              output_filename->value);
+      return NULL;
+    }
+    close_out = true;
+  }
+
+  CreateGlobalSymbolTables();
+  DeclarePredefinedTypesAndMacros(&compiler->preprocessor);
+  LexNextToken(&compiler->lex);
+  int last_line = -1;
+  bool first = true;
+  String previous_spelling = {0};
+  StringInit(&previous_spelling, NULL);
+  while (!LexEof(&compiler->lex)) {
+    int fileno = 0;
+    int line = 0;
+    int colno = 0;
+    SourceLocationNumbers(compiler->lex.current_token_location, &fileno, &line,
+                          &colno);
+    String spelling = {0};
+    LexCurrentTokenSpelling(&compiler->lex, &spelling);
+    if (!first) {
+      if (line != last_line) {
+        fputc('\n', out);
+      } else if (PreprocessNeedsSpace(&previous_spelling, &spelling)) {
+        fputc(' ', out);
+      }
+    }
+    StringDestruct(&previous_spelling);
+    StringInit(&previous_spelling, NULL);
+    StringSetString(&previous_spelling, &spelling);
+    if (spelling.length > 0) {
+      fputs(spelling.value, out);
+    } else {
+      fputs(TokenName(compiler->lex.current_token), out);
+    }
+    StringDestruct(&spelling);
+    last_line = line;
+    first = false;
+    LexNextToken(&compiler->lex);
+  }
+  if (!first) {
+    fputc('\n', out);
+  }
+  StringDestruct(&previous_spelling);
+  if (close_out) {
+    fclose(out);
+  }
+  return NumErrors() == 0 ? NewString("") : NULL;
+}
+
 static String* Compile(Compiler* compiler, Vector* options) {
   profile_enabled = getenv("DAVECC_PROFILE") != NULL;
   if (profile_enabled) {
     TypeRecordProfileCallers();
+  }
+  if (compiler->preprocess_only) {
+    return EmitPreprocessedTranslationUnit(compiler, options);
   }
   CreateGlobalSymbolTables();
   DeclarePredefinedTypesAndMacros(&compiler->preprocessor);

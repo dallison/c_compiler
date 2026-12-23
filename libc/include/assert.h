@@ -20,10 +20,11 @@
 // Implemented in libc/assert_fail.c without printf so that assert() doesn't
 // pull the printf formatting machinery into every program.
 #ifdef __cplusplus
-extern "C" void __davecc_assert_fail(const char* expression, const char* file,
-                                     int line);
+extern "C" [[noreturn]] void __davecc_assert_fail(const char* expression,
+                                                 const char* file, int line);
 #else
-void __davecc_assert_fail(const char* expression, const char* file, int line);
+void __attribute__((noreturn)) __davecc_assert_fail(const char* expression,
+                                                   const char* file, int line);
 #endif
 #define assert(e)  \
     ((void) ((e) ? ((void)0) : __davecc_assert_fail (#e, __FILE__, __LINE__)))

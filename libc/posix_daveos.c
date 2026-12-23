@@ -26,6 +26,10 @@
 #include <sys/resource.h>
 #include <sys/select.h>
 #include <sys/stat.h>
+#include <sys/statfs.h>
+#include <sys/sendfile.h>
+#include <sys/statvfs.h>
+#include <sys/xattr.h>
 #include <sys/timerfd.h>
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -35,8 +39,12 @@
 #include <syscall.h>
 #include <termios.h>
 #include <sys/times.h>
+#include <sys/sysinfo.h>
+#include <sys/ipc.h>
+#include <sys/shm.h>
 #include <time.h>
 #include <unistd.h>
+#include <utmpx.h>
 #include <fcntl.h>
 #include <langinfo.h>
 #include <limits.h>
@@ -841,6 +849,94 @@ int daveos_getmounts(struct daveos_mount_info* buf, int max) {
   return Fail(syscall(DAVEOS_SYS_GETMOUNTS, buf, max));
 }
 
+int statfs(const char* path, struct statfs* buf) {
+  struct daveos_statfs raw;
+  if (path == NULL || buf == NULL) {
+    errno = EINVAL;
+    return -1;
+  }
+  if (daveos_statfs(path, &raw) != 0) {
+    return -1;
+  }
+  buf->f_type = 0;
+  buf->f_bsize = (unsigned long)raw.bsize;
+  buf->f_blocks = (unsigned long)raw.blocks;
+  buf->f_bfree = (unsigned long)raw.bfree;
+  buf->f_bavail = (unsigned long)raw.bavail;
+  buf->f_files = (unsigned long)raw.files;
+  buf->f_ffree = (unsigned long)raw.ffree;
+  buf->f_fsid = 0;
+  buf->f_namelen = 255;
+  buf->f_frsize = (unsigned long)raw.bsize;
+  buf->f_flags = 0;
+  return 0;
+}
+
+int fstatfs(int fd, struct statfs* buf) {
+  char link[64];
+  char path[PATH_MAX];
+  if (fd < 0 || buf == NULL) {
+    errno = EINVAL;
+    return -1;
+  }
+  snprintf(link, sizeof(link), "/proc/self/fd/%d", fd);
+  ssize_t n = readlink(link, path, sizeof(path) - 1);
+  if (n < 0) {
+    return -1;
+  }
+  path[n] = '\0';
+  return statfs(path, buf);
+}
+
+static void CopyStatvfs(struct statvfs* buf, const struct statfs* fs) {
+  memset(buf, 0, sizeof(*buf));
+  buf->f_bsize = fs->f_bsize;
+  buf->f_frsize = fs->f_frsize != 0 ? fs->f_frsize : fs->f_bsize;
+  buf->f_blocks = fs->f_blocks;
+  buf->f_bfree = fs->f_bfree;
+  buf->f_bavail = fs->f_bavail;
+  buf->f_files = fs->f_files;
+  buf->f_ffree = fs->f_ffree;
+  buf->f_favail = fs->f_ffree;
+  buf->f_fsid = fs->f_fsid;
+  buf->f_flag = fs->f_flags;
+  buf->f_namemax = fs->f_namelen;
+}
+
+int statvfs(const char* path, struct statvfs* buf) {
+  struct statfs fs;
+  if (buf == NULL) {
+    errno = EINVAL;
+    return -1;
+  }
+  if (statfs(path, &fs) != 0) {
+    return -1;
+  }
+  CopyStatvfs(buf, &fs);
+  return 0;
+}
+
+int fstatvfs(int fd, struct statvfs* buf) {
+  struct statfs fs;
+  if (buf == NULL) {
+    errno = EINVAL;
+    return -1;
+  }
+  if (fstatfs(fd, &fs) != 0) {
+    return -1;
+  }
+  CopyStatvfs(buf, &fs);
+  return 0;
+}
+
+int statvfs64(const char* path, struct statvfs64* buf) {
+  return statvfs(path, (struct statvfs*)buf);
+}
+
+int fstatvfs64(int fd, struct statvfs64* buf) {
+  return fstatvfs(fd, (struct statvfs*)buf);
+}
+
 int daveos_statfs(const char* path, struct daveos_statfs* buf) {
   if (path == NULL || buf == NULL) {
     errno = EINVAL;
@@ -859,6 +955,10 @@ int mount(const char* source, const char* target, const char* filesystemtype,
                       mountflags, data));
 }
 
+int umount(const char* target) {
+  return umount2(target, 0);
+}
+
 int umount2(const char* target, int flags) {
   if (target == NULL) {
     errno = EINVAL;
@@ -869,6 +969,19 @@ int umount2(const char* target, int flags) {
 
 int reboot(int magic1, int magic2, int cmd) {
   return Fail(syscall(SYS_reboot, magic1, magic2, cmd));
+}
+
+int swapon(const char* path, int swapflags) {
+  (void)path;
+  (void)swapflags;
+  errno = ENOSYS;
+  return -1;
+}
+
+int swapoff(const char* path) {
+  (void)path;
+  errno = ENOSYS;
+  return -1;
 }
 
 void* sbrk(long increment) {
@@ -912,6 +1025,11 @@ void* mmap(void* address, size_t length, int protection, int flags, int fd,
     return MAP_FAILED;
   }
   return (void*)(uintptr_t)result;
+}
+
+void* mmap64(void* address, size_t length, int protection, int flags, int fd,
+             off_t offset) {
+  return mmap(address, length, protection, flags, fd, offset);
 }
 
 int munmap(void* address, size_t length) {
@@ -1155,6 +1273,71 @@ long sysconf(int name) {
   }
 }
 
+size_t confstr(int name, char* buf, size_t len) {
+  const char* value = NULL;
+  switch (name) {
+    case _CS_PATH:
+      value = "/bin:/usr/bin";
+      break;
+    case _CS_GNU_LIBC_VERSION:
+      value = "glibc 2.38";
+      break;
+    case _CS_GNU_LIBPTHREAD_VERSION:
+      value = "NPTL 2.38";
+      break;
+    default:
+      errno = EINVAL;
+      return 0;
+  }
+  size_t n = strlen(value) + 1;
+  if (buf != NULL && len > 0) {
+    size_t copy = n < len ? n : len;
+    memcpy(buf, value, copy);
+    buf[copy - 1] = '\0';
+  }
+  return n;
+}
+
+int getloadavg(double loadavg[], int nelem) {
+  if (nelem <= 0) {
+    return 0;
+  }
+  if (loadavg == NULL) {
+    errno = EFAULT;
+    return -1;
+  }
+  int fd = open("/proc/loadavg", O_RDONLY);
+  if (fd < 0) {
+    return -1;
+  }
+  char buf[128];
+  ssize_t n = read(fd, buf, sizeof(buf) - 1);
+  close(fd);
+  if (n <= 0) {
+    errno = EIO;
+    return -1;
+  }
+  buf[n] = '\0';
+  int got = 0;
+  const char* p = buf;
+  while (got < nelem && got < 3 && *p != '\0') {
+    while (*p == ' ') {
+      p++;
+    }
+    if (*p == '\0') {
+      break;
+    }
+    char* end = NULL;
+    loadavg[got] = strtod(p, &end);
+    if (end == p) {
+      break;
+    }
+    got++;
+    p = end;
+  }
+  return got;
+}
+
 int isatty(int fd) {
   struct {
     uint16_t rows;
@@ -1216,6 +1399,14 @@ ssize_t pwrite(int fd, const void* buffer, size_t size, off_t offset) {
                                     (long)offset));
 }
 
+ssize_t pread64(int fd, void* buffer, size_t size, off_t offset) {
+  return pread(fd, buffer, size, offset);
+}
+
+ssize_t pwrite64(int fd, const void* buffer, size_t size, off_t offset) {
+  return pwrite(fd, buffer, size, offset);
+}
+
 unsigned sleep(unsigned seconds) {
   while (seconds > 0) {
     unsigned chunk = seconds > 1000000u ? 1000000u : seconds;
@@ -1259,6 +1450,132 @@ int system(const char* command) {
     if (errno != EINTR) {
       return -1;
     }
+  }
+  return status;
+}
+
+/* popen children, keyed by the FILE that owns the pipe. */
+struct PopenChild {
+  FILE* stream;
+  pid_t pid;
+  struct PopenChild* next;
+};
+
+static struct PopenChild* popen_children;
+
+FILE* popen(const char* command, const char* mode) {
+  if (command == NULL || mode == NULL || mode[0] == '\0') {
+    errno = EINVAL;
+    return NULL;
+  }
+  int writing;
+  if (mode[0] == 'r') {
+    writing = 0;
+  } else if (mode[0] == 'w') {
+    writing = 1;
+  } else {
+    errno = EINVAL;
+    return NULL;
+  }
+  if (mode[1] != '\0' && !(mode[1] == 'e' && mode[2] == '\0')) {
+    errno = EINVAL;
+    return NULL;
+  }
+
+  int fds[2];
+  if (pipe(fds) != 0) {
+    return NULL;
+  }
+  if (mode[1] == 'e') {
+    int parent_fd = writing ? fds[1] : fds[0];
+    int flags = fcntl(parent_fd, F_GETFD);
+    if (flags >= 0) {
+      (void)fcntl(parent_fd, F_SETFD, flags | FD_CLOEXEC);
+    }
+  }
+
+  pid_t pid = fork();
+  if (pid < 0) {
+    int saved = errno;
+    close(fds[0]);
+    close(fds[1]);
+    errno = saved;
+    return NULL;
+  }
+  if (pid == 0) {
+    if (writing) {
+      close(fds[1]);
+      if (fds[0] != STDIN_FILENO) {
+        dup2(fds[0], STDIN_FILENO);
+        close(fds[0]);
+      }
+    } else {
+      close(fds[0]);
+      if (fds[1] != STDOUT_FILENO) {
+        dup2(fds[1], STDOUT_FILENO);
+        close(fds[1]);
+      }
+    }
+    char* argv[4];
+    argv[0] = (char*)"/bin/sh";
+    argv[1] = (char*)"-c";
+    argv[2] = (char*)command;
+    argv[3] = NULL;
+    execve("/bin/sh", argv, environ);
+    _exit(127);
+  }
+
+  int parent_fd = writing ? fds[1] : fds[0];
+  close(writing ? fds[0] : fds[1]);
+  FILE* stream = fdopen(parent_fd, writing ? "w" : "r");
+  if (stream == NULL) {
+    int saved = errno;
+    close(parent_fd);
+    (void)waitpid(pid, NULL, 0);
+    errno = saved;
+    return NULL;
+  }
+  struct PopenChild* child = malloc(sizeof(*child));
+  if (child == NULL) {
+    fclose(stream);
+    (void)waitpid(pid, NULL, 0);
+    errno = ENOMEM;
+    return NULL;
+  }
+  child->stream = stream;
+  child->pid = pid;
+  child->next = popen_children;
+  popen_children = child;
+  return stream;
+}
+
+int pclose(FILE* stream) {
+  if (stream == NULL) {
+    errno = EINVAL;
+    return -1;
+  }
+  struct PopenChild** link = &popen_children;
+  while (*link != NULL && (*link)->stream != stream) {
+    link = &(*link)->next;
+  }
+  if (*link == NULL) {
+    errno = EINVAL;
+    return -1;
+  }
+  struct PopenChild* child = *link;
+  *link = child->next;
+  pid_t pid = child->pid;
+  free(child);
+
+  int close_rc = fclose(stream);
+  int status = 0;
+  while (waitpid(pid, &status, 0) < 0) {
+    if (errno != EINTR) {
+      return -1;
+    }
+  }
+  if (close_rc != 0) {
+    return -1;
   }
   return status;
 }
@@ -1350,8 +1667,14 @@ int openpty(int* amaster, int* aslave, char* name,
   return 0;
 }
 
-int prctl(int option, unsigned long arg2, unsigned long arg3,
-          unsigned long arg4, unsigned long arg5) {
+int prctl(int option, ...) {
+  va_list ap;
+  va_start(ap, option);
+  unsigned long arg2 = va_arg(ap, unsigned long);
+  unsigned long arg3 = va_arg(ap, unsigned long);
+  unsigned long arg4 = va_arg(ap, unsigned long);
+  unsigned long arg5 = va_arg(ap, unsigned long);
+  va_end(ap);
   return (int)FailErrno(syscall(SYS_prctl, (long)option, (long)arg2,
                                 (long)arg3, (long)arg4, (long)arg5));
 }
@@ -1724,10 +2047,18 @@ int truncate(const char* path, off_t length) {
   return Fail(syscall(SYS_truncate, path, (long)length));
 }
 
+int truncate64(const char* path, off_t length) {
+  return truncate(path, length);
+}
+
 int posix_fadvise(int fd, off_t offset, off_t len, int advice) {
   long r = syscall(SYS_fadvise64, fd, (long)offset, (long)len, advice);
   if (r < 0) return (int)(-r);
   return 0;
+}
+
+int posix_fadvise64(int fd, off_t offset, off_t len, int advice) {
+  return posix_fadvise(fd, offset, len, advice);
 }
 
 int posix_fallocate(int fd, off_t offset, off_t len) {
@@ -2105,6 +2436,404 @@ clock_t times(struct tms* buf) {
     buf->tms_cstime = 0;
   }
   return ticks;
+}
+
+int sysinfo(struct sysinfo* info) {
+  if (info == NULL) {
+    errno = EFAULT;
+    return -1;
+  }
+  struct daveos_meminfo mem;
+  long rc = syscall(DAVEOS_SYS_GETMEMINFO, &mem);
+  if (rc < 0) {
+    errno = (int)-rc;
+    return -1;
+  }
+  struct timespec ts;
+  if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
+    return -1;
+  }
+  memset(info, 0, sizeof(*info));
+  info->uptime = (long)ts.tv_sec;
+  info->totalram = (unsigned long)mem.total_pages;
+  info->freeram = (unsigned long)mem.free_pages;
+  info->mem_unit = (unsigned int)mem.page_size;
+  long ncpu = syscall(DAVEOS_SYS_HARDWARE_CONCURRENCY);
+  info->procs = ncpu > 0 ? (unsigned short)ncpu : 1;
+  return 0;
+}
+
+int get_nprocs_conf(void) {
+  long ncpu = syscall(DAVEOS_SYS_HARDWARE_CONCURRENCY);
+  return ncpu > 0 ? (int)ncpu : 1;
+}
+
+int get_nprocs(void) {
+  return get_nprocs_conf();
+}
+
+long get_phys_pages(void) {
+  return sysconf(_SC_PHYS_PAGES);
+}
+
+long get_avphys_pages(void) {
+  return sysconf(_SC_AVPHYS_PAGES);
+}
+
+void setutxent(void) {}
+
+void endutxent(void) {}
+
+struct utmpx* getutxent(void) {
+  return NULL;
+}
+
+enum { kSysvShmMax = 64 };
+
+struct SysvShmSeg {
+  int used;
+  int id;
+  key_t key;
+  size_t size;
+  void* addr;
+  int nattch;
+  int removed;
+  struct ipc_perm perm;
+};
+
+static struct SysvShmSeg sysv_shm[kSysvShmMax];
+static unsigned int sysv_shm_lock;
+static int sysv_shm_next_id = 1;
+
+static void SysvShmLock(void) {
+  for (;;) {
+    unsigned int expected = 0;
+    if (__atomic_compare_exchange_n(&sysv_shm_lock, &expected, 1, 0, 2, 0)) {
+      return;
+    }
+  }
+}
+
+static void SysvShmUnlock(void) {
+  __atomic_store_n(&sysv_shm_lock, 0, 3);
+}
+
+static struct SysvShmSeg* SysvShmFindId(int id) {
+  for (int i = 0; i < kSysvShmMax; i++) {
+    if (sysv_shm[i].used && sysv_shm[i].id == id) return &sysv_shm[i];
+  }
+  return NULL;
+}
+
+static struct SysvShmSeg* SysvShmFindKey(key_t key) {
+  for (int i = 0; i < kSysvShmMax; i++) {
+    if (sysv_shm[i].used && sysv_shm[i].key == key) return &sysv_shm[i];
+  }
+  return NULL;
+}
+
+key_t ftok(const char* path, int id) {
+  struct stat st;
+  if (path == NULL || stat(path, &st) != 0) return (key_t)-1;
+  return (key_t)(((id & 0xff) << 24) | ((st.st_dev & 0xff) << 16) |
+                 (st.st_ino & 0xffff));
+}
+
+int shmget(key_t key, size_t size, int shmflg) {
+  if (size == 0) {
+    errno = EINVAL;
+    return -1;
+  }
+  if ((shmflg & SHM_HUGETLB) != 0) {
+    errno = EINVAL;
+    return -1;
+  }
+  SysvShmLock();
+  if (key != IPC_PRIVATE) {
+    struct SysvShmSeg* existing = SysvShmFindKey(key);
+    if (existing != NULL) {
+      if ((shmflg & IPC_CREAT) != 0 && (shmflg & IPC_EXCL) != 0) {
+        SysvShmUnlock();
+        errno = EEXIST;
+        return -1;
+      }
+      if (size > existing->size) {
+        SysvShmUnlock();
+        errno = EINVAL;
+        return -1;
+      }
+      int id = existing->id;
+      SysvShmUnlock();
+      return id;
+    }
+    if ((shmflg & IPC_CREAT) == 0) {
+      SysvShmUnlock();
+      errno = ENOENT;
+      return -1;
+    }
+  }
+  struct SysvShmSeg* slot = NULL;
+  for (int i = 0; i < kSysvShmMax; i++) {
+    if (!sysv_shm[i].used) {
+      slot = &sysv_shm[i];
+      break;
+    }
+  }
+  if (slot == NULL) {
+    SysvShmUnlock();
+    errno = ENOSPC;
+    return -1;
+  }
+  size_t pagesz = 4096;
+  size_t map_size = (size + pagesz - 1) & ~(pagesz - 1);
+  void* addr = mmap(NULL, map_size, PROT_READ | PROT_WRITE,
+                    MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+  if (addr == MAP_FAILED) {
+    SysvShmUnlock();
+    return -1;
+  }
+  slot->used = 1;
+  slot->id = sysv_shm_next_id++;
+  slot->key = key;
+  slot->size = map_size;
+  slot->addr = addr;
+  slot->nattch = 0;
+  slot->removed = 0;
+  slot->perm.key = key;
+  slot->perm.uid = geteuid();
+  slot->perm.gid = getegid();
+  slot->perm.cuid = slot->perm.uid;
+  slot->perm.cgid = slot->perm.gid;
+  slot->perm.mode = (unsigned short)(shmflg & 0777);
+  slot->perm.seq = 0;
+  int id = slot->id;
+  SysvShmUnlock();
+  return id;
+}
+
+void* shmat(int shmid, const void* shmaddr, int shmflg) {
+  SysvShmLock();
+  struct SysvShmSeg* seg = SysvShmFindId(shmid);
+  if (seg == NULL || seg->removed) {
+    SysvShmUnlock();
+    errno = EINVAL;
+    return (void*)-1;
+  }
+  void* addr = seg->addr;
+  if (shmaddr != NULL) {
+    uintptr_t want = (uintptr_t)shmaddr;
+    if ((shmflg & SHM_RND) != 0) want &= ~(uintptr_t)(4095);
+    if ((shmflg & SHM_REMAP) != 0 || want != (uintptr_t)seg->addr) {
+      void* mapped = mmap((void*)want, seg->size, PROT_READ | PROT_WRITE,
+                          MAP_SHARED | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+      if (mapped == MAP_FAILED) {
+        SysvShmUnlock();
+        return (void*)-1;
+      }
+      memcpy(mapped, seg->addr, seg->size);
+      if (seg->nattch == 0) munmap(seg->addr, seg->size);
+      seg->addr = mapped;
+      addr = mapped;
+    }
+  }
+  if ((shmflg & SHM_RDONLY) != 0) {
+    mprotect(addr, seg->size, PROT_READ);
+  }
+  seg->nattch++;
+  SysvShmUnlock();
+  return addr;
+}
+
+int shmdt(const void* shmaddr) {
+  if (shmaddr == NULL) {
+    errno = EINVAL;
+    return -1;
+  }
+  SysvShmLock();
+  for (int i = 0; i < kSysvShmMax; i++) {
+    if (sysv_shm[i].used && sysv_shm[i].addr == shmaddr) {
+      if (sysv_shm[i].nattch > 0) sysv_shm[i].nattch--;
+      if (sysv_shm[i].removed && sysv_shm[i].nattch == 0) {
+        munmap(sysv_shm[i].addr, sysv_shm[i].size);
+        sysv_shm[i].used = 0;
+      }
+      SysvShmUnlock();
+      return 0;
+    }
+  }
+  SysvShmUnlock();
+  errno = EINVAL;
+  return -1;
+}
+
+int shmctl(int shmid, int cmd, struct shmid_ds* buf) {
+  SysvShmLock();
+  struct SysvShmSeg* seg = SysvShmFindId(shmid);
+  if (seg == NULL) {
+    SysvShmUnlock();
+    errno = EINVAL;
+    return -1;
+  }
+  if (cmd == IPC_STAT) {
+    if (buf == NULL) {
+      SysvShmUnlock();
+      errno = EFAULT;
+      return -1;
+    }
+    memset(buf, 0, sizeof(*buf));
+    buf->shm_perm = seg->perm;
+    buf->shm_segsz = seg->size;
+    buf->shm_nattch = (shmatt_t)seg->nattch;
+    buf->shm_cpid = getpid();
+    SysvShmUnlock();
+    return 0;
+  }
+  if (cmd == IPC_SET) {
+    if (buf == NULL) {
+      SysvShmUnlock();
+      errno = EFAULT;
+      return -1;
+    }
+    seg->perm.uid = buf->shm_perm.uid;
+    seg->perm.gid = buf->shm_perm.gid;
+    seg->perm.mode = buf->shm_perm.mode;
+    SysvShmUnlock();
+    return 0;
+  }
+  if (cmd == IPC_RMID) {
+    seg->removed = 1;
+    if (seg->nattch == 0) {
+      munmap(seg->addr, seg->size);
+      seg->used = 0;
+    }
+    SysvShmUnlock();
+    return 0;
+  }
+  SysvShmUnlock();
+  errno = EINVAL;
+  return -1;
+}
+
+ssize_t sendfile(int out_fd, int in_fd, off_t* offset, size_t count) {
+  char buf[8192];
+  size_t done = 0;
+  if (out_fd < 0 || in_fd < 0) {
+    errno = EBADF;
+    return -1;
+  }
+  while (done < count) {
+    size_t chunk = count - done;
+    if (chunk > sizeof(buf)) {
+      chunk = sizeof(buf);
+    }
+    ssize_t nread;
+    if (offset != NULL) {
+      nread = pread(in_fd, buf, chunk, *offset);
+    } else {
+      nread = read(in_fd, buf, chunk);
+    }
+    if (nread < 0) {
+      return done > 0 ? (ssize_t)done : -1;
+    }
+    if (nread == 0) {
+      break;
+    }
+    ssize_t nwritten = write(out_fd, buf, (size_t)nread);
+    if (nwritten < 0) {
+      return done > 0 ? (ssize_t)done : -1;
+    }
+    if (offset != NULL) {
+      *offset += nwritten;
+    }
+    done += (size_t)nwritten;
+    if (nwritten < nread) {
+      break;
+    }
+  }
+  return (ssize_t)done;
+}
+
+ssize_t sendfile64(int out_fd, int in_fd, off_t* offset, size_t count) {
+  return sendfile(out_fd, in_fd, offset, count);
+}
+
+ssize_t getxattr(const char* path, const char* name, void* value, size_t size) {
+  (void)path;
+  (void)name;
+  (void)value;
+  (void)size;
+  return Unsupported();
+}
+
+ssize_t lgetxattr(const char* path, const char* name, void* value, size_t size) {
+  return getxattr(path, name, value, size);
+}
+
+ssize_t fgetxattr(int fd, const char* name, void* value, size_t size) {
+  (void)fd;
+  (void)name;
+  (void)value;
+  (void)size;
+  return Unsupported();
+}
+
+int setxattr(const char* path, const char* name, const void* value, size_t size,
+             int flags) {
+  (void)path;
+  (void)name;
+  (void)value;
+  (void)size;
+  (void)flags;
+  return Unsupported();
+}
+
+int lsetxattr(const char* path, const char* name, const void* value, size_t size,
+              int flags) {
+  return setxattr(path, name, value, size, flags);
+}
+
+int fsetxattr(int fd, const char* name, const void* value, size_t size,
+              int flags) {
+  (void)fd;
+  (void)name;
+  (void)value;
+  (void)size;
+  (void)flags;
+  return Unsupported();
+}
+
+ssize_t listxattr(const char* path, char* list, size_t size) {
+  (void)path;
+  (void)list;
+  (void)size;
+  return Unsupported();
+}
+
+ssize_t llistxattr(const char* path, char* list, size_t size) {
+  return listxattr(path, list, size);
+}
+
+ssize_t flistxattr(int fd, char* list, size_t size) {
+  (void)fd;
+  (void)list;
+  (void)size;
+  return Unsupported();
+}
+
+int removexattr(const char* path, const char* name) {
+  (void)path;
+  (void)name;
+  return Unsupported();
+}
+
+int lremovexattr(const char* path, const char* name) {
+  return removexattr(path, name);
+}
+
+int fremovexattr(int fd, const char* name) {
+  (void)fd;
+  (void)name;
+  return Unsupported();
 }
 
 #endif /* __DAVECC_DAVEOS__ */

@@ -29,6 +29,7 @@ typedef unsigned id_t;
 #endif
 #if defined(__DAVECC_DAVEOS__)
 #define WEXITED 4
+#define WNOWAIT 0x01000000
 #endif
 
 #define WEXITSTATUS(status) (((status) & 0xff00) >> 8)

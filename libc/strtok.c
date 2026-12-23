@@ -38,3 +38,18 @@ char* strtok(char* restrict string, const char* restrict delimiters) {
   static char* saved;
   return strtok_r(string, delimiters, &saved);
 }
+
+char* strsep(char** restrict stringp, const char* restrict delim) {
+  char* start = *stringp;
+  if (start == NULL) {
+    return NULL;
+  }
+  char* end = start + strcspn(start, delim);
+  if (*end != '\0') {
+    *end++ = '\0';
+    *stringp = end;
+  } else {
+    *stringp = NULL;
+  }
+  return start;
+}

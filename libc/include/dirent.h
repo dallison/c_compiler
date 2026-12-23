@@ -17,6 +17,12 @@ struct dirent {
   char d_name[NAME_MAX + 1];
 };
 
+struct dirent64 {
+  unsigned long d_ino;
+  unsigned char d_type;
+  char d_name[NAME_MAX + 1];
+};
+
 #define DT_UNKNOWN 0
 #define DT_FIFO 1
 #define DT_CHR 2
@@ -35,11 +41,17 @@ extern "C" {
 DIR* opendir(const char* name);
 DIR* fdopendir(int fd);
 struct dirent* readdir(DIR* directory);
+struct dirent64* readdir64(DIR* directory);
 int closedir(DIR* directory);
 int dirfd(DIR* directory);
 void rewinddir(DIR* directory);
 void seekdir(DIR* directory, long loc);
 long telldir(DIR* directory);
+int scandir(const char* dir, struct dirent*** namelist,
+            int (*filter)(const struct dirent*),
+            int (*compar)(const struct dirent**, const struct dirent**));
+int alphasort(const struct dirent** a, const struct dirent** b);
+int versionsort(const struct dirent** a, const struct dirent** b);
 
 #ifdef __cplusplus
 }

@@ -91,6 +91,38 @@ void __davecc_stdio_fini(void) {
   fflush(NULL);
 }
 
+#if !defined(__6502__)
+#include <pthread.h>
+
+static pthread_mutex_t stdio_file_lock;
+static pthread_once_t stdio_file_lock_once = PTHREAD_ONCE_INIT;
+
+static void StdioFileLockInit(void) {
+  pthread_mutexattr_t attr;
+  pthread_mutexattr_init(&attr);
+  pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_RECURSIVE);
+  pthread_mutex_init(&stdio_file_lock, &attr);
+  pthread_mutexattr_destroy(&attr);
+}
+
+void flockfile(FILE* stream) {
+  (void)stream;
+  pthread_once(&stdio_file_lock_once, StdioFileLockInit);
+  pthread_mutex_lock(&stdio_file_lock);
+}
+
+int ftrylockfile(FILE* stream) {
+  (void)stream;
+  pthread_once(&stdio_file_lock_once, StdioFileLockInit);
+  return pthread_mutex_trylock(&stdio_file_lock);
+}
+
+void funlockfile(FILE* stream) {
+  (void)stream;
+  pthread_mutex_unlock(&stdio_file_lock);
+}
+#endif
+
 // setbuf/setvbuf are in stdio_setvbuf.c and feof/ferror/clearerr are in
 // stdio_flags.c so this file (pulled in by the stdin/stdout/stderr globals)
 // stays minimal.

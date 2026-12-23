@@ -234,7 +234,65 @@ static bool CompareLongDoubleOperands(ConstEvalContext* ctx,
   return true;
 }
 
-// Fold `&((T*)0)->member` (and nested `.` / `->` designators) to the
+static bool EvaluateOffsetofStyleAddress(ASTNode* node, int64_t* result);
+
+// Fold a member designator rooted at a null object to its byte offset.
+// FreeType's FT_FRAME_FIELD uses `offsetof(T, field[i])`, which expands to
+// `&((T*)0)->field[i]`.
+static bool EvaluateOffsetofDesignator(ASTNode* node, int64_t* result) {
+  while (node != NULL && node->op == AST_OP(cast)) {
+    node = ((CastASTNode*)node)->expr;
+  }
+  if (node == NULL) {
+    return false;
+  }
+  if (node->op == AST_OP(arrow) || node->op == AST_OP(dot)) {
+    BinaryASTNode* access = (BinaryASTNode*)node;
+    if (access->right == NULL || access->right->op != AST_OP(structmember)) {
+      return false;
+    }
+    StructMember* member = ((StructMemberASTNode*)access->right)->member;
+    if (member == NULL) {
+      return false;
+    }
+    int64_t base = 0;
+    if (node->op == AST_OP(arrow)) {
+      if (!EvaluateOffsetofStyleAddress(access->left, &base)) {
+        return false;
+      }
+    } else if (!EvaluateOffsetofDesignator(access->left, &base)) {
+      return false;
+    }
+    *result = base + member->byte_offset;
+    return true;
+  }
+  if (node->op == AST_OP(subscript) &&
+      ASTNodeGetShape(node) == kASTShapeBinary) {
+    BinaryASTNode* subscript = (BinaryASTNode*)node;
+    int64_t base = 0;
+    int64_t index = 0;
+    if (subscript->right == NULL ||
+        !EvaluateIntegerExpression(subscript->right, &index)) {
+      return false;
+    }
+    if (subscript->left != NULL && TypeIsPointer(subscript->left->type)) {
+      if (!EvaluateOffsetofStyleAddress(subscript->left, &base)) {
+        return false;
+      }
+    } else if (!EvaluateOffsetofDesignator(subscript->left, &base)) {
+      return false;
+    }
+    if (node->type == NULL) {
+      return false;
+    }
+    TypeRecordCalculateSize(node->type);
+    *result = base + index * (int64_t)node->type->size;
+    return true;
+  }
+  return false;
+}
+
+// Fold `&((T*)0)->member` (and nested `.` / `->` / `[]` designators) to the
 // member's byte offset.  This is what `offsetof` expands to.
 static bool EvaluateOffsetofStyleAddress(ASTNode* node, int64_t* result) {
   while (node != NULL && node->op == AST_OP(cast)) {
@@ -250,40 +308,7 @@ static bool EvaluateOffsetofStyleAddress(ASTNode* node, int64_t* result) {
   if (node->op != AST_OP(address)) {
     return false;
   }
-  ASTNode* sub = ((UnaryASTNode*)node)->sub;
-  if (sub == NULL || (sub->op != AST_OP(arrow) && sub->op != AST_OP(dot))) {
-    return false;
-  }
-  BinaryASTNode* access = (BinaryASTNode*)sub;
-  if (access->right == NULL || access->right->op != AST_OP(structmember)) {
-    return false;
-  }
-  StructMember* member = ((StructMemberASTNode*)access->right)->member;
-  if (member == NULL) {
-    return false;
-  }
-  int64_t base = 0;
-  if (sub->op == AST_OP(arrow)) {
-    if (!EvaluateOffsetofStyleAddress(access->left, &base)) {
-      return false;
-    }
-  } else if (access->left != NULL &&
-             (access->left->op == AST_OP(dot) ||
-              access->left->op == AST_OP(arrow))) {
-    ASTNode* synthetic = NewUnaryASTNode(AST_OP(address), NULL,
-                                         access->left->location, access->left);
-    bool ok = EvaluateOffsetofStyleAddress(synthetic, &base);
-    // The synthetic node borrowed `access->left`; detach before delete.
-    ((UnaryASTNode*)synthetic)->sub = NULL;
-    ASTNodeDelete(synthetic);
-    if (!ok) {
-      return false;
-    }
-  } else {
-    return false;
-  }
-  *result = base + member->byte_offset;
-  return true;
+  return EvaluateOffsetofDesignator(((UnaryASTNode*)node)->sub, result);
 }
 
 // Whether |node| is a floating value the host-double evaluator can compute;
@@ -1174,6 +1199,13 @@ case AST_OP(ast_op): \
         }
         if (operand_type != NULL && TypeIsArray(operand_type) &&
             operand_type->info.array.is_flexible) {
+          return false;
+        }
+        // `sizeof` of a forward-declared class has no value to fold.  During
+        // template instantiation the incomplete-type diagnostic is suppressed,
+        // and folding the placeholder size as 0 would cache a wrong non-type
+        // argument (`PaddedEnd<Foo>` before `Foo` is defined).
+        if (TypeIncompleteObjectClass(operand_type, false) != NULL) {
           return false;
         }
         if (operand_type != NULL && !TypeIsVLAObject(operand_type)) {

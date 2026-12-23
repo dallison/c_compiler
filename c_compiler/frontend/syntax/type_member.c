@@ -817,7 +817,14 @@ static void ParseCXXMemberTypedef(TypeParser* parser, Struct* owner,
                                   SourceLocation location) {
   Storage old_storage = parser->storage;
   parser->storage = STO(typedef);
+  unsigned enum_bodies_before = parser->syntax->enum_bodies_parsed;
   TypeRecord* type = TypeParserParseType(parser, true);
+  // `typedef enum { NORMAL, OVERPASS } MethodType;` still injects the
+  // unscoped enumerators as class members, so `ConstMethod::OVERPASS` works.
+  if (TypeIsEnum(type) &&
+      parser->syntax->enum_bodies_parsed != enum_bodies_before) {
+    AddCXXUnscopedEnumConstantMembers(parser, owner, type, access);
+  }
   while (!LexEof(parser->lex)) {
     Symbol* alias = TypeParserParseDeclarator(parser, type);
     if (alias == NULL) {
@@ -872,8 +879,47 @@ static StructMember* CloneCXXMemberUsingMember(StructMember* member,
   return clone;
 }
 
+// [namespace.udecl]/15: a direct member function in a derived class hides a
+// base-class member function introduced by a using-declaration when they have
+// the same parameter-type-list, cv-qualifiers, and ref-qualifier (and neither
+// is a template, or for inherited constructors with matching parameter lists).
+static bool CXXDerivedMemberHidesUsingMember(StructMember* derived,
+                                             StructMember* using_member) {
+  if (derived == NULL || using_member == NULL ||
+      derived->is_using_declaration || !using_member->is_using_declaration ||
+      derived->symbol == NULL || using_member->symbol == NULL) {
+    return false;
+  }
+  TypeRecord* derived_type = derived->symbol->type;
+  TypeRecord* using_type = using_member->symbol->type;
+  if (!TypeIsFunction(derived_type) || !TypeIsFunction(using_type)) {
+    return false;
+  }
+  if (derived_type->info.function.is_constructor ||
+      using_type->info.function.is_constructor) {
+    return derived_type->info.function.is_constructor &&
+           using_type->info.function.is_constructor &&
+           CXXMemberExplicitParameterListsEqual(derived, using_member);
+  }
+  if (derived->symbol->flags.is_template ||
+      using_member->symbol->flags.is_template) {
+    return false;
+  }
+  if (!derived->is_static && !using_member->is_static) {
+    if (derived_type->info.function.is_const_member !=
+            using_type->info.function.is_const_member ||
+        derived_type->info.function.is_volatile_member !=
+            using_type->info.function.is_volatile_member ||
+        derived_type->info.function.ref_qualifier !=
+            using_type->info.function.ref_qualifier) {
+      return false;
+    }
+  }
+  return CXXMemberExplicitParameterListsEqual(derived, using_member);
+}
+
 // Adds a member selected by a class-scope using-declaration, preserving normal
-// hiding when the derived class already declares the same constructor signature.
+// hiding when the derived class already declares the same signature.
 // Returns false when `member` was not added (and has been deleted).
 static bool AddCXXMemberUsingFunction(TypeParser* parser, Struct* owner,
                                       StructMember* member) {
@@ -882,18 +928,10 @@ static bool AddCXXMemberUsingFunction(TypeParser* parser, Struct* owner,
   }
   StructMember* existing = FindOwnStructMember(owner, &member->symbol->name);
   if (existing != NULL) {
-    TypeRecord* imported_type = member->symbol->type;
-    if (TypeIsFunction(imported_type) &&
-        imported_type->info.function.is_constructor) {
+    if (TypeIsFunction(member->symbol->type)) {
       for (StructMember* candidate = existing; candidate != NULL;
            candidate = candidate->overload_next) {
-        TypeRecord* candidate_type =
-            candidate->symbol != NULL ? candidate->symbol->type : NULL;
-        if (TypeIsFunction(candidate_type) &&
-            candidate_type->info.function.is_constructor &&
-            CXXMemberExplicitParameterListsEqual(candidate, member)) {
-          // A constructor already declared by the derived class hides an
-          // inherited constructor with the same explicit parameter types.
+        if (CXXDerivedMemberHidesUsingMember(candidate, member)) {
           StructMemberDelete(member);
           return false;
         }
@@ -928,19 +966,16 @@ static bool AddCXXMemberUsingFunction(TypeParser* parser, Struct* owner,
   return true;
 }
 
-// A constructor declared by the class also hides an inherited constructor
-// brought in by an earlier using-declaration.  `member` takes the place of the
-// hidden constructor in `str`; returns false when there is none.
-static bool ReplaceHiddenInheritingConstructor(TypeParser* parser, Struct* str,
-                                               StructMember* first,
-                                               StructMember* member) {
+// A member function declared by the class hides a base member function brought
+// in by an earlier using-declaration with the same signature ([namespace.udecl]/15).
+// `member` takes the place of the hidden member in `str`; returns false when
+// there is none.
+bool ReplaceHiddenUsingMember(TypeParser* parser, Struct* str,
+                              StructMember* first, StructMember* member) {
   StructMember* previous = NULL;
   for (StructMember* hidden = first; hidden != NULL;
        previous = hidden, hidden = hidden->overload_next) {
-    TypeRecord* func = hidden->symbol != NULL ? hidden->symbol->type : NULL;
-    if (!hidden->is_using_declaration || !TypeIsFunction(func) ||
-        FunctionExtraOf(&func->info.function)->inherited_constructor == NULL ||
-        !CXXMemberExplicitParameterListsEqual(hidden, member)) {
+    if (!CXXDerivedMemberHidesUsingMember(member, hidden)) {
       continue;
     }
     for (size_t i = 0; i < str->members.length; i++) {
@@ -1541,6 +1576,18 @@ StructMember* FindStructMemberWithAccessAndOffsetByName(
   return NULL;
 }
 
+// Static `void f(S*)` and instance `void f()` both lower to a prototype whose
+// first parameter is `S*`.  Implicit `this` is not part of the overload's
+// parameter-type-list, so those two signatures are distinct.
+static bool MemberFunctionsHaveSameObjectParameter(TypeRecord* left,
+                                                   TypeRecord* right) {
+  if (!TypeIsFunction(left) || !TypeIsFunction(right)) {
+    return true;
+  }
+  return FunctionHasImplicitThisParameter(left) ==
+         FunctionHasImplicitThisParameter(right);
+}
+
 StructMember* FindStructMemberOverload(StructMember* first, TypeRecord* type) {
   for (StructMember* overload = first; overload != NULL;
        overload = overload->overload_next) {
@@ -1553,6 +1600,9 @@ StructMember* FindStructMemberOverload(StructMember* first, TypeRecord* type) {
         TypeIsFunction(type) &&
         FunctionExtraOf(&type->info.function)->template_parameter_count > 0;
     if (overload_is_template != type_is_template) {
+      continue;
+    }
+    if (!MemberFunctionsHaveSameObjectParameter(overload->symbol->type, type)) {
       continue;
     }
     if (TypeEqual(overload->symbol->type, type) ||
@@ -1629,7 +1679,9 @@ static StructMember* FindConstrainedMemberOverload(StructMember* first,
     if (overload_is_template != candidate_is_template) {
       continue;
     }
-    if (!TypeEqual(overload->symbol->type, candidate->type)) {
+    if (!MemberFunctionsHaveSameObjectParameter(overload->symbol->type,
+                                               candidate->type) ||
+        !TypeEqual(overload->symbol->type, candidate->type)) {
       continue;
     }
     if (MemberFunctionTemplateParameterListsDiffer(overload->symbol,
@@ -1724,6 +1776,8 @@ static void ParseCXXVirtSpecifiers(TypeParser* parser, TypeRecord* func) {
         SyntaxError(parser->syntax, "duplicate override specifier");
       }
       func->info.function.is_override = true;
+      // `value() override = 0` is virtual even without the `virtual` keyword.
+      func->info.function.is_virtual = true;
       progress = true;
     } else if (LexMatchContextualIdentifier(parser->lex, "final")) {
       if (func->info.function.is_final) {
@@ -2968,9 +3022,9 @@ void FinalizePendingInlineConstructorPreambles(TypeParser* parser,
 
 static bool ParseClassSpecialMember(TypeParser* parser, Struct* str,
                                     String* class_name, CXXAccess access,
-                                    bool is_virtual, bool is_constexpr,
-                                    bool is_consteval, bool is_explicit,
-                                    bool is_member_template,
+                                    bool is_virtual, bool is_inline,
+                                    bool is_constexpr, bool is_consteval,
+                                    bool is_explicit, bool is_member_template,
                                     Vector* member_template_parameters,
                                     ConstraintExpr* member_template_requires_clause,
                                     int member_template_parameter_base,
@@ -3035,9 +3089,11 @@ static bool ParseClassSpecialMember(TypeParser* parser, Struct* str,
   func->info.function.is_consteval = is_consteval;
   // A constructor/destructor declaration inside the class is not itself an
   // inline definition.  FinishInlineMemberFunctionBody marks it inline when a
-  // body is actually present; constexpr/consteval declarations are implicitly
-  // inline even when their definition appears elsewhere.
-  func->info.function.is_inline = is_constexpr || is_consteval;
+  // body is actually present.  `inline Scope();` still records inline so the
+  // out-of-line definition (`Scope::Scope() {}`) has vague linkage.
+  // constexpr/consteval declarations are implicitly inline even when their
+  // definition appears elsewhere.
+  func->info.function.is_inline = is_inline || is_constexpr || is_consteval;
   func->info.function.is_constructor = !is_destructor;
   func->info.function.is_destructor = is_destructor;
   // Only a constructor may be declared explicit; a destructor never converts.
@@ -3142,8 +3198,7 @@ static bool ParseClassSpecialMember(TypeParser* parser, Struct* str,
   StructMember* existing = FindOwnStructMember(str, &member_name);
   if (existing == NULL) {
     AddStructMember(parser, str, member);
-  } else if (!ReplaceHiddenInheritingConstructor(parser, str, existing,
-                                                 member)) {
+  } else if (!ReplaceHiddenUsingMember(parser, str, existing, member)) {
     if (!CanOverloadStructMember(existing, member)) {
       String diagnostic_name;
       StringInit(&diagnostic_name, NULL);
@@ -3532,6 +3587,11 @@ void ParseStructMembers(TypeParser* parser, Struct* str, bool is_union,
       LexCheckpointRestore(parser->lex, &extern_checkpoint);
       LexCheckpointDestruct(&extern_checkpoint);
     }
+    /* C++ allows extra semicolons in a class body.  HotSpot DEBUG_ONLY()
+     * expands to nothing in product builds and leaves those semicolons. */
+    if (CompilerIsCXX() && LexMatch(parser->lex, TOK(semicolon))) {
+      continue;
+    }
     if ((CompilerIsCXX() || CompilerCAtLeast(kLanguageStandardC11)) &&
         LexLookingAt(parser->lex, TOK(static_assert))) {
       ASTNode* node = SyntaxParseStaticAssert(parser->syntax);
@@ -3729,6 +3789,22 @@ void ParseStructMembers(TypeParser* parser, Struct* str, bool is_union,
     }
 
     ParseInterleavedMemberAttributes(parser, &member_attributes);
+    // `inline friend T f();` — `friend` may follow `inline`.  The earlier
+    // friend check only sees a leading `friend`.
+    if (CompilerIsCXX() && LexLookingAt(parser->lex, TOK(inline))) {
+      LexCheckpoint inline_friend_checkpoint;
+      LexCheckpointSave(parser->lex, &inline_friend_checkpoint);
+      LexNextToken(parser->lex);
+      bool inline_friend = LexLookingAt(parser->lex, TOK(friend));
+      LexCheckpointRestore(parser->lex, &inline_friend_checkpoint);
+      LexCheckpointDestruct(&inline_friend_checkpoint);
+      if (inline_friend) {
+        LexNextToken(parser->lex);  // consume `inline`
+        SyntaxParseFriendDeclaration(parser->syntax, str);
+        AttributeListDestruct(&member_attributes);
+        continue;
+      }
+    }
     bool is_inline_member = CompilerIsCXX() && LexMatch(parser->lex, TOK(inline));
     ParseInterleavedMemberAttributes(parser, &member_attributes);
     bool is_constinit_member =
@@ -3794,9 +3870,10 @@ void ParseStructMembers(TypeParser* parser, Struct* str, bool is_union,
     // between the decl-specifiers and a constructor or destructor name.
     ParseInterleavedMemberAttributes(parser, &member_attributes);
     if (ParseClassSpecialMember(parser, str, tag_name, current_access,
-                                is_virtual_member, is_constexpr_member,
-                                is_consteval_member, is_explicit_member,
-                                is_member_template, member_template_parameters,
+                                is_virtual_member, is_inline_member,
+                                is_constexpr_member, is_consteval_member,
+                                is_explicit_member, is_member_template,
+                                member_template_parameters,
                                 member_template_requires_clause,
                                 member_template_parameter_base,
                                 &member_attributes)) {
@@ -3964,7 +4041,33 @@ void ParseStructMembers(TypeParser* parser, Struct* str, bool is_union,
         CompilerIsCXX() && parser->syntax->cxx_class_head == str &&
         str->defining_template_scope_count == 0 &&
         MemberDeclarationLooksLikeFunction(parser->lex);
+    /* Decl-specifiers may appear in any order: `const static bool`. */
+    Qualifiers leading_member_quals = kQualPlain;
+    if (CompilerIsCXX()) {
+      while (true) {
+        if (!is_static_member && LexMatch(parser->lex, TOK(static))) {
+          is_static_member = true;
+          continue;
+        }
+        if (LexMatch(parser->lex, TOK(const))) {
+          leading_member_quals |= kQualConst;
+          continue;
+        }
+        if (LexMatch(parser->lex, TOK(volatile))) {
+          leading_member_quals |= kQualVolatile;
+          continue;
+        }
+        if (!is_mutable_member && LexMatch(parser->lex, TOK(mutable))) {
+          is_mutable_member = true;
+          continue;
+        }
+        break;
+      }
+    }
     TypeRecord* member_type = TypeParserParseType(parser, true);
+    if (leading_member_quals != kQualPlain) {
+      member_type = TypeRecordAddQualifiers(member_type, leading_member_quals);
+    }
     parser->syntax->defer_template_ids_naming_class_head =
         saved_defer_class_head_ids;
     parser->storage = saved_member_storage;
@@ -4059,33 +4162,43 @@ void ParseStructMembers(TypeParser* parser, Struct* str, bool is_union,
         // list.
         break;
       }
-      // `iterator constexpr operator-` places constexpr after the return type.
-      if (CompilerIsCXX() && !is_constexpr_member && !is_consteval_member) {
-        if (LexMatch(parser->lex, TOK(consteval))) {
-          is_consteval_member = true;
-          is_constexpr_member = true;
-        } else if (LexMatch(parser->lex, TOK(constexpr))) {
-          is_constexpr_member = true;
+      // Decl-specifiers and GNU attributes may follow the type in any order:
+      // `iterator constexpr operator-`, `size_t static MakeTag(...)`, and
+      // `void __attribute__((always_inline)) inline move_to(...)`.
+      while (true) {
+        bool progressed = false;
+        if (CompilerIsCXX() && !is_constexpr_member && !is_consteval_member) {
+          if (LexMatch(parser->lex, TOK(consteval))) {
+            is_consteval_member = true;
+            is_constexpr_member = true;
+            progressed = true;
+          } else if (LexMatch(parser->lex, TOK(constexpr))) {
+            is_constexpr_member = true;
+            progressed = true;
+          }
+          parser->is_constexpr = is_constexpr_member;
+          parser->is_consteval = is_consteval_member;
         }
-        parser->is_constexpr = is_constexpr_member;
-        parser->is_consteval = is_consteval_member;
+        if (CompilerIsCXX() && !is_inline_member &&
+            LexMatch(parser->lex, TOK(inline))) {
+          is_inline_member = true;
+          parser->is_inline = is_inline_member;
+          progressed = true;
+        }
+        if (CompilerIsCXX() && !is_static_member &&
+            LexMatch(parser->lex, TOK(static))) {
+          is_static_member = true;
+          progressed = true;
+        }
+        if (SyntaxLookingAtAnyAttribute(parser->syntax) ||
+            LexLookingAt(parser->lex, TOK(alignas))) {
+          ParseInterleavedMemberAttributes(parser, &member_attributes);
+          progressed = true;
+        }
+        if (!progressed) {
+          break;
+        }
       }
-      if (CompilerIsCXX() && !is_inline_member &&
-          LexMatch(parser->lex, TOK(inline))) {
-        is_inline_member = true;
-        parser->is_inline = is_inline_member;
-      }
-      // `size_t static MakeTag(...)` — decl-specifiers may follow the type.
-      if (CompilerIsCXX() && !is_static_member &&
-          LexMatch(parser->lex, TOK(static))) {
-        is_static_member = true;
-      }
-      if (CompilerIsCXX() && !is_inline_member &&
-          LexMatch(parser->lex, TOK(inline))) {
-        is_inline_member = true;
-        parser->is_inline = is_inline_member;
-      }
-      ParseInterleavedMemberAttributes(parser, &member_attributes);
       // An omitted array bound on a static member is an incomplete type, not
       // a flexible array.  The flag is not storage class: the out-of-line
       // definition does not repeat `static`.
@@ -4128,8 +4241,14 @@ void ParseStructMembers(TypeParser* parser, Struct* str, bool is_union,
         }
         if (member_symbol->flags.is_constexpr &&
             !TypeIsReference(member_symbol->type)) {
-          SetQualifiers(member_symbol->type,
-                        GetQualifiers(member_symbol->type) | kQualConst);
+          // Constexpr members are const.  The parsed type may be a shared
+          // interned record (`int`, `bool`), so add the qualifier on a
+          // writable copy rather than mutating the canonical type.
+          TypeRecord* const_type =
+              TypeRecordAddQualifiers(member_symbol->type, kQualConst);
+          if (const_type != member_symbol->type) {
+            SymbolSetType(member_symbol, const_type);
+          }
         }
         member->is_static = is_static_member;
         member->is_member_function = TypeIsFunction(member_symbol->type);
@@ -4358,6 +4477,11 @@ void ParseStructMembers(TypeParser* parser, Struct* str, bool is_union,
           if (member_symbol->flags.is_name_independent) {
             existing->symbol->flags.name_independent_lookup_ambiguous = true;
             member_symbol->flags.name_independent_lookup_ambiguous = true;
+            AddStructMember(parser, str, member);
+          } else if (StructMemberIsNestedType(existing) &&
+                     !member->is_member_function) {
+            // C and C++ both allow `union U { ... } U;`: the nested type and
+            // the data member share a name.  Value lookup finds the object.
             AddStructMember(parser, str, member);
           } else if (!CanOverloadStructMember(existing, member)) {
             SyntaxError(parser->syntax, "Duplicate struct/union member %s",

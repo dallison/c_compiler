@@ -914,10 +914,12 @@ static void CreateDynamicSectionContents(Linker* linker, Buffer* buffer) {
     WriteDynamicSectionEntryWithValue(linker, buffer, DT(needed), str_offset);
   }
   
-  // Write out DT_RUNPATH entry.
+  // Write out the runtime search path.  --disable-new-dtags selects the
+  // older DT_RPATH tag; the default is DT_RUNPATH.
   if (linker->dynamic_linker->rpath != 0) {
-    WriteDynamicSectionEntryWithValue(linker, buffer, DT(runpath),
-                                      linker->dynamic_linker->rpath);
+    WriteDynamicSectionEntryWithValue(
+        linker, buffer, linker->rpath_is_rpath ? DT(rpath) : DT(runpath),
+        linker->dynamic_linker->rpath);
   }
   
   if (linker->building_dso && linker->so_name != -1) {
@@ -948,6 +950,9 @@ static void CreateDynamicSectionContents(Linker* linker, Buffer* buffer) {
   if (linker->bind_now) {
     WriteDynamicSectionEntryWithValue(linker, buffer, DT(bind_now), 0);
     dynamic_flags |= DF_BIND_NOW;
+  }
+  if (linker->origin_flag) {
+    dynamic_flags |= DF_ORIGIN;
   }
   if (dynamic_flags != 0) {
     WriteDynamicSectionEntryWithValue(linker, buffer, DT(flags),
@@ -1281,6 +1286,11 @@ static void AddSymbolListToDynamicSymbolTable(void* entry, void* data) {
         (sym->invented &&
          (StringEqual(&sym->name, "_DYNAMIC_") ||
           StringEqual(&sym->name, "_GLOBAL_OFFSET_TABLE_")))) {
+      continue;
+    }
+    // A version script hides symbols by giving them hidden visibility.
+    if (sym->defined && sym->header != NULL &&
+        (sym->header->other & 3) == 2) {
       continue;
     }
     /* Image bounds are local to this DSO. Exporting them lets a consumer

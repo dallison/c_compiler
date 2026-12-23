@@ -303,6 +303,7 @@ void TargetGeneratorInit(TargetGenerator* target, Generator* gen, TargetVirtuals
   char func_name[256];
   StringInit(&target->function_name,
              TargetSymbolName(func, func_name, sizeof(func_name)));
+  target->function_symbol = func;
   target->is_global = !StorageIs(func->storage, STO(static));
   // An inline function with external linkage may be defined in every
   // translation unit that odr-uses it (in-class member definitions are

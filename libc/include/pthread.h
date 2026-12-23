@@ -54,14 +54,16 @@ typedef struct pthread_mutex {
 
 typedef struct {
   unsigned int generation;
+  int clock;
 } pthread_cond_t;
 
 typedef struct {
-  int dummy;
+  int robust;
+  int type;
 } pthread_mutexattr_t;
 
 typedef struct {
-  int dummy;
+  int clock;
 } pthread_condattr_t;
 
 typedef struct {
@@ -194,6 +196,9 @@ int pthread_attr_getguardsize(const pthread_attr_t*, size_t*);
 int pthread_attr_setguardsize(pthread_attr_t*, size_t);
 int pthread_attr_setscope(pthread_attr_t*, int);
 int pthread_attr_getscope(const pthread_attr_t*, int*);
+#if !defined(__DAVECC_NATIVE_DARWIN__)
+int pthread_getattr_np(pthread_t, pthread_attr_t*);
+#endif
 int pthread_create(pthread_t*, const pthread_attr_t*, void* (*)(void*), void*);
 int pthread_join(pthread_t, void**);
 int pthread_detach(pthread_t);
@@ -215,6 +220,10 @@ void __attribute__((noreturn)) pthread_exit(void*);
 #define PTHREAD_CANCEL_ASYNCHRONOUS 1
 #define PTHREAD_MUTEX_STALLED 0
 #define PTHREAD_MUTEX_ROBUST 1
+#define PTHREAD_MUTEX_NORMAL 0
+#define PTHREAD_MUTEX_RECURSIVE 1
+#define PTHREAD_MUTEX_ERRORCHECK 2
+#define PTHREAD_MUTEX_DEFAULT PTHREAD_MUTEX_NORMAL
 int pthread_setcancelstate(int, int*);
 int pthread_setcanceltype(int, int*);
 int pthread_cancel(pthread_t);
@@ -240,7 +249,13 @@ int pthread_mutexattr_init(pthread_mutexattr_t*);
 int pthread_mutexattr_destroy(pthread_mutexattr_t*);
 int pthread_mutexattr_getrobust(const pthread_mutexattr_t*, int*);
 int pthread_mutexattr_setrobust(pthread_mutexattr_t*, int);
+int pthread_mutexattr_gettype(const pthread_mutexattr_t*, int*);
+int pthread_mutexattr_settype(pthread_mutexattr_t*, int);
 int pthread_mutex_consistent(pthread_mutex_t*);
+int pthread_condattr_init(pthread_condattr_t*);
+int pthread_condattr_destroy(pthread_condattr_t*);
+int pthread_condattr_getclock(const pthread_condattr_t*, clockid_t*);
+int pthread_condattr_setclock(pthread_condattr_t*, clockid_t);
 #endif
 
 #ifdef __cplusplus

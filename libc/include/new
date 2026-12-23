@@ -48,19 +48,31 @@ new_handler get_new_handler() __DAVECC_NEW_NOEXCEPT;
 class bad_alloc : public exception {
  public:
   __DAVECC_NEW_CONSTEXPR bad_alloc() __DAVECC_NEW_NOEXCEPT {}
+#if __cplusplus >= 202002L
   __DAVECC_NEW_CONSTEXPR const char* what() const __DAVECC_NEW_NOEXCEPT
       __DAVECC_NEW_OVERRIDE {
     return "std::bad_alloc";
   }
+#else
+  const char* what() const __DAVECC_NEW_NOEXCEPT __DAVECC_NEW_OVERRIDE {
+    return "std::bad_alloc";
+  }
+#endif
 };
 
 #if __cplusplus >= 201103L
 class bad_array_new_length : public bad_alloc {
  public:
   constexpr bad_array_new_length() noexcept {}
+#if __cplusplus >= 202002L
   constexpr const char* what() const noexcept override {
     return "std::bad_array_new_length";
   }
+#else
+  const char* what() const noexcept override {
+    return "std::bad_array_new_length";
+  }
+#endif
 };
 #endif
 

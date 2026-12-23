@@ -77,8 +77,13 @@ class exception {
   constexpr exception() noexcept {}
   constexpr exception(const exception&) noexcept {}
   constexpr exception& operator=(const exception&) noexcept { return *this; }
+#if __cplusplus >= 202002L
   constexpr virtual ~exception() {}
   constexpr virtual const char* what() const noexcept { return "std::exception"; }
+#else
+  virtual ~exception() {}
+  virtual const char* what() const noexcept { return "std::exception"; }
+#endif
 };
 
 // Thrown when an exception-specification is violated / a bad exception is
@@ -86,9 +91,15 @@ class exception {
 class bad_exception : public exception {
  public:
   constexpr bad_exception() noexcept {}
+#if __cplusplus >= 202002L
   constexpr const char* what() const noexcept override {
     return "std::bad_exception";
   }
+#else
+  const char* what() const noexcept override {
+    return "std::bad_exception";
+  }
+#endif
 };
 
 class exception_ptr {
@@ -184,7 +195,11 @@ class nested_exception {
   constexpr nested_exception(const nested_exception&) noexcept = default;
   constexpr nested_exception& operator=(const nested_exception&) noexcept =
       default;
+#if __cplusplus >= 202002L
   constexpr virtual ~nested_exception() = default;
+#else
+  virtual ~nested_exception() = default;
+#endif
 
   [[noreturn]] constexpr void rethrow_nested() const {
     if (!__ptr_) {

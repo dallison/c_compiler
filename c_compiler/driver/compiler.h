@@ -486,6 +486,10 @@ typedef struct Compiler {
   // the same specialization more than once.
   Vector emitted_function_asm_names;
   struct CompilerStringIndex* emitted_function_name_index;
+  // Definition symbols whose bodies reached code generation.  AArch64 streams
+  // each function as it is parsed, so a later `.symver` redeclaration is
+  // applied from this list once the translation unit is complete.
+  Vector emitted_function_symbols;
   // Assembly names referenced by real target code generation.  C++ inline
   // definitions are semantically checked when parsed but emitted only after a
   // reachable function or initializer actually materializes their address.
@@ -596,8 +600,12 @@ typedef struct Compiler {
   bool optimize;
   bool optimize_for_size;
   bool pic;
+  bool strict_aliasing;  // -fstrict-aliasing; analysis stays object-based.
+  int default_visibility;  // ELF st_other visibility for symbols without an attribute.
+  bool visibility_inlines_hidden;  // -fvisibility-inlines-hidden.
   bool native_object;  // Mach-O objects for the Darwin host linker.
   bool syntax_only;  // -fsyntax-only: frontend only, no code generation.
+  bool preprocess_only;  // -E: write preprocessed tokens and stop.
   bool lto;  // -flto: emit or consume IR modules instead of per-TU native objects.
   bool lto_ir_only;  // Generate IR and skip target lowering (write a DCCLTO03 object).
   struct LTOModule* lto_module;

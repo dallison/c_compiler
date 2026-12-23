@@ -100,6 +100,7 @@ static ASTNode* AddressOfFunctionSymbol(Symbol* function, SourceLocation locatio
   TypeRecordCalculateSize(pointer);
   ASTNode* address =
       NewUnaryASTNode(AST_OP(address), pointer, location, id);
+  address->flags |= kASTBuiltinAddress;
   address->value_category = kValueCategoryPrvalue;
   return address;
 }
@@ -166,14 +167,28 @@ static Symbol* ResolveClosureCallOperatorForFunctionPointer(
 // Contract: Synthesizes a global thunk (`InsertGlobalSymbol`, pending defn queue)
 // and returns a new address-of node; caller owns the subtree. May deduce
 // `operator()` return type via `StatementFinishAutoReturnDeduction`.
-ASTNode* LambdaToFunctionPointer(ASTNode* lambda,
-                                        TypeRecord* target_fn) {
-  if (lambda == NULL || (lambda->flags & kASTLambdaExpression) == 0 ||
-      lambda->type == NULL || !TypeIsStructOrUnion(lambda->type) ||
-      lambda->type->info.struct_info == NULL) {
+static TypeRecord* ClosureObjectType(ASTNode* expr) {
+  if (expr == NULL || expr->type == NULL) {
     return NULL;
   }
-  Struct* closure = lambda->type->info.struct_info;
+  TypeRecord* type = expr->type;
+  if (TypeIsReference(type) && type->next != NULL) {
+    type = type->next;
+  }
+  if (!TypeIsStructOrUnion(type) || type->info.struct_info == NULL ||
+      !type->info.struct_info->is_closure) {
+    return NULL;
+  }
+  return type;
+}
+
+ASTNode* LambdaToFunctionPointer(ASTNode* lambda,
+                                        TypeRecord* target_fn) {
+  TypeRecord* closure_type = ClosureObjectType(lambda);
+  if (closure_type == NULL) {
+    return NULL;
+  }
+  Struct* closure = closure_type->info.struct_info;
   if (ClosureHasCaptureFields(closure)) {
     return NULL;
   }
@@ -222,7 +237,7 @@ ASTNode* LambdaToFunctionPointer(ASTNode* lambda,
   func->info.function.definition = true;
 
   Symbol* object =
-      NewSymbol("__closure", TypeRecordCopy(lambda->type), STO(auto));
+      NewSymbol("__closure", TypeRecordCopy(closure_type), STO(auto));
   object->flags.is_defined = true;
   object->flags.is_local = true;
   object->location = lambda->location;
@@ -265,13 +280,12 @@ ASTNode* LambdaToFunctionPointer(ASTNode* lambda,
 // may run auto-return deduction on the call operator type record.
 bool LambdaCallMatchesFunctionPointer(ASTNode* lambda,
                                              TypeRecord* pointer) {
-  if (lambda == NULL || pointer == NULL || !TypeIsPointer(pointer) ||
-      pointer->next == NULL || !TypeIsFunction(pointer->next) ||
-      (lambda->flags & kASTLambdaExpression) == 0 || lambda->type == NULL ||
-      !TypeIsStructOrUnion(lambda->type)) {
+  TypeRecord* closure_type = ClosureObjectType(lambda);
+  if (closure_type == NULL || pointer == NULL || !TypeIsPointer(pointer) ||
+      pointer->next == NULL || !TypeIsFunction(pointer->next)) {
     return false;
   }
-  Struct* closure = lambda->type->info.struct_info;
+  Struct* closure = closure_type->info.struct_info;
   if (ClosureHasCaptureFields(closure)) {
     return false;
   }
@@ -339,7 +353,7 @@ ASTNode* CXXLambdaConversionExpression(ASTNode* from) {
 bool CXXConvertNonCapturingLambdaToFunctionPointer(ASTNode* from,
                                                    TypeRecord* to) {
   ASTNode* expr = CXXLambdaConversionExpression(from);
-  if (expr == NULL || (expr->flags & kASTLambdaExpression) == 0) {
+  if (ClosureObjectType(expr) == NULL) {
     return false;
   }
   if (!LambdaCallMatchesFunctionPointer(expr, to)) {

@@ -398,6 +398,9 @@ LIBC_SRCS = [
     "libc/fflush.c",
     "libc/fgetc.c",
     "libc/fgets.c",
+    "libc/getline.c",
+    "libc/mntent.c",
+    "libc/clear_cache.c",
     "libc/floor.c",
     "libc/fopen.c",
     "libc/fpfuncs.c",
@@ -427,6 +430,7 @@ LIBC_SRCS = [
     "libc/wchar.c",
     "libc/wctype.c",
     "libc/malloc.c",
+    "libc/reallocarray.c",
     "libc/guest_heap_storage.c",
     "libc/memccpy.c",
     "libc/memchr.c",
@@ -473,6 +477,7 @@ LIBC_SRCS = [
     "libc/realloc.c",
     "libc/scanf.c",
     "libc/signal.c",
+    "libc/sigsetjmp.c",
     "libc/sincos.c",
     "libc/sqrt.c",
     "libc/stdio.c",
@@ -2077,6 +2082,9 @@ libc_srcs=(
   "libc/fflush.c"
   "libc/fgetc.c"
   "libc/fgets.c"
+  "libc/getline.c"
+  "libc/mntent.c"
+  "libc/clear_cache.c"
   "libc/fopen.c"
   "libc/fpfuncs.c"
   "libc/fputc.c"
@@ -2095,6 +2103,7 @@ libc_srcs=(
   "libc/gets.c"
   "libc/ldexp.c"
   "libc/malloc.c"
+  "libc/reallocarray.c"
   "libc/guest_heap_storage.c"
   "libc/memccpy.c"
   "libc/memchr.c"
@@ -2130,6 +2139,7 @@ libc_srcs=(
   "libc/realloc.c"
   "libc/scanf.c"
   "libc/signal.c"
+  "libc/sigsetjmp.c"
   "libc/sincos.c"
   "libc/stdio.c"
   "libc/stdio_flags.c"
@@ -2286,6 +2296,9 @@ libc_srcs=(
   "libc/fflush.c"
   "libc/fgetc.c"
   "libc/fgets.c"
+  "libc/getline.c"
+  "libc/mntent.c"
+  "libc/clear_cache.c"
   "libc/fopen.c"
   "libc/fpfuncs.c"
   "libc/fputc.c"
@@ -2304,6 +2317,7 @@ libc_srcs=(
   "libc/gets.c"
   "libc/ldexp.c"
   "libc/malloc.c"
+  "libc/reallocarray.c"
   "libc/guest_heap_storage.c"
   "libc/memccpy.c"
   "libc/memchr.c"
@@ -2339,6 +2353,7 @@ libc_srcs=(
   "libc/realloc.c"
   "libc/scanf.c"
   "libc/signal.c"
+  "libc/sigsetjmp.c"
   "libc/sincos.c"
   "libc/stdio.c"
   "libc/stdio_flags.c"
@@ -2491,6 +2506,9 @@ libc_srcs=(
   "libc/fflush.c"
   "libc/fgetc.c"
   "libc/fgets.c"
+  "libc/getline.c"
+  "libc/mntent.c"
+  "libc/clear_cache.c"
   "libc/fopen.c"
   "libc/fpfuncs.c"
   "libc/fputc.c"
@@ -2509,6 +2527,7 @@ libc_srcs=(
   "libc/gets.c"
   "libc/ldexp.c"
   "libc/malloc.c"
+  "libc/reallocarray.c"
   "libc/guest_heap_storage.c"
   "libc/memccpy.c"
   "libc/memchr.c"
@@ -2544,6 +2563,7 @@ libc_srcs=(
   "libc/realloc.c"
   "libc/scanf.c"
   "libc/signal.c"
+  "libc/sigsetjmp.c"
   "libc/sincos.c"
   "libc/stdio.c"
   "libc/stdio_flags.c"
@@ -2704,6 +2724,9 @@ libc_srcs=(
   "libc/fflush.c"
   "libc/fgetc.c"
   "libc/fgets.c"
+  "libc/getline.c"
+  "libc/mntent.c"
+  "libc/clear_cache.c"
   "libc/fopen.c"
   "libc/fpfuncs.c"
   "libc/fputc.c"
@@ -2722,6 +2745,7 @@ libc_srcs=(
   "libc/gets.c"
   "libc/ldexp.c"
   "libc/malloc.c"
+  "libc/reallocarray.c"
   "libc/guest_heap_storage.c"
   "libc/memccpy.c"
   "libc/memchr.c"
@@ -2757,6 +2781,7 @@ libc_srcs=(
   "libc/realloc.c"
   "libc/scanf.c"
   "libc/signal.c"
+  "libc/sigsetjmp.c"
   "libc/sincos.c"
   "libc/stdio.c"
   "libc/stdio_flags.c"
@@ -2874,6 +2899,7 @@ runtime_srcs=(
   "aarch64 support/longjmp.s"
   "aarch64 support/setjmp.s"
   "aarch64 support/daveos_syscall.s"
+  "aarch64 support/daveos_tls_static.s"
   "aarch64 support/ucontext.s"
   "aarch64 support/memcpy.s"
   "aarch64 support/memmove.s"
@@ -2923,6 +2949,9 @@ libc_srcs=(
   "libc/fflush.c"
   "libc/fgetc.c"
   "libc/fgets.c"
+  "libc/getline.c"
+  "libc/mntent.c"
+  "libc/clear_cache.c"
   "libc/fopen.c"
   "libc/fpfuncs.c"
   "libc/fputc.c"
@@ -2941,6 +2970,7 @@ libc_srcs=(
   "libc/gets.c"
   "libc/ldexp.c"
   "libc/malloc.c"
+  "libc/reallocarray.c"
   "libc/guest_heap_storage.c"
   "libc/memccpy.c"
   "libc/memchr.c"
@@ -2987,6 +3017,7 @@ libc_srcs=(
   "libc/realloc.c"
   "libc/scanf.c"
   "libc/signal.c"
+  "libc/sigsetjmp.c"
   "libc/sincos.c"
   "libc/stdio.c"
   "libc/stdio_flags.c"
@@ -3189,6 +3220,9 @@ libc_srcs=(
   "libc/fflush.c"
   "libc/fgetc.c"
   "libc/fgets.c"
+  "libc/getline.c"
+  "libc/mntent.c"
+  "libc/clear_cache.c"
   "libc/fopen.c"
   "libc/fpfuncs.c"
   "libc/fputc.c"
@@ -3207,6 +3241,7 @@ libc_srcs=(
   "libc/gets.c"
   "libc/ldexp.c"
   "libc/malloc.c"
+  "libc/reallocarray.c"
   "libc/guest_heap_storage.c"
   "libc/memccpy.c"
   "libc/memchr.c"
@@ -3242,6 +3277,7 @@ libc_srcs=(
   "libc/realloc.c"
   "libc/scanf.c"
   "libc/signal.c"
+  "libc/sigsetjmp.c"
   "libc/sincos.c"
   "libc/stdio.c"
   "libc/stdio_flags.c"
@@ -3765,6 +3801,9 @@ libc_srcs=(
   "libc/fflush.c"
   "libc/fgetc.c"
   "libc/fgets.c"
+  "libc/getline.c"
+  "libc/mntent.c"
+  "libc/clear_cache.c"
   "libc/fopen.c"
   "libc/fpfuncs.c"
   "libc/fputc.c"
@@ -3783,6 +3822,7 @@ libc_srcs=(
   "libc/gets.c"
   "libc/ldexp.c"
   "libc/malloc.c"
+  "libc/reallocarray.c"
   "libc/guest_heap_storage.c"
   "libc/memccpy.c"
   "libc/memchr.c"
@@ -3818,6 +3858,7 @@ libc_srcs=(
   "libc/realloc.c"
   "libc/scanf.c"
   "libc/signal.c"
+  "libc/sigsetjmp.c"
   "libc/sincos.c"
   "libc/stdio.c"
   "libc/stdio_flags.c"
@@ -5824,6 +5865,28 @@ sh_test(
 )
 
 sh_test(
+    name = "return_type_infinite_loop_test",
+    srcs = ["tests/return_type_infinite_loop_test.sh"],
+    args = [
+        "$(rootpath :davecc)",
+    ],
+    data = [
+        ":davecc",
+    ],
+)
+
+sh_test(
+    name = "gnu_variadic_macro_test",
+    srcs = ["tests/gnu_variadic_macro_test.sh"],
+    args = [
+        "$(rootpath :davecc)",
+    ],
+    data = [
+        ":davecc",
+    ],
+)
+
+sh_test(
     name = "c11_core_mode_test",
     srcs = ["tests/c11_core_mode_test.sh"],
     args = [
@@ -7120,6 +7183,149 @@ sh_test(
 sh_test(
     name = "s_file_assemble_test",
     srcs = ["tests/s_file_assemble_test.sh"],
+    args = ["$(rootpath :davecc)"],
+    data = [
+        ":davecc",
+    ],
+)
+
+sh_test(
+    name = "gnu_symver_test",
+    srcs = ["tests/gnu_symver_test.sh"],
+    args = ["$(rootpath :davecc)"],
+    data = [
+        ":davecc",
+    ],
+)
+
+sh_test(
+    name = "gnu_version_script_test",
+    srcs = ["tests/gnu_version_script_test.sh"],
+    args = ["$(rootpath :davecc)"],
+    data = [
+        ":davecc",
+    ],
+)
+
+sh_test(
+    name = "aarch64_got_debug_alias_test",
+    srcs = ["tests/aarch64_got_debug_alias_test.sh"],
+    args = [
+        "$(rootpath :davecc)",
+        "$(rootpath :elfdump)",
+    ],
+    data = [
+        ":davecc",
+        ":elfdump",
+    ],
+)
+
+sh_test(
+    name = "gnu_pp_number_test",
+    srcs = ["tests/gnu_pp_number_test.sh"],
+    args = ["$(rootpath :davecc)"],
+    data = [
+        ":davecc",
+    ],
+)
+
+sh_test(
+    name = "gnu_defined_space_test",
+    srcs = ["tests/gnu_defined_space_test.sh"],
+    args = ["$(rootpath :davecc)"],
+    data = [
+        ":davecc",
+    ],
+)
+
+sh_test(
+    name = "offsetof_array_test",
+    srcs = ["tests/offsetof_array_test.sh"],
+    args = ["$(rootpath :davecc)"],
+    data = [
+        ":davecc",
+    ],
+)
+
+sh_test(
+    name = "typedef_not_expression_test",
+    srcs = ["tests/typedef_not_expression_test.sh"],
+    args = ["$(rootpath :davecc)"],
+    data = [
+        ":davecc",
+    ],
+)
+
+sh_test(
+    name = "gnu_macro_paren_rescan_test",
+    srcs = ["tests/gnu_macro_paren_rescan_test.sh"],
+    args = ["$(rootpath :davecc)"],
+    data = [
+        ":davecc",
+    ],
+)
+
+sh_test(
+    name = "gnu_alias_test",
+    srcs = ["tests/gnu_alias_test.sh"],
+    args = ["$(rootpath :davecc)"],
+    data = [
+        ":davecc",
+    ],
+)
+
+sh_test(
+    name = "cxx_hotspot_frontend_test",
+    srcs = ["tests/cxx_hotspot_frontend_test.sh"],
+    args = ["$(rootpath :davecc)"],
+    data = [
+        ":davecc",
+    ],
+)
+
+sh_test(
+    name = "cxx_class_declspec_test",
+    srcs = ["tests/cxx_class_declspec_test.sh"],
+    args = ["$(rootpath :davecc)"],
+    data = [
+        ":davecc",
+    ],
+)
+
+sh_test(
+    name = "cxx_math_isnan_test",
+    srcs = ["tests/cxx_math_isnan_test.sh"],
+    args = ["$(rootpath :davecc)"],
+    data = [
+        ":davecc",
+    ],
+)
+
+sh_test(
+    name = "gnu_pipe_flag_test",
+    srcs = ["tests/gnu_pipe_flag_test.sh"],
+    args = ["$(rootpath :davecc)"],
+    data = [
+        ":davecc",
+    ],
+)
+
+sh_test(
+    name = "gnu_ar_flags_test",
+    srcs = ["tests/gnu_ar_flags_test.sh"],
+    args = [
+        "$(rootpath :archivist)",
+        "$(rootpath :davecc)",
+    ],
+    data = [
+        ":archivist",
+        ":davecc",
+    ],
+)
+
+sh_test(
+    name = "typeof_defined_function_test",
+    srcs = ["tests/typeof_defined_function_test.sh"],
     args = ["$(rootpath :davecc)"],
     data = [
         ":davecc",

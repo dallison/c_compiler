@@ -579,6 +579,14 @@ bool EvaluateConstantForSymbol(Symbol* symbol, ASTNode* initializer) {
     result = true;
   } else if (EvaluateScalarConstantForSymbol(symbol, initializer)) {
     result = true;
+  } else if (symbol != NULL &&
+             (symbol->flags.is_local || symbol->flags.is_temp) &&
+             !StorageIs(symbol->storage, STO(static) | STO(thread)) &&
+             !symbol->flags.is_constexpr && !symbol->flags.is_constinit &&
+             TypeIsPointer(symbol->type)) {
+    // Same ordinary-automatic rule as object caching: a runtime `T* const`
+    // initializer is not required to be a constant expression.
+    result = false;
   } else if (SemanticEvaluatePointerConstantForSymbol(symbol, initializer)) {
     result = true;
   } else if ((symbol->flags.is_local || symbol->flags.is_temp) &&
@@ -621,10 +629,19 @@ bool IsConstantExpression(ASTNode* node) {
     case AST_OP(identifier): {
       // Static identifiers that are arrays are constant.
       IdentifierASTNode* id_node = (IdentifierASTNode*)node;
-      if (TypeIsIntConstant(id_node->base.type) ||
-          TypeIsFloatingPointConstant(id_node->base.type) ||
-          (TypeIsReflection(id_node->base.type) &&
-           id_node->symbol != NULL && id_node->symbol->flags.value_set)) {
+      // A const integral type is not itself a constant expression.  The
+      // object must already hold a folded value: `const size_t n = g` where
+      // `g` is a non-const global is dynamically initialized, and initializer
+      // analysis may have given the read of `g` the destination's const type.
+      if (id_node->symbol != NULL && id_node->symbol->flags.value_set &&
+          (TypeIsIntConstant(id_node->symbol->type) ||
+           TypeIsFloatingPointConstant(id_node->symbol->type) ||
+           TypeIsIntConstant(id_node->base.type) ||
+           TypeIsFloatingPointConstant(id_node->base.type))) {
+        return true;
+      }
+      if (TypeIsReflection(id_node->base.type) &&
+          id_node->symbol != NULL && id_node->symbol->flags.value_set) {
         return true;
       }
       // Functions are constant expressions.

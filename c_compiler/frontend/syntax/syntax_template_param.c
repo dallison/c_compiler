@@ -790,9 +790,26 @@ static bool DependentTemplateExpressionVisitor(ASTNode* node, void* data,
   if (node == NULL) {
     return !*(bool*)data;
   }
+  // Unanalyzed operators such as `2 + 4` have unknown types.  That does not
+  // make the expression value-dependent.  Dependence comes from a template
+  // parameter, a dependent qualified name, or a type that mentions a
+  // parameter.  Treating unknown as dependent left
+  // `NativeAccess<ON_PHANTOM_OOP_REF | AS_NO_KEEPALIVE>` uninstantiated
+  // while a class template was being parsed, so inherited members of the
+  // specialization were invisible.
+  //
+  // A function template-id such as `decode_v<int>` still names the primary,
+  // whose signature mentions the function's own parameters.  That is not
+  // value-dependence of the template-id; only its arguments are.
+  bool function_template_id = false;
+  if (node->op == AST_OP(identifier)) {
+    IdentifierASTNode* id = (IdentifierASTNode*)node;
+    function_template_id =
+        id->symbol != NULL && id->symbol->flags.is_template &&
+        id->symbol->type != NULL && TypeIsFunction(id->symbol->type);
+  }
   if ((node->flags & kASTDependentQualifiedName) != 0 ||
-      TypeIsUnknown(node->type) ||
-      TypeContainsTemplateParameter(node->type)) {
+      (!function_template_id && TypeContainsTemplateParameter(node->type))) {
     *(bool*)data = true;
     return false;
   }
@@ -815,7 +832,8 @@ static bool DependentTemplateExpressionVisitor(ASTNode* node, void* data,
   if ((id->symbol->flags.is_template_parameter &&
        id->symbol->template_parameter_index >= 0) ||
       SymbolDependentValueTemplateParameterIndex(id->symbol) >= 0 ||
-      TypeContainsTemplateParameter(id->symbol->type) ||
+      (!function_template_id &&
+       TypeContainsTemplateParameter(id->symbol->type)) ||
       TemplateArgumentVectorIsDependent(id->template_arguments)) {
     *(bool*)data = true;
     return false;

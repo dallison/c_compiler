@@ -307,7 +307,21 @@ static Symbol* GetCXXClassAllocationFunction(TypeRecord* type,
       member->symbol == NULL || !TypeIsFunction(member->symbol->type)) {
     return NULL;
   }
-  return FindCXXAllocationFunctionByArgCount(member->symbol, arg_count);
+  // Class member overloads are chained on the StructMember, not on
+  // `symbol->overload_next`.  `new(std::nothrow, F)` needs the three-argument
+  // `operator new` even when a two-argument overload is declared first.
+  for (StructMember* overload = member; overload != NULL;
+       overload = overload->overload_next) {
+    if (overload->symbol == NULL || !TypeIsFunction(overload->symbol->type)) {
+      continue;
+    }
+    Symbol* matched =
+        FindCXXAllocationFunctionByArgCount(overload->symbol, arg_count);
+    if (matched != NULL) {
+      return matched;
+    }
+  }
+  return NULL;
 }
 
 
@@ -464,6 +478,44 @@ static Vector* TakeCXXNewInitializerArguments(Syntax* syntax, Vector** parsed,
 }
 
 
+// `new (CONFIG::allocate_node(context, size, value))` starts with a dependent
+// qualified name.  Lookup cannot yet say whether that name is a type, so the
+// type lookahead would treat the placement argument list as a parenthesized
+// new-type-id.  A qualified-id followed by `(` is a call, never a type-id.
+static bool CXXNewPlacementStartsWithQualifiedCall(Syntax* syntax) {
+  if (!LexLookingAt(syntax->lex, TOK(identifier)) &&
+      !LexLookingAt(syntax->lex, TOK(coloncolon))) {
+    return false;
+  }
+  LexCheckpoint checkpoint;
+  LexCheckpointSave(syntax->lex, &checkpoint);
+  bool saw_scope = false;
+  int angle_depth = 0;
+  bool result = false;
+  while (!LexLookingAt(syntax->lex, TOK(eof))) {
+    Token token = syntax->lex->current_token;
+    if (angle_depth == 0 && token == TOK(lparen)) {
+      result = saw_scope;
+      break;
+    }
+    if (angle_depth == 0 && token != TOK(identifier) &&
+        token != TOK(coloncolon) && token != TOK(less)) {
+      break;
+    }
+    if (token == TOK(coloncolon)) {
+      saw_scope = true;
+    } else if (token == TOK(less)) {
+      angle_depth++;
+    } else if (angle_depth > 0 && token == TOK(greater)) {
+      angle_depth--;
+    }
+    LexNextToken(syntax->lex);
+  }
+  LexCheckpointRestore(syntax->lex, &checkpoint);
+  LexCheckpointDestruct(&checkpoint);
+  return result;
+}
+
 // Looks ahead to distinguish placement arguments from a parenthesized
 // new-type-id.
 static bool CXXNewHasPlacementArguments(Syntax* syntax) {
@@ -474,7 +526,9 @@ static bool CXXNewHasPlacementArguments(Syntax* syntax) {
   LexCheckpointSave(syntax->lex, &checkpoint);
   LexNextToken(syntax->lex);
   bool result =
-      !LexLookingAt(syntax->lex, TOK(rparen)) && !SyntaxLookingAtType(syntax);
+      !LexLookingAt(syntax->lex, TOK(rparen)) &&
+      (!SyntaxLookingAtType(syntax) ||
+       CXXNewPlacementStartsWithQualifiedCall(syntax));
   LexCheckpointRestore(syntax->lex, &checkpoint);
   LexCheckpointDestruct(&checkpoint);
   return result;

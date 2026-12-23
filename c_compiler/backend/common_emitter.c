@@ -10,8 +10,10 @@
 #include "compiler.h"
 #include "source.h"
 #include "symbol.h"
+#include "symbol_table.h"
 #include "debug.h"
 #include "type_compare.h"
+#include "ast.h"
 #include <string.h>
 #include <inttypes.h>
 #include <stdio.h>
@@ -144,14 +146,362 @@ static void BuildStaticVariableDebugInfo(struct Compiler* compiler) {
   DebugBuilderBuildVariables(&compiler->debug_builder);
 }
 
+static const char* VisibilityName(const char* raw) {
+  if (raw == NULL) {
+    return NULL;
+  }
+  if (raw[0] == '"' || raw[0] == '\'') {
+    return raw + 1;
+  }
+  return raw;
+}
+
+int ElfSymbolVisibility(const struct Symbol* symbol) {
+  if (compiler == NULL || compiler->native_object) {
+    return 0;
+  }
+  int visibility = compiler->default_visibility;
+  if (symbol != NULL) {
+    Attribute* attr = SymbolFindAttribute((Symbol*)symbol, "visibility");
+    if (attr == NULL && compiler->visibility_inlines_hidden &&
+        symbol->flags.is_inline_defn) {
+      visibility = 2;
+    }
+    if (attr != NULL && attr->args.length > 0) {
+      const char* value =
+          VisibilityName(((String*)attr->args.value.p[0])->value);
+      size_t n = strlen(value);
+      char cleaned[16];
+      if (n > 0 && (value[n - 1] == '"' || value[n - 1] == '\'')) {
+        n--;
+      }
+      if (n >= sizeof(cleaned)) {
+        n = sizeof(cleaned) - 1;
+      }
+      memcpy(cleaned, value, n);
+      cleaned[n] = '\0';
+      if (strcmp(cleaned, "default") == 0) {
+        visibility = 0;
+      } else if (strcmp(cleaned, "internal") == 0) {
+        visibility = 1;
+      } else if (strcmp(cleaned, "hidden") == 0) {
+        visibility = 2;
+      } else if (strcmp(cleaned, "protected") == 0) {
+        visibility = 3;
+      }
+    }
+  }
+  return visibility;
+}
+
+void EmitModuleSymver(AsmModule* module, const char* name,
+                      const struct Symbol* symbol) {
+  if (module == NULL || name == NULL || symbol == NULL) {
+    return;
+  }
+  const Vector* attrs = SymbolAttributes(symbol);
+  for (size_t i = 0; i < attrs->length; i++) {
+    Attribute* attr = attrs->value.p[i];
+    if (attr == NULL || strcmp(attr->name.value, "symver") != 0 ||
+        attr->args.length == 0) {
+      continue;
+    }
+    const char* raw = ((String*)attr->args.value.p[0])->value;
+    if (raw == NULL) {
+      continue;
+    }
+    const char* spec = VisibilityName(raw);
+    size_t n = strlen(spec);
+    if (n > 0 && (spec[n - 1] == '"' || spec[n - 1] == '\'')) {
+      n--;
+    }
+    if (n == 0 || memchr(spec, '@', n) == NULL) {
+      continue;
+    }
+    char versioned[256];
+    if (n >= sizeof(versioned)) {
+      n = sizeof(versioned) - 1;
+    }
+    memcpy(versioned, spec, n);
+    versioned[n] = '\0';
+    AsmModuleSymver(module, name, versioned);
+  }
+}
+
+void EmitModuleVisibility(AsmModule* module, const char* name,
+                          const struct Symbol* symbol) {
+  int visibility = ElfSymbolVisibility(symbol);
+  if (visibility != 0) {
+    AsmModuleSymbolVisibility(module, name, visibility);
+  }
+}
+
+// GNU `.symver real, name@VER` / `name@@VER`.  The attribute argument is the
+// versioned name, stored with its quotes.
+void EmitElfSymver(FILE* fp, const char* name, const struct Symbol* symbol) {
+  if (fp == NULL || name == NULL || symbol == NULL ||
+      (compiler != NULL && compiler->native_object)) {
+    return;
+  }
+  const Vector* attrs = SymbolAttributes(symbol);
+  for (size_t i = 0; i < attrs->length; i++) {
+    Attribute* attr = attrs->value.p[i];
+    if (attr == NULL || strcmp(attr->name.value, "symver") != 0 ||
+        attr->args.length == 0) {
+      continue;
+    }
+    const char* raw = ((String*)attr->args.value.p[0])->value;
+    if (raw == NULL) {
+      continue;
+    }
+    const char* spec = VisibilityName(raw);
+    size_t n = strlen(spec);
+    if (n > 0 && (spec[n - 1] == '"' || spec[n - 1] == '\'')) {
+      n--;
+    }
+    if (n == 0 || memchr(spec, '@', n) == NULL) {
+      continue;
+    }
+    fprintf(fp, "\t.symver %s, %.*s\n", name, (int)n, spec);
+  }
+}
+
+// AArch64 writes each function as soon as it is parsed.  GNU `symver` is
+// often attached by a later redeclaration, after that write, so the versions
+// are emitted again once the translation unit is complete.
+static const char* EmittedFunctionName(Symbol* symbol, char* buf, size_t size) {
+  return TargetSymbolName(symbol, buf, size);
+}
+
+void EmitEmittedFunctionSymvers(FILE* fp) {
+  if (fp == NULL || compiler == NULL || compiler->native_object) {
+    return;
+  }
+  for (size_t i = 0; i < compiler->emitted_function_symbols.length; i++) {
+    Symbol* symbol = compiler->emitted_function_symbols.value.p[i];
+    if (symbol == NULL) {
+      continue;
+    }
+    char buf[256];
+    EmitElfSymver(fp, EmittedFunctionName(symbol, buf, sizeof(buf)), symbol);
+  }
+}
+
+void EmitEmittedFunctionSymversToModule(AsmModule* module) {
+  if (module == NULL || compiler == NULL) {
+    return;
+  }
+  for (size_t i = 0; i < compiler->emitted_function_symbols.length; i++) {
+    Symbol* symbol = compiler->emitted_function_symbols.value.p[i];
+    if (symbol == NULL) {
+      continue;
+    }
+    char buf[256];
+    EmitModuleSymver(module, EmittedFunctionName(symbol, buf, sizeof(buf)),
+                     symbol);
+  }
+}
+
+static const char* AttributeAsmString(const Attribute* attr) {
+  if (attr == NULL || attr->args.length == 0) {
+    return NULL;
+  }
+  const char* raw = ((String*)attr->args.value.p[0])->value;
+  if (raw == NULL) {
+    return NULL;
+  }
+  return VisibilityName(raw);
+}
+
+static void CopyAsmString(const char* spec, char* out, size_t out_size) {
+  size_t n = spec != NULL ? strlen(spec) : 0;
+  if (n > 0 && (spec[n - 1] == '"' || spec[n - 1] == '\'')) {
+    n--;
+  }
+  if (n >= out_size) {
+    n = out_size - 1;
+  }
+  if (n > 0) {
+    memcpy(out, spec, n);
+  }
+  out[n] = '\0';
+}
+
+static const char* AliasTargetAsmName(const char* target, char* buf,
+                                      size_t buf_size) {
+  String key;
+  StringInit(&key, target);
+  Symbol* symbol = FindGlobalSymbol(&key);
+  StringDestruct(&key);
+  if (symbol != NULL) {
+    return TargetSymbolName(symbol, buf, buf_size);
+  }
+  if (compiler != NULL && compiler->prepend_underscore) {
+    snprintf(buf, buf_size, "_%s", target);
+    return buf;
+  }
+  return target;
+}
+
+static AssemblerSymbolBinding AliasBinding(const Symbol* symbol) {
+  if (SymbolHasWeakBinding((Symbol*)symbol)) {
+    return SYM_BIND(weak);
+  }
+  if (StorageIs(symbol->storage, STO(static))) {
+    return SYM_BIND(local);
+  }
+  return SYM_BIND(global);
+}
+
+static VariableDeclarationASTNode* AliasDeclarationAt(ASTNode* root,
+                                                      size_t index) {
+  if (root == NULL) {
+    return NULL;
+  }
+  if (root->op == AST_OP(vardecl)) {
+    return index == 0 ? (VariableDeclarationASTNode*)root : NULL;
+  }
+  if (root->op != AST_OP(decl_list)) {
+    return NULL;
+  }
+  DeclarationListASTNode* declarations = (DeclarationListASTNode*)root;
+  if (declarations->declarations == NULL ||
+      index >= declarations->declarations->length) {
+    return NULL;
+  }
+  ASTNode* declaration = declarations->declarations->value.p[index];
+  return declaration != NULL && declaration->op == AST_OP(vardecl)
+             ? (VariableDeclarationASTNode*)declaration
+             : NULL;
+}
+
+static size_t AliasDeclarationCount(ASTNode* root) {
+  if (root == NULL) {
+    return 0;
+  }
+  if (root->op == AST_OP(vardecl)) {
+    return 1;
+  }
+  if (root->op != AST_OP(decl_list)) {
+    return 0;
+  }
+  DeclarationListASTNode* declarations = (DeclarationListASTNode*)root;
+  return declarations->declarations != NULL ? declarations->declarations->length
+                                            : 0;
+}
+
+typedef void (*AliasEmitFn)(const char* name, const char* target,
+                            AssemblerSymbolBinding binding, int visibility,
+                            const Symbol* symbol, void* ctx);
+
+static void CollectGnuAliases(AliasEmitFn emit, void* ctx) {
+  if (compiler == NULL || emit == NULL) {
+    return;
+  }
+  Vector seen;
+  VectorInit(&seen);
+  for (size_t i = 0; i < compiler->declaration_asts.length; i++) {
+    ASTNode* root = compiler->declaration_asts.value.p[i];
+    size_t count = AliasDeclarationCount(root);
+    for (size_t j = 0; j < count; j++) {
+      VariableDeclarationASTNode* decl = AliasDeclarationAt(root, j);
+      Symbol* symbol = decl != NULL ? decl->symbol : NULL;
+      if (symbol == NULL || !SymbolHasAttribute(symbol, "alias")) {
+        continue;
+      }
+      Attribute* attr = SymbolFindAttribute(symbol, "alias");
+      char target_c[256];
+      CopyAsmString(AttributeAsmString(attr), target_c, sizeof(target_c));
+      if (target_c[0] == '\0') {
+        continue;
+      }
+      char name_buf[256];
+      const char* name = TargetSymbolName(symbol, name_buf, sizeof(name_buf));
+      bool already = false;
+      for (size_t k = 0; k < seen.length; k++) {
+        if (strcmp(seen.value.p[k], name) == 0) {
+          already = true;
+          break;
+        }
+      }
+      if (already) {
+        continue;
+      }
+      VectorAppend(&seen, (void*)name);
+      char target_buf[256];
+      const char* target =
+          AliasTargetAsmName(target_c, target_buf, sizeof(target_buf));
+      emit(name, target, AliasBinding(symbol), ElfSymbolVisibility(symbol),
+           symbol, ctx);
+    }
+  }
+  VectorDestruct(&seen);
+}
+
+static void EmitFileAlias(const char* name, const char* target,
+                          AssemblerSymbolBinding binding, int visibility,
+                          const Symbol* symbol, void* ctx) {
+  FILE* fp = ctx;
+  (void)visibility;
+  if (binding == SYM_BIND(weak)) {
+    fprintf(fp, "\t.weak %s\n", name);
+  } else if (binding == SYM_BIND(global)) {
+    fprintf(fp, "\t.global %s\n", name);
+  } else {
+    fprintf(fp, "\t.local %s\n", name);
+  }
+  if (binding == SYM_BIND(global) || binding == SYM_BIND(weak)) {
+    EmitElfVisibility(fp, name, symbol);
+  }
+  fprintf(fp, "\t.set %s, %s\n", name, target);
+}
+
+static void EmitModuleAliasOp(const char* name, const char* target,
+                              AssemblerSymbolBinding binding, int visibility,
+                              const Symbol* symbol, void* ctx) {
+  (void)symbol;
+  AsmModuleAlias(ctx, name, target, binding, visibility);
+}
+
+void EmitGnuAliases(FILE* fp) {
+  if (fp == NULL || (compiler != NULL && compiler->native_object)) {
+    return;
+  }
+  CollectGnuAliases(EmitFileAlias, fp);
+}
+
+void EmitGnuAliasesToModule(AsmModule* module) {
+  if (module == NULL) {
+    return;
+  }
+  CollectGnuAliases(EmitModuleAliasOp, module);
+}
+
+void EmitElfVisibility(FILE* fp, const char* name, const struct Symbol* symbol) {
+  if (compiler == NULL || compiler->native_object || name == NULL) {
+    return;
+  }
+  int visibility = ElfSymbolVisibility(symbol);
+  if (visibility == 1) {
+    fprintf(fp, "\t.internal %s\n", name);
+  } else if (visibility == 2) {
+    fprintf(fp, "\t.hidden %s\n", name);
+  } else if (visibility == 3) {
+    fprintf(fp, "\t.protected %s\n", name);
+  }
+}
+
 static void EmitBinding(FILE* fp, const char* name, bool is_global,
-                        bool is_weak) {
+                        bool is_weak, const struct Symbol* symbol) {
   if (is_weak) {
     fprintf(fp, "\t.weak   %s\n", name);
   } else if (is_global) {
     fprintf(fp, "\t.global %s\n", name);
   } else {
     fprintf(fp, "\t.local  %s\n", name);
+  }
+  if (is_global || is_weak) {
+    EmitElfVisibility(fp, name, symbol);
   }
 }
 
@@ -201,8 +551,9 @@ void EmitStaticVariable(InitializedStaticVariable* var, FILE* fp) {
   fprintf(fp, "%s:\n", VarName(var, buf, sizeof(buf)));
   fprintf(fp, "\t.type   %s,@object\n", VarName(var, buf, sizeof(buf)));
   EmitBinding(fp, VarName(var, buf, sizeof(buf)), var->is_global,
-              var->is_weak);
+              var->is_weak, var->symbol);
   fprintf(fp, "\t.size   %s,%d\n", VarName(var, buf, sizeof(buf)), var->symbol->type->size);
+  EmitElfSymver(fp, VarName(var, buf, sizeof(buf)), var->symbol);
 
   int next_offset = 0;
   for (size_t i = 0; i < var->initializers.length; i++) {
@@ -243,6 +594,8 @@ void EmitStaticVariable(InitializedStaticVariable* var, FILE* fp) {
             break;
           default:
             fprintf(fp, "\t.global %s\n", TargetSymbolName(init->value.symbol,  buf, sizeof(buf)));
+            EmitElfVisibility(fp, TargetSymbolName(init->value.symbol, buf, sizeof(buf)),
+                              init->value.symbol);
             break;
         }
         if (init->symbol_addend != 0) {
@@ -303,9 +656,10 @@ void EmitBSSVariable(UninitializedStaticVariable* var, FILE* fp) {
   // (DaveOS kernel heap overriding malloc.c's weak arena).
   fprintf(fp, "\t.type   %s,@object\n", VarName2(var, buf, sizeof(buf)));
   EmitBinding(fp, VarName2(var, buf, sizeof(buf)), var->is_global,
-              var->is_weak);
+              var->is_weak, var->symbol);
   fprintf(fp, "\t.comm   %s,%zd,%zd\n", VarName2(var, buf, sizeof(buf)), var->size,
           var->alignment);
+  EmitElfSymver(fp, VarName2(var, buf, sizeof(buf)), var->symbol);
   fprintf(fp, "\n");
 }
 
@@ -416,10 +770,11 @@ void EmitTlsBSSVariable(UninitializedStaticVariable* var, FILE* fp) {
   char buf[256];
   fprintf(fp, "\t.type   %s,@object\n", VarName2(var, buf, sizeof(buf)));
   EmitBinding(fp, VarName2(var, buf, sizeof(buf)), var->is_global,
-              var->is_weak);
+              var->is_weak, var->symbol);
   EmitP2Align((int)var->alignment, fp);
   fprintf(fp, "%s:\n", VarName2(var, buf, sizeof(buf)));
   fprintf(fp, "\t.space   %zd\n", var->size);
+  EmitElfSymver(fp, VarName2(var, buf, sizeof(buf)), var->symbol);
   fprintf(fp, "\n");
 }
 
@@ -441,6 +796,8 @@ static void EmitFunctionPointer(Symbol* function, FILE* fp) {
   } else {
     fprintf(fp, "\t.global %s\n",
             TargetSymbolName(function, buf, sizeof(buf)));
+    EmitElfVisibility(fp, TargetSymbolName(function, buf, sizeof(buf)),
+                      function);
   }
   fprintf(fp, "\t%s    %s\n", ptr_asm,
           TargetSymbolName(function, buf, sizeof(buf)));
@@ -606,6 +963,8 @@ bool EmitTranslationUnitRemainder(struct Compiler* compiler, FILE* asm_file) {
 
   EmitInitFiniArrayEntries(CXXInitArrayFunctionsVector(), false, asm_file);
   EmitInitFiniArrayEntries(CXXFiniArrayFunctionsVector(), true, asm_file);
+  EmitEmittedFunctionSymvers(asm_file);
+  EmitGnuAliases(asm_file);
   return true;
 }
 
@@ -652,11 +1011,15 @@ static void EmitInitializedVariableToModule(InitializedStaticVariable* var,
                                             : SYM_TYPE(object),
                   ModuleBinding(var->is_global, var->is_weak), 0,
                   var->alignment, false, true, false);
+  if (var->is_global || var->is_weak) {
+    EmitModuleVisibility(module, name, var->symbol);
+  }
   AsmModuleLabel(module, name);
   AsmExpr size;
   AsmExprInitConstant(&size, (int64_t)var->size);
   AsmModuleSymbolSize(module, name, &size);
   AsmExprDestruct(&size);
+  EmitModuleSymver(module, name, var->symbol);
 
   int next_offset = 0;
   for (size_t i = 0; i < var->initializers.length; i++) {
@@ -745,6 +1108,10 @@ void EmitBSSVariableToModule(UninitializedStaticVariable* var,
                   ModuleBinding(var->is_global, var->is_weak),
                   (int32_t)var->size, (int32_t)var->alignment, true, true,
                   true);
+  if (var->is_global || var->is_weak) {
+    EmitModuleVisibility(module, name, var->symbol);
+  }
+  EmitModuleSymver(module, name, var->symbol);
 }
 
 void EmitLiteralToModule(Literal* literal, AsmModule* module) {
@@ -790,9 +1157,13 @@ void EmitTlsBSSVariableToModule(UninitializedStaticVariable* var,
                   ModuleBinding(var->is_global, var->is_weak),
                   (int32_t)var->size, (int32_t)var->alignment, false, true,
                   false);
+  if (var->is_global || var->is_weak) {
+    EmitModuleVisibility(module, name, var->symbol);
+  }
   AsmModuleAlign(module, (int)var->alignment);
   AsmModuleLabel(module, name);
   AsmModuleFill(module, (int64_t)var->size, 0);
+  EmitModuleSymver(module, name, var->symbol);
 }
 
 void EmitInitFiniArrayEntriesToModule(Vector* functions, bool is_fini,
@@ -908,5 +1279,7 @@ bool EmitTranslationUnitRemainderToModule(struct Compiler* compiler,
                                    module);
   EmitInitFiniArrayEntriesToModule(CXXFiniArrayFunctionsVector(), true,
                                    module);
+  EmitEmittedFunctionSymversToModule(module);
+  EmitGnuAliasesToModule(module);
   return !module->failed;
 }

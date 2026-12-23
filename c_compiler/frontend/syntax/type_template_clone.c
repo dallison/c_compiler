@@ -1620,10 +1620,16 @@ static Struct* ClonedNestedConstructorEnclosingTarget(
   if (source_nested->lexical_parent == clone->substitution_source) {
     return clone->substitution_target;
   }
-  if (clone->substitution_source->lexical_parent ==
-          source_nested->lexical_parent &&
-      clone->substitution_target->lexical_parent != NULL) {
-    return clone->substitution_target->lexical_parent;
+  // Walk enclosing classes so `Outer::Inner` can name `Table::InternalTable`.
+  Struct* source = clone->substitution_source;
+  Struct* target = clone->substitution_target;
+  while (source != NULL && target != NULL) {
+    if (source->lexical_parent == source_nested->lexical_parent &&
+        target->lexical_parent != NULL) {
+      return target->lexical_parent;
+    }
+    source = source->lexical_parent;
+    target = target->lexical_parent;
   }
   return NULL;
 }
@@ -3771,16 +3777,20 @@ static void InstantiateClonedFunctionTemplateCall(
   }
   if (!id->symbol->flags.is_template) {
     Symbol* origin = id->symbol->type->info.function.template_origin;
-    if (origin == NULL || id->symbol->type->info.function.body != NULL ||
+    bool mentions_pattern =
+        clone != NULL && clone->parser != NULL &&
+        TypeMentionsSubstitutionPattern(clone->parser, id->symbol->type);
+    if (origin == NULL ||
+        (id->symbol->type->info.function.body != NULL && !mentions_pattern) ||
         !origin->flags.is_template || !TypeIsFunction(origin->type)) {
       return;
     }
     // A dependent pass can attach a speculative specialization before the
     // enclosing template's arguments are concrete.  If that specialization
-    // has no body, deduction never had enough information to materialize it.
-    // Rebind only this incomplete case to its primary template; completed
-    // specializations must remain intact (notably for overload sets such as
-    // variant's converting constructors).
+    // has no body (or was instantiated against the template pattern itself,
+    // such as a nested `Map::item_t`), rebind it to its primary template;
+    // completed concrete specializations must remain intact (notably for
+    // overload sets such as variant's converting constructors).
     id->symbol = origin;
     ASTNodeSetType(call->left, origin->type);
   }
@@ -4846,7 +4856,8 @@ static ASTNode* RewriteClonedDependentNewInitializer(
   // intact.  Rewriting it now against the unresolved placeholder would bake in a
   // wrong scalar zero-init and lose the dependent-type information the later
   // member-template instantiation needs to resolve the real class type.
-  if (TypeContainsTemplateParameter(node->type) ||
+  if (CloneProducesMemberTemplate(clone) ||
+      TypeContainsTemplateParameter(node->type) ||
       TypeDependentOf(node->type)->dependent_member_name != NULL ||
       (node->type->type & kTypeUnknown) != 0) {
     return node;
@@ -5618,7 +5629,7 @@ static ASTNode* RewriteClonedDependentMemberAddress(ASTNode* node) {
   StructMember* member =
       owner != NULL ? FindStructMember(owner, &id->symbol->name) : NULL;
   if (member == NULL || member->symbol != id->symbol || member->is_static ||
-      !member->is_member_function || member->overload_next != NULL) {
+      !member->is_member_function) {
     return node;
   }
 
@@ -7238,6 +7249,27 @@ static ASTNode* ApplyResolvedDependentMember(
     TemplateFunctionBodyClone* clone, IdentifierASTNode* id,
     ASTNode* node, TypeRecord* concrete,
     const char* effective_member_name) {
+  // `using PopResult = typename TaskQueueSuper<N>::PopResult` then
+  // `PopResult::Empty`.  Walking the alias lands on the nested enum class;
+  // the enumerator is not a struct member.
+  if (concrete != NULL && !TypeContainsTemplateParameter(concrete) &&
+      TypeIsEnum(concrete) && concrete->info.enum_info != NULL &&
+      effective_member_name != NULL) {
+    String enumerator_name;
+    StringInit(&enumerator_name, effective_member_name);
+    Symbol* enumerator =
+        EnumFindConstant(concrete->info.enum_info, &enumerator_name);
+    StringDestruct(&enumerator_name);
+    if (enumerator != NULL) {
+      id->symbol = enumerator;
+      ASTNodeSetType(node, enumerator->type != NULL ? enumerator->type
+                                                    : concrete);
+      node->flags &= ~kASTDependentQualifiedName;
+      node->value_category = kValueCategoryPrvalue;
+      TypeRecordDelete(concrete);
+      return node;
+    }
+  }
   if (concrete != NULL && !TypeContainsTemplateParameter(concrete) &&
       TypeIsStructOrUnion(concrete) &&
       concrete->info.struct_info != NULL) {
@@ -7272,6 +7304,14 @@ static ASTNode* ApplyResolvedDependentMember(
         right->flags |= kASTQualifiedName;
         StructMemberASTNode* member_node = (StructMemberASTNode*)right;
         member_node->owner_type = TypeRecordAdopt(concrete);
+        // `View<E>::template find_sorted<E, compare>` is rewritten to
+        // `this->find_sorted`.  Explicit arguments live on the identifier;
+        // deduction can recover a type argument from the call, but not a
+        // non-type argument, so they have to move onto the member.
+        if (id->template_arguments != NULL) {
+          member_node->template_arguments =
+              TemplateArgumentVectorCopy(id->template_arguments);
+        }
         ASTNode* access = NewBinaryASTNode(AST_OP(arrow), NULL,
                                            node->location, left, right);
         return access;
@@ -7294,7 +7334,7 @@ static ASTNode* ApplyResolvedDependentMember(
       return node;
     }
     if (member != NULL && member->symbol != NULL && !member->is_static &&
-        member->is_member_function && member->overload_next == NULL &&
+        member->is_member_function &&
         ((node->flags & kASTNeedAddress) != 0 ||
          (node->parent != NULL && node->parent->op == AST_OP(address)))) {
       id->symbol = member->symbol;
@@ -8040,16 +8080,21 @@ static ASTNode* RemapMemberFunctionOnSubstitutedOwner(
       Struct* owner = id->symbol->type->info.function.cxx_member_owner;
       TypeRecord* owner_type =
           owner->tag_symbol != NULL ? owner->tag_symbol->type : NULL;
-      if (owner_type != NULL &&
-          (TypeContainsTemplateParameter(owner_type) ||
-           StructContainsTemplateParameter(owner))) {
+      // A nested class of the template being instantiated (`Map<K>::item_t`)
+      // can look concrete: the nested struct is not itself a template, and
+      // its dependence lives on the enclosing class.  `hb_iter_t<Map::item_t>`
+      // therefore fails TypeContainsTemplateParameter, but substituting the
+      // owner still rewrites it to `hb_iter_t<Map<unsigned>::item_t>`.
+      if (owner_type != NULL && clone->args != NULL) {
         TypeRecord* concrete_owner =
             SubstituteTemplateParameters(clone->parser, owner_type,
                                          clone->args);
         RebaseTemplateParameterIndices(concrete_owner,
                                        clone->rebase_template_parameter_base);
         if (concrete_owner != NULL && TypeIsStructOrUnion(concrete_owner) &&
-            concrete_owner->info.struct_info != NULL) {
+            concrete_owner->info.struct_info != NULL &&
+            !concrete_owner->info.struct_info->is_template &&
+            concrete_owner->info.struct_info != owner) {
           StructMember* member = CorrespondingMemberOverload(
               FindStructMember(owner, &id->symbol->name), id->symbol,
               FindStructMember(concrete_owner->info.struct_info,
@@ -8088,6 +8133,12 @@ static ASTNode* CloneIdentifierInTemplateBody(
           clone, resolved, rewritten);
       if (folded != NULL) {
         return folded;
+      }
+    } else if (rewritten->op == AST_OP(dot) ||
+               rewritten->op == AST_OP(arrow)) {
+      ASTNode* right = ((BinaryASTNode*)rewritten)->right;
+      if (right != NULL && right->op == AST_OP(structmember)) {
+        SubstituteClonedMemberTemplateArguments(clone, right);
       }
     }
     return rewritten;
@@ -8667,8 +8718,45 @@ ASTNode* CloneTemplateFunctionBodyNode(ASTNode* node, void* data) {
   }
   CloneTypeidInTemplateBody(clone, node);
   CloneReflectInTemplateBody(clone, node);
+  bool was_member_ptr = node->op == AST_OP(member_ptr);
   node = RewriteClonedDependentMemberAddress(node);
   if (node->op == AST_OP(member_ptr)) {
+    if (was_member_ptr && node->type != NULL) {
+      Struct* old_class = TypeMemberPointerClass(node->type);
+      TypeRecord* type = SubstituteTemplateBodyType(clone, node->type);
+      RebaseTemplateParameterIndices(type, clone->rebase_template_parameter_base);
+      ASTNodeSetType(node, type);
+      Struct* new_class = TypeMemberPointerClass(type);
+      UnaryASTNode* unary = (UnaryASTNode*)node;
+      if (new_class != NULL && new_class != old_class &&
+          unary->sub != NULL && unary->sub->op == AST_OP(structmember)) {
+        StructMemberASTNode* member_node = (StructMemberASTNode*)unary->sub;
+        if (member_node->member != NULL &&
+            member_node->member->symbol != NULL) {
+          String* member_name = &member_node->member->symbol->name;
+          StructMember* resolved =
+              member_node->member->is_member_function
+                  ? CorrespondingMemberOverload(
+                        old_class != NULL
+                            ? FindStructMember(old_class, member_name)
+                            : NULL,
+                        member_node->member->symbol,
+                        FindStructMember(new_class, member_name))
+                  : FindStructMember(new_class, member_name);
+          if (resolved != NULL && resolved->symbol != NULL) {
+            member_node->member = resolved;
+            member_node->access = resolved->access;
+            member_node->byte_offset = resolved->byte_offset;
+            ASTNodeSetType(unary->sub, resolved->symbol->type);
+            if (resolved->is_member_function) {
+              resolved->symbol->flags.address_taken = true;
+              TypeEnsureTemplateMemberFunctionDefinition(
+                  clone->parser->syntax, resolved->symbol);
+            }
+          }
+        }
+      }
+    }
     return node;
   }
   if ((node->flags & kASTFoldExpression) != 0) {
@@ -11423,6 +11511,25 @@ static ASTNode* CloneTemplateFunctionBodyImpl(TypeParser* parser,
   body = StatementPruneConstexprIfTree(body);
   body = ASTNodeVisitAndTransform(body, PruneStatementsAfterUnconditionalReturn,
                                   NULL);
+  if (CloneProducesMemberTemplate(&clone)) {
+    // When rebasing a member function template onto an enclosing class
+    // specialization, the member template itself has not been called or passed
+    // SFINAE yet (`copy_array<T>` enabled only for copy-constructible `Type`).
+    // Defer semantic re-analysis until a concrete specialization of the member
+    // template is instantiated.
+    ASTNodeVisit(body, RefreshClonedIdentifierTypeVisitor, 0, NULL);
+    compiler->current_function = saved_function;
+    TypeParserPopTemplateSubstitution(&substitution);
+    compiler->current_class_access_context = saved_access_context;
+    MapDestructWithContents(&clone.pack_symbol_map, DeleteMappedVector);
+    MapDestruct(&clone.symbol_map);
+    if (owned_args != NULL) {
+      VectorDeleteWithContents(owned_args,
+                               (VectorElementDestructor)TemplateArgumentDelete,
+                               /*free_element=*/false);
+    }
+    return body;
+  }
   body = ASTNodeVisitAndTransform(body, ReanalyzeClonedDependentFunctorCall,
                                   NULL);
   ASTNodeVisit(body, ReplaceSingleElementPackIdentifierVisitor, 0, &clone);
@@ -12455,9 +12562,17 @@ void TypeEnsureTemplateMemberFunctionDefinition(Syntax* syntax, Symbol* symbol) 
   }
   Vector* template_arguments = symbol->type->template_arguments;
   Struct* owner = symbol->type->info.function.cxx_member_owner;
+  Vector* partial_owner_args = NULL;
   if (template_arguments == NULL && owner != NULL &&
       owner->tag_symbol != NULL && owner->tag_symbol->type != NULL) {
-    template_arguments = owner->tag_symbol->type->template_arguments;
+    // Partial-specialization members are numbered by the partial's bindings,
+    // not by the primary argument list stored on the instantiated class.
+    partial_owner_args =
+        StructPartialSpecializationPatternArguments(syntax, owner);
+    template_arguments =
+        partial_owner_args != NULL
+            ? partial_owner_args
+            : owner->tag_symbol->type->template_arguments;
   }
   // A captureless lambda (`[] { assert(...); }()` inside a function template)
   // is rebuilt with the surrounding instantiation but has no template
@@ -12545,6 +12660,11 @@ void TypeEnsureTemplateMemberFunctionDefinition(Syntax* syntax, Symbol* symbol) 
       }
       if (combined_args != NULL) {
         VectorDeleteWithContents(combined_args,
+                                 (VectorElementDestructor)TemplateArgumentDelete,
+                                 /*free_element=*/false);
+      }
+      if (partial_owner_args != NULL) {
+        VectorDeleteWithContents(partial_owner_args,
                                  (VectorElementDestructor)TemplateArgumentDelete,
                                  /*free_element=*/false);
       }
@@ -12648,6 +12768,11 @@ void TypeEnsureTemplateMemberFunctionDefinition(Syntax* syntax, Symbol* symbol) 
   }
   if (combined_args != NULL) {
     VectorDeleteWithContents(combined_args,
+                             (VectorElementDestructor)TemplateArgumentDelete,
+                             /*free_element=*/false);
+  }
+  if (partial_owner_args != NULL) {
+    VectorDeleteWithContents(partial_owner_args,
                              (VectorElementDestructor)TemplateArgumentDelete,
                              /*free_element=*/false);
   }

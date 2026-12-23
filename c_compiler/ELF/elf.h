@@ -109,7 +109,7 @@ typedef enum {
 typedef struct {
   ELF_Word name;    // Symbol name, index into string table.
   uint8_t info;       // Type and binding.
-  uint8_t other;      // Not used (must be zero).
+  uint8_t other;      // ELF st_other: visibility in the low two bits.
   ELF_Half shndx;    // Section index.
   ELF_Addr value;
   ELF_Xword size;    // Size in bytes.
@@ -639,6 +639,7 @@ typedef enum {
   DT(filter)      = 0x7fffffff,
 } ELFDynamicTag;
 
+#define DF_ORIGIN 0x1
 #define DF_TEXTREL 0x4
 #define DF_BIND_NOW 0x8
 

@@ -47,6 +47,16 @@ typedef int gid_t;
 typedef long off_t;
 #endif
 
+#ifndef __LOFF_T
+#define __LOFF_T
+typedef long long loff_t;
+#endif
+
+#ifndef __OFF64_T
+#define __OFF64_T
+typedef long off64_t;
+#endif
+
 #ifndef __SSIZE_T
 #if defined(__LP64__)
 typedef long ssize_t;
@@ -64,6 +74,13 @@ typedef char mode_t;
 typedef int mode_t;
 #endif
 #endif
+
+/* BSD names used by Linux networking code under _GNU_SOURCE. */
+typedef unsigned char u_char;
+typedef unsigned short u_short;
+typedef unsigned int u_int;
+typedef unsigned long u_long;
+typedef char* caddr_t;
 
 /* Device number. Built-in nodes are major 0 and minor equal to the kernel
  * rdev (console 1, ramdisk 2, tty 3, null 4, kmsg 5, ptmx 6, pts from 256). */

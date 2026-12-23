@@ -1197,6 +1197,7 @@ static bool ReadRawStringContinuation(Lex* lex, LiteralEncoding encoding) {
 static void CollectRawStringLiteral(Lex* lex, LiteralEncoding encoding) {
   lex->literal_encoding = encoding;
   lex->literal_is_raw = true;
+  StringClear(&lex->literal_spelling);
   StringClear(&lex->spelling);
   lex->pos += 2;  // Skip R".
 
@@ -1255,6 +1256,9 @@ static void CollectRawStringLiteral(Lex* lex, LiteralEncoding encoding) {
 static void CollectStringLiteral(Lex* lex, LiteralEncoding encoding) {
   lex->literal_encoding = encoding;
   lex->literal_is_raw = false;
+  // A previous number leaves its spelling here.  String tokens must not
+  // inherit it, or -E prints that number in place of the literal.
+  StringClear(&lex->literal_spelling);
   lex->pos++;
   StringClear(&lex->spelling);
   bool newline = lex->pos == lex->line.length;
@@ -1337,6 +1341,7 @@ static bool LiteralRequiresSingleUTF8CodeUnit(LiteralEncoding encoding) {
 static int CollectCharConst(Lex* lex, LiteralEncoding encoding) {
   lex->literal_encoding = encoding;
   lex->literal_is_raw = false;
+  StringClear(&lex->literal_spelling);
   lex->pos++;
   int value = 0;
   int nchars = 0;
@@ -2313,6 +2318,41 @@ static void CollectNumber(Lex* lex, char ch) {
   if (lex->assembler_mode && ch == '$') {
     lex->pos++;     // Skip $.
     CollectHex(lex);
+  } else if (compiler != NULL && compiler->preprocess_only) {
+    // -E emits preprocessing tokens.  A pp-number is a digit or `.` digit,
+    // then digits, `.`, identifier characters, and `+`/`-` after e/E/p/P.
+    // The C lexer would split `0.9.0rc4` into `0.9.0` and `rc4`.
+    StringClear(&lex->spelling);
+    StringAppendChar(&lex->spelling, ch);
+    StringAppendChar(&lex->literal_spelling, ch);
+    lex->pos++;
+    bool exponent_marker = false;
+    while (!SourceEof(lex->source) && lex->pos < lex->line.length) {
+      ch = lex->line.value[lex->pos];
+      if (isdigit((unsigned char)ch) || ch == '.') {
+        exponent_marker = false;
+      } else if (isalpha((unsigned char)ch) || ch == '_') {
+        exponent_marker = ch == 'e' || ch == 'E' || ch == 'p' || ch == 'P';
+      } else if ((ch == '+' || ch == '-') && exponent_marker) {
+        exponent_marker = false;
+      } else if (ch == '\'' &&
+                 LanguageSupportsBinaryLiteralsAndDigitSeparators() &&
+                 lex->pos + 1 < lex->line.length &&
+                 (isalnum((unsigned char)lex->line.value[lex->pos + 1]) ||
+                  lex->line.value[lex->pos + 1] == '_')) {
+        exponent_marker = false;
+      } else {
+        break;
+      }
+      StringAppendChar(&lex->spelling, ch);
+      StringAppendChar(&lex->literal_spelling, ch);
+      lex->pos++;
+    }
+    StringAppendChar(&lex->spelling, '\0');
+    StringAppendChar(&lex->literal_spelling, '\0');
+    lex->number = 0;
+    lex->fnumber = 0;
+    lex->current_token = TOK(number);
   } else {
     bool seenexp = false;      // Have we seen an exponent?
     bool seendot = ch == '.';  // Have we seen a dot?

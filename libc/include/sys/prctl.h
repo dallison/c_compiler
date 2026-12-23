@@ -3,6 +3,8 @@
 
 #define PR_GET_DUMPABLE 3
 #define PR_SET_DUMPABLE 4
+#define PR_SET_TIMERSLACK 29
+#define PR_GET_TIMERSLACK 30
 #define PR_GET_SECUREBITS 27
 #define PR_SET_SECUREBITS 28
 #define PR_CAP_AMBIENT 47
@@ -15,8 +17,7 @@
 extern "C" {
 #endif
 
-int prctl(int option, unsigned long arg2, unsigned long arg3,
-          unsigned long arg4, unsigned long arg5);
+int prctl(int option, ...);
 
 #ifdef __cplusplus
 }

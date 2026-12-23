@@ -546,6 +546,9 @@ static void PredefineMacros(Preprocessor* p) {
   PreprocessorDefineMacro(p, "__GNUC__", "12");
   PreprocessorDefineMacro(p, "__GNUC_MINOR__", "0");
   PreprocessorDefineMacro(p, "__GNUC_PATCHLEVEL__", "0");
+  // GCC concatenates this into compiler identification strings, e.g.
+  // HotSpot's `"gcc " __VERSION__`.
+  PreprocessorDefineMacro(p, "__VERSION__", "\"12.0.0\"");
 
   // Pretend to be llvm to get compatibility with code in standard header files.
   // Do not define __clang__: that enables protobuf `constinit`, pb_defaults
@@ -647,6 +650,9 @@ static void PredefineMacros(Preprocessor* p) {
 
   // GNU no-op used to mark extension constructs; expand to nothing.
   PreprocessorDefineMacro(p, "__extension__", "");
+  // ELF user labels have no prefix.  Assembly ports such as libffi
+  // concatenate this onto symbol names.
+  PreprocessorDefineMacro(p, "__USER_LABEL_PREFIX__", "");
   if (CompilerIsCXX()) {
     PreprocessorDefineMacro(p, "__null", "0");
   }
@@ -1851,6 +1857,12 @@ static bool CanStartToken(String* input, size_t pos) {
       ch == '"' || ch == '\'' || ch == '#' || ch == '(' || ch == ')') {
     return true;
   }
+  // A digit starts a pp-number.  Without this, `AppendOtherToken` swallows
+  // the `1` of `-1` into one token, and `CONST64(-1)` (`-1 ## LL`) pastes
+  // `-1LL` instead of leaving `-` beside `1LL`.
+  if (isdigit((unsigned char)ch)) {
+    return true;
+  }
   if (ch == '.') {
     if (isdigit((unsigned char)input->value[pos+1])) {
       return true;
@@ -2046,6 +2058,9 @@ static size_t AppendDefined(String* input, String* output, size_t pos) {
       pos += bytes;
       start = false;
     }
+    // Spaces are allowed between the macro name and the closing ')':
+    // `defined( FOO )`.  FreeType's fterrors.h include guard uses that form.
+    pos = SkipSpacesAndCommentsInLine(input, pos);
     if (pos < input->length && input->value[pos] == ')') {
       pos++;
     }
@@ -3473,6 +3488,20 @@ static void DoInclude(Preprocessor* p, String* line, size_t pos,
 
   TokenIterator ti;
   TokenIteratorInit(&ti, p, &tokenized_line);
+
+  // Computed includes such as `#include FT_CONFIG_CONFIG_H` expand to
+  // `<ftconfig.h>` or `"foo.h"`.  Re-tokenize the expansion so the result
+  // is recognized as a header name.
+  if (CurrentToken(&ti) != PPTOK(literal) &&
+      CurrentToken(&ti) != PPTOK(system_header)) {
+    String expanded;
+    StringInit(&expanded, NULL);
+    Detokenize(p, &tokenized_line, &expanded);
+    StringDestruct(&tokenized_line);
+    Tokenize(p, &expanded, &tokenized_line, 0, true, false, true);
+    StringDestruct(&expanded);
+    TokenIteratorInit(&ti, p, &tokenized_line);
+  }
 
   String filename;
   bool system_include = false;
@@ -5585,18 +5614,27 @@ static void DropGnuCommaVaHashhash(TokenIterator* ti) {
     return;
   }
   size_t va_index = ti->curr;
+  size_t va_end = ti->next;
   TokenIterator hash;
   TokenIteratorInit(&hash, ti->p, ti->input);
   hash.curr = hash_index;
   hash.next = FindNextTokenIndex(&hash);
   size_t hash_len = hash.next - hash.curr;
   EraseCurrentToken(&hash);
-  ti->curr = va_index - hash_len;
+  // The replacement scan advances from the current token, so leave the
+  // iterator on the last token of the substituted argument.  Parking it on
+  // the first token would walk `va->type` and replace `type` as a parameter.
+  size_t arg_start = va_index - hash_len;
+  size_t arg_end = va_end - hash_len;
+  ti->curr = arg_start;
+  ti->next = FindNextTokenIndex(ti);
+  while (ti->next < arg_end && CurrentToken(ti) != PPTOK(end)) {
+    MoveToNextToken(ti);
+  }
   ti->prev = FindPrevSignificantIndex(ti->input, ti->curr);
   if (ti->prev == (size_t)-1) {
     ti->prev = 0;
   }
-  ti->next = FindNextTokenIndex(ti);
 }
 
 static void PasteTokens(Preprocessor* p, String* tokens) {
@@ -5984,6 +6022,39 @@ static void DeleteActualArg(MapKeyValue* kv, void* data) {
   CollectedMacroArgDelete(kv->value.p);
 }
 
+// Newlines between a function-like macro name and `(` are white space
+// (C 6.10.3).  The source-line scan only has the current line, so pull
+// following lines until a non-space token is visible.
+static void ReadFollowingLinesUntilToken(Preprocessor* p, TokenIterator* ti,
+                                         String* tokens, bool whole_input) {
+  if (whole_input || tokens == NULL) {
+    return;
+  }
+  while (CurrentToken(ti) == PPTOK(end) && p->lex != NULL &&
+         p->lex->source != NULL && !SourceEof(p->lex->source)) {
+    String newline = {0};
+    SourceReadLine(p->lex->source, &newline);
+    size_t old_token_count = CountPreprocessingTokens(tokens);
+    String line_tokens = {0};
+    Tokenize(p, &newline, &line_tokens, 0, true, p->lex->assembler_mode, false);
+    if (line_tokens.length > 0) {
+      StringAppendChar(tokens, PPTOK(space));
+      StringAppendString(tokens, &line_tokens);
+      AppendTokenExpansionSlots(tokens, old_token_count);
+      ti->next = FindNextTokenIndex(ti);
+      if (CurrentToken(ti) == PPTOK(end)) {
+        MoveToNextToken(ti);
+      }
+    }
+    StringDestruct(&line_tokens);
+    StringDestruct(&newline);
+    SkipSpaceTokens(ti);
+    if (CurrentToken(ti) != PPTOK(end)) {
+      break;
+    }
+  }
+}
+
 // We have a function-like macro invokation.  It will be followed by
 // a set of actual arguments.  Returns false, leaving `ti` on the name, when
 // no '(' follows.
@@ -5997,6 +6068,7 @@ static bool ReplaceFunctionLikeMacro(Preprocessor* p, Macro* macro,
   size_t current_token_index = ti->curr;
   MoveToNextToken(ti);
   SkipSpaceTokens(ti);      // Space between macro and ( is OK.
+  ReadFollowingLinesUntilToken(p, ti, tokens, whole_input);
   
   if (CurrentToken(ti) != PPTOK(openparen)) {
     // Missing open paren means that we don't replace the macro.
@@ -6257,6 +6329,34 @@ static bool TokenPaintedForMacro(TokenIterator* ti, Macro* macro) {
   return false;
 }
 
+// A function-like name that was not followed by `(` stays a name even if a
+// later macro expands to a leading `(`.  GCC leaves `FOO args1(x)` as
+// `FOO (x)`, and fontconfig relies on that to define `FcCacheDir`.
+static MacroExpansion not_invoked_function_like_macro;
+
+static bool TokenIsUninvokedFunctionLikeMacro(TokenIterator* ti) {
+  if (active_token_expansions == NULL) {
+    return false;
+  }
+  size_t ordinal = TokenOrdinalAt(ti->input, ti->curr);
+  if (ordinal >= active_token_expansions->length) {
+    return false;
+  }
+  return VectorGet(active_token_expansions, ordinal) ==
+         &not_invoked_function_like_macro;
+}
+
+static void MarkUninvokedFunctionLikeMacro(TokenIterator* ti) {
+  if (active_token_expansions == NULL) {
+    return;
+  }
+  size_t ordinal = TokenOrdinalAt(ti->input, ti->curr);
+  if (ordinal < active_token_expansions->length) {
+    VectorSet(active_token_expansions, ordinal,
+              &not_invoked_function_like_macro);
+  }
+}
+
 // We have a possible macro name.  See if it's a macro or other special
 // name and if so, replace it by the replacement text.
 static void ProcessPossibleMacro(Preprocessor* p,
@@ -6284,7 +6384,8 @@ static void ProcessPossibleMacro(Preprocessor* p,
     p->counter++;
     TokenizeAndReplaceCurrentToken(ti, &replacement, p->lex->assembler_mode);
   } else if (StringEqual(possible_macro_name, "__func__") ||
-             StringEqual(possible_macro_name, "__FUNCTION__")) {
+             StringEqual(possible_macro_name, "__FUNCTION__") ||
+             StringEqual(possible_macro_name, "__PRETTY_FUNCTION__")) {
     if (compiler->current_function != NULL) {
       StringPrintf(
                    &replacement, "\"%s\"",
@@ -6295,13 +6396,19 @@ static void ProcessPossibleMacro(Preprocessor* p,
     // Not a predefined macro, let's try a user-defined one.
     Macro* macro = HashTableSearch(&p->macros, possible_macro_name->value);
     if (macro != NULL && macro->enabled && !macro->undefined &&
-        !TokenPaintedForMacro(ti, macro)) {
+        !TokenPaintedForMacro(ti, macro) &&
+        !TokenIsUninvokedFunctionLikeMacro(ti)) {
       size_t start = ti->curr;
       if (macro->is_function_like) {
         // Function-like macro, more complex processing needed.
         if (ReplaceFunctionLikeMacro(p, macro, ti, tokenized_line,
                                      whole_input)) {
           RevisitTrailingMacroName(p, ti, start, macro);
+        } else if (!whole_input) {
+          // Only the source-line scan decides that a name is not an
+          // invocation.  A replacement rescan can see the name before the
+          // following `(` from the rest of the line is visible.
+          MarkUninvokedFunctionLikeMacro(ti);
         }
       } else {
         MacroDisable(macro);

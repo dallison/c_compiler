@@ -1460,13 +1460,41 @@ static Symbol* TemplatePointerConstantSymbol(ASTNode* expr) {
     expr = TemplatePointerConstantCore(((UnaryASTNode*)expr)->sub);
   }
   if (expr != NULL && expr->op == AST_OP(identifier)) {
-    return ((IdentifierASTNode*)expr)->symbol;
+    IdentifierASTNode* id = (IdentifierASTNode*)expr;
+    // `primitive_hash<int>` used as a function-pointer non-type argument
+    // must name the instantiated specialization.  The template-id's symbol
+    // is still the primary template, and a call through that parameter
+    // (`HASH(key)`) otherwise stays an unresolved dependent call.
+    if (id->symbol != NULL && id->symbol->flags.is_template &&
+        id->template_arguments != NULL &&
+        !TemplateArgumentVectorContainsTemplateParameter(
+            id->template_arguments) &&
+        id->symbol->type != NULL && TypeIsFunction(id->symbol->type)) {
+      Symbol* instantiated = TypeInstantiateFunctionTemplate(
+          &compiler->syntax, id->symbol, id->template_arguments);
+      if (instantiated != NULL && instantiated != id->symbol &&
+          !instantiated->flags.is_template) {
+        return instantiated;
+      }
+    }
+    return id->symbol;
   }
   if (expr != NULL && expr->op == AST_OP(structmember)) {
     StructMember* member = ((StructMemberASTNode*)expr)->member;
     return member != NULL && member->is_static ? member->symbol : NULL;
   }
   return NULL;
+}
+
+// In-class lookup of a static member function and a later qualified
+// `Class::member` can yield two Symbol objects for the same function.
+// Both share `type->info.function.symbol`; use that as the NTTP identity.
+static Symbol* CanonicalTemplatePointerSymbol(Symbol* symbol) {
+  if (symbol != NULL && symbol->type != NULL && TypeIsFunction(symbol->type) &&
+      symbol->type->info.function.symbol != NULL) {
+    return symbol->type->info.function.symbol;
+  }
+  return symbol;
 }
 
 static bool TemplateExpressionIsNullAddress(ASTNode* expr) {
@@ -1573,15 +1601,32 @@ bool TemplateArgumentSetFromExpression(TemplateArgument* arg, ASTNode* expr) {
       return true;
     }
     Symbol* symbol = TemplatePointerConstantSymbol(expr);
-    if (symbol == NULL || symbol->flags.is_block_scope) {
+    // Class members are entered in the class's local scope, so they carry
+    // `is_block_scope`.  A static member function is still a valid pointer
+    // non-type argument: `LockFreeStack<Node, &next_ptr>`.
+    if (symbol == NULL ||
+        (symbol->flags.is_block_scope &&
+         symbol->member_lookup_class == NULL)) {
       return false;
     }
     arg->value_kind = kTemplateValuePointer;
-    TemplateArgumentMutableExtra(arg)->value_symbol = symbol;
-    if (TypeIsFunction(expr->type)) {
+    TemplateArgumentMutableExtra(arg)->value_symbol =
+        CanonicalTemplatePointerSymbol(symbol);
+    // A function template-id (`decode_v<int>`) still types as the primary,
+    // whose signature mentions the function's own parameters.  The pointer
+    // argument's type is the instantiated specialization, otherwise a
+    // nested `CompactHashtable<..., decode_v<V>, ...>` stays dependent
+    // after `V` is concrete and member calls never resolve.
+    TypeRecord* function_type = NULL;
+    if (symbol->type != NULL && TypeIsFunction(symbol->type)) {
+      function_type = symbol->type;
+    } else if (TypeIsFunction(expr->type)) {
+      function_type = expr->type;
+    }
+    if (function_type != NULL) {
       TypeRecordDelete(arg->type);
-      arg->type =
-          NewPointerTo(GetQualifiers(expr->type), TypeRecordCopy(expr->type));
+      arg->type = NewPointerTo(GetQualifiers(function_type),
+                               TypeRecordCopy(function_type));
     }
     return true;
   }
@@ -1636,7 +1681,8 @@ bool TemplateArgumentSetLvalue(TemplateArgument* arg, Symbol* symbol,
   arg->type->type = symbol->type->type;
   TypeRecordCalculateSize(arg->type);
   arg->value_kind = kTemplateValuePointer;
-  TemplateArgumentMutableExtra(arg)->value_symbol = symbol;
+  TemplateArgumentMutableExtra(arg)->value_symbol =
+      CanonicalTemplatePointerSymbol(symbol);
   TemplateArgumentMutableExtra(arg)->value_offset = 0;
   arg->int_value = 0;
   return true;
@@ -1814,6 +1860,7 @@ ASTNode* TemplateArgumentMaterializeExpression(
         return id;
       }
       ASTNode* address = NewUnaryASTNode(AST_OP(address), NULL, location, id);
+      address->flags |= kASTBuiltinAddress;
       ASTNodeSetType(address, type);
       return address;
     }

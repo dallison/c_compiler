@@ -263,6 +263,9 @@ typedef struct Symbol {
     // Set on every declaration that ordinary lookup may select after a second
     // name-independent declaration of the same name enters the same scope.
     bool name_independent_lookup_ambiguous: 1;                       // @wire 60
+    // Alias introduced by `using namespace N;`.  Ordinary lookup sees it;
+    // argument-dependent lookup ignores using-directives ([basic.lookup.argdep]).
+    bool is_using_directive: 1;                                      // @wire 62
     // A member-pointer constant's value.other is the referenced StructMember
     // rather than value.ivalue being its encoding.
     bool value_is_pointed_member: 1;                                 // @wire -

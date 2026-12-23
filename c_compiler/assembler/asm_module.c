@@ -181,6 +181,10 @@ static size_t OperationSize(AsmModuleOpKind kind) {
       return OP_SIZE(data);
     case kAsmModuleOpText:
       return OP_SIZE(text);
+    case kAsmModuleOpSymver:
+      return OP_SIZE(symver);
+    case kAsmModuleOpAlias:
+      return OP_SIZE(alias);
   }
 #undef OP_SIZE
   return sizeof(AsmModuleOp);
@@ -375,6 +379,8 @@ static void OperationDelete(AsmModule* module, AsmModuleOp* op) {
     case kAsmModuleOpFill:
     case kAsmModuleOpAlign:
     case kAsmModuleOpLocation:
+    case kAsmModuleOpSymver:
+    case kAsmModuleOpAlias:
       break;
   }
   free(op);
@@ -437,6 +443,23 @@ void AsmModuleSymbol(AsmModule* module, const char* name,
   op->u.symbol.defined = defined;
   op->u.symbol.exported = exported;
   op->u.symbol.common = common;
+  op->u.symbol.visibility = 0;
+}
+
+void AsmModuleSymbolVisibility(AsmModule* module, const char* name,
+                               int visibility) {
+  if (!Require(module, name != NULL && name[0] != '\0' && visibility >= 0 &&
+                           visibility <= 3)) {
+    return;
+  }
+  // Apply to the most recent symbol directive for this name.
+  for (size_t i = module->operations.length; i > 0; i--) {
+    AsmModuleOp* op = module->operations.value.p[i - 1];
+    if (op->kind == kAsmModuleOpSymbol && strcmp(op->u.symbol.name, name) == 0) {
+      op->u.symbol.visibility = visibility;
+      return;
+    }
+  }
 }
 
 void AsmModuleSymbolSize(AsmModule* module, const char* name,
@@ -450,6 +473,37 @@ void AsmModuleSymbolSize(AsmModule* module, const char* name,
   }
   op->u.symbol_size.name = AsmModuleInternName(module, name);
   CopyExpr(module, &op->u.symbol_size.value, value);
+}
+
+void AsmModuleAlias(AsmModule* module, const char* name, const char* target,
+                    AssemblerSymbolBinding binding, int visibility) {
+  if (!Require(module, name != NULL && name[0] != '\0' && target != NULL &&
+                           target[0] != '\0' && visibility >= 0 &&
+                           visibility <= 3)) {
+    return;
+  }
+  AsmModuleOp* op = NewOperation(module, kAsmModuleOpAlias);
+  if (op == NULL) {
+    return;
+  }
+  op->u.alias.name = AsmModuleInternName(module, name);
+  op->u.alias.target = AsmModuleInternName(module, target);
+  op->u.alias.binding = binding;
+  op->u.alias.visibility = visibility;
+}
+
+void AsmModuleSymver(AsmModule* module, const char* real,
+                     const char* versioned) {
+  if (!Require(module, real != NULL && real[0] != '\0' && versioned != NULL &&
+                           versioned[0] != '\0')) {
+    return;
+  }
+  AsmModuleOp* op = NewOperation(module, kAsmModuleOpSymver);
+  if (op == NULL) {
+    return;
+  }
+  op->u.symver.real = AsmModuleInternName(module, real);
+  op->u.symver.versioned = AsmModuleInternName(module, versioned);
 }
 
 void AsmModuleInteger(AsmModule* module, int width, const AsmExpr* value) {
@@ -853,6 +907,9 @@ static void EmitSymbol(Assembler* assembler, const AsmModuleOp* op) {
     symbol->alignment = op->u.symbol.alignment;
   }
   symbol->exported |= op->u.symbol.exported;
+  if (op->u.symbol.visibility != 0) {
+    symbol->visibility = op->u.symbol.visibility;
+  }
   if (op->u.symbol.common && op->u.symbol.binding == SYM_BIND(local)) {
     AssemblerAllocateLocalCommon(assembler, symbol, op->u.symbol.size,
                                  op->u.symbol.alignment);
@@ -1005,6 +1062,83 @@ void AsmModuleEmit(AsmModule* module, Assembler* assembler) {
                                  module->target->assemble_text);
         }
         break;
+      case kAsmModuleOpSymver: {
+        AssemblerSymbol* real =
+            AssemblerFindSymbol(assembler, op->u.symver.real);
+        if (real == NULL || !real->defined) {
+          if (assembler->object.pass == ASM_OBJECT_FINAL_PASS) {
+            AssemblerError(assembler, "Undefined symbol %s in .symver",
+                           op->u.symver.real);
+          }
+          break;
+        }
+        const char* names[2];
+        int name_count = 1;
+        names[0] = op->u.symver.versioned;
+        char unversioned[256];
+        const char* at = strstr(op->u.symver.versioned, "@@");
+        if (at != NULL) {
+          size_t n = (size_t)(at - op->u.symver.versioned);
+          if (n >= sizeof(unversioned)) {
+            n = sizeof(unversioned) - 1;
+          }
+          memcpy(unversioned, op->u.symver.versioned, n);
+          unversioned[n] = '\0';
+          names[1] = unversioned;
+          name_count = 2;
+        }
+        for (int i = 0; i < name_count; i++) {
+          AssemblerSymbol* sym = AssemblerFindSymbol(assembler, names[i]);
+          if (sym == NULL) {
+            sym = NewAssemblerSymbol(names[i], real->section, real->type,
+                                     SYM_BIND(global), real->value);
+            AssemblerInsertSymbol(assembler, sym);
+          }
+          sym->defined = real->defined;
+          sym->defined_pass = assembler->object.pass;
+          sym->section = real->section;
+          sym->value = real->value;
+          sym->size = real->size;
+          sym->type = real->type;
+          sym->binding = SYM_BIND(global);
+          sym->exported = true;
+          sym->visibility = real->visibility;
+        }
+        break;
+      }
+      case kAsmModuleOpAlias: {
+        AssemblerSymbol* target =
+            AssemblerFindSymbol(assembler, op->u.alias.target);
+        if (target == NULL || !target->defined) {
+          if (assembler->object.pass == ASM_OBJECT_FINAL_PASS) {
+            AssemblerError(assembler, "Undefined symbol %s in alias",
+                           op->u.alias.target);
+          }
+          break;
+        }
+        AssemblerSymbol* sym =
+            AssemblerFindSymbol(assembler, op->u.alias.name);
+        if (sym == NULL) {
+          if (assembler->object.pass != 1) {
+            break;
+          }
+          sym = NewAssemblerSymbol(op->u.alias.name, target->section,
+                                   target->type, op->u.alias.binding,
+                                   target->value);
+          AssemblerInsertSymbol(assembler, sym);
+        }
+        sym->defined = true;
+        sym->defined_pass = assembler->object.pass;
+        sym->is_constant = false;
+        sym->section = target->section;
+        sym->value = target->value;
+        sym->size = target->size;
+        sym->type = target->type;
+        sym->binding = op->u.alias.binding;
+        sym->exported = op->u.alias.binding != SYM_BIND(local);
+        sym->visibility = op->u.alias.visibility;
+        break;
+      }
     }
   }
 }
@@ -1131,6 +1265,13 @@ bool AsmModuleWriteText(const AsmModule* module, FILE* out) {
         } else {
           fprintf(out, "\t.local %s\n", op->u.symbol.name);
         }
+        if (op->u.symbol.visibility == 1) {
+          fprintf(out, "\t.internal %s\n", op->u.symbol.name);
+        } else if (op->u.symbol.visibility == 2) {
+          fprintf(out, "\t.hidden %s\n", op->u.symbol.name);
+        } else if (op->u.symbol.visibility == 3) {
+          fprintf(out, "\t.protected %s\n", op->u.symbol.name);
+        }
         if (op->u.symbol.type != SYM_TYPE(none)) {
           const char* type =
               op->u.symbol.type == SYM_TYPE(func) ? "function" : "object";
@@ -1236,6 +1377,27 @@ bool AsmModuleWriteText(const AsmModule* module, FILE* out) {
             op->u.text.value.value[op->u.text.value.length - 1] != '\n') {
           fputc('\n', out);
         }
+        break;
+      case kAsmModuleOpSymver:
+        fprintf(out, "\t.symver %s, %s\n", op->u.symver.real,
+                op->u.symver.versioned);
+        break;
+      case kAsmModuleOpAlias:
+        if (op->u.alias.binding == SYM_BIND(weak)) {
+          fprintf(out, "\t.weak %s\n", op->u.alias.name);
+        } else if (op->u.alias.binding == SYM_BIND(global)) {
+          fprintf(out, "\t.global %s\n", op->u.alias.name);
+        } else {
+          fprintf(out, "\t.local %s\n", op->u.alias.name);
+        }
+        if (op->u.alias.visibility == 1) {
+          fprintf(out, "\t.internal %s\n", op->u.alias.name);
+        } else if (op->u.alias.visibility == 2) {
+          fprintf(out, "\t.hidden %s\n", op->u.alias.name);
+        } else if (op->u.alias.visibility == 3) {
+          fprintf(out, "\t.protected %s\n", op->u.alias.name);
+        }
+        fprintf(out, "\t.set %s, %s\n", op->u.alias.name, op->u.alias.target);
         break;
     }
     if (ferror(out)) {

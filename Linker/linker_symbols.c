@@ -153,9 +153,16 @@ void LinkerPrintSymbolTables(Linker* linker) {
 // and if so, report them as errors.
 static void CheckUndefined(void* entry, void* data) {
   Vector* bucket = entry;
+  Linker* linker = data;
   for (size_t i = 0; i < bucket->length; i++) {
     LinkerSymbol* symbol = bucket->value.p[i];
     if (LinkerSymbolIsUndefinedWeak(symbol)) {
+      continue;
+    }
+    // ld-daveos resolves __tls_get_addr itself.  A dynamic link, including
+    // one with -z defs, leaves that symbol for the loader.
+    if (!symbol->defined && linker != NULL && !linker->fully_static &&
+        StringEqual(&symbol->name, "__tls_get_addr")) {
       continue;
     }
     if (!symbol->defined) {
@@ -167,7 +174,7 @@ static void CheckUndefined(void* entry, void* data) {
 // Check the global symbol table for undefined symbols.  There
 // can't be any undefined local symbols.
 void LinkerCheckForUndefinedSymbols(Linker* linker) {
-  HashTableTraverse(&linker->global_symbol_table, CheckUndefined, NULL);
+  HashTableTraverse(&linker->global_symbol_table, CheckUndefined, linker);
 }
 
 // Hash table traversal function to assign symbol addreses.

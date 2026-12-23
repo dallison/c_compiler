@@ -1098,13 +1098,12 @@ static bool StructIsSubstitutionPattern(TypeParser* parser, Struct* str) {
       str, enclosing, parser->enclosing_template_substitution_target);
 }
 
-static bool TypeMentionsSubstitutionPattern(TypeParser* parser,
-                                            TypeRecord* type) {
-  int guard = 0;
+static bool TypeMentionsSubstitutionPatternDepth(TypeParser* parser,
+                                                 TypeRecord* type, int depth) {
+  if (depth > 64) {
+    return true;
+  }
   for (TypeRecord* t = type; t != NULL; t = t->next) {
-    if (++guard > 64) {
-      return true;
-    }
     Struct* str = NULL;
     if (TypeIsStructOrUnion(t) || t->declarator == kDeclMemberPointer) {
       str = t->info.struct_info;
@@ -1112,8 +1111,40 @@ static bool TypeMentionsSubstitutionPattern(TypeParser* parser,
     if (StructIsSubstitutionPattern(parser, str)) {
       return true;
     }
+    if (t->template_arguments != NULL) {
+      for (size_t i = 0; i < t->template_arguments->length; i++) {
+        TemplateArgument* arg = t->template_arguments->value.p[i];
+        if (arg != NULL && arg->kind == kTemplateParameterType &&
+            arg->type != NULL &&
+            TypeMentionsSubstitutionPatternDepth(parser, arg->type,
+                                                 depth + 1)) {
+          return true;
+        }
+      }
+    }
+    // `void (*)(T*)` keeps `T` in the prototype, not on the declarator spine.
+    // Sharing that type would leave the nested member dependent after the
+    // enclosing class is instantiated.
+    if (TypeIsFunction(t)) {
+      for (size_t i = 0; i < t->info.function.prototype.length; i++) {
+        Symbol* formal = t->info.function.prototype.value.p[i];
+        if (formal != NULL &&
+            TypeMentionsSubstitutionPatternDepth(parser, formal->type,
+                                                 depth + 1)) {
+          return true;
+        }
+      }
+      if (t->next != NULL &&
+          TypeMentionsSubstitutionPatternDepth(parser, t->next, depth + 1)) {
+        return true;
+      }
+    }
   }
   return false;
+}
+
+bool TypeMentionsSubstitutionPattern(TypeParser* parser, TypeRecord* type) {
+  return TypeMentionsSubstitutionPatternDepth(parser, type, 0);
 }
 
 static bool SubstitutionCanShare(TypeParser* parser, TypeRecord* type) {
@@ -1164,6 +1195,55 @@ static TypeRecord* SubstituteTemplateSelfReference(TypeRecord* type,
   return TypeRecordCalculateSize(subst);
 }
 
+/* Map `nested`'s enclosing class onto `target`, the instantiation of
+ * `source`.  `InternalTableClaimer` is nested in `BucketsOperation`, which
+ * is nested in `Table`; looking it up on `Table` itself misses the claimer. */
+static Struct* MapNestedClassParentOntoInstantiation(TypeParser* parser,
+                                                     Struct* nested,
+                                                     Struct* source,
+                                                     Struct* target) {
+  if (nested == NULL || nested->lexical_parent == NULL || source == NULL ||
+      target == NULL) {
+    return NULL;
+  }
+  if (nested->lexical_parent == source) {
+    return target;
+  }
+  String* names[32];
+  int count = 0;
+  Struct* parent = nested->lexical_parent;
+  while (parent != NULL && parent != source && count < 32) {
+    if (parent->tag_name == NULL) {
+      return NULL;
+    }
+    names[count++] = parent->tag_name;
+    parent = parent->lexical_parent;
+  }
+  if (parent != source) {
+    return NULL;
+  }
+  Struct* current = target;
+  for (int i = count - 1; i >= 0; i--) {
+    StructMember* member = FindStructMember(current, names[i]);
+    if (member == NULL || member->symbol == NULL ||
+        member->symbol->type == NULL ||
+        !TypeIsStructOrUnion(member->symbol->type) ||
+        member->symbol->type->info.struct_info == NULL) {
+      return NULL;
+    }
+    TypeRecord* materialized = TypeMaterializeClassTemplateSpecialization(
+        parser != NULL ? parser->syntax : NULL, member->symbol->type);
+    current = materialized != NULL && TypeIsStructOrUnion(materialized) &&
+                      materialized->info.struct_info != NULL
+                  ? materialized->info.struct_info
+                  : member->symbol->type->info.struct_info;
+    if (materialized != NULL && materialized != member->symbol->type) {
+      TypeRecordDelete(materialized);
+    }
+  }
+  return current;
+}
+
 /* Look up a nested type name on the active instantiation. This handles cases
  * where the parsed type still points at the template definition's nested class,
  * but the concrete outer class already owns the substituted nested type. */
@@ -1186,8 +1266,7 @@ static TypeRecord* SubstituteNestedTypeFromActiveInstantiation(
        i++) {
     Struct* target = lookup_targets[i];
     Struct* source = lookup_sources[i];
-    if (target == NULL || source == NULL ||
-        type->info.struct_info->lexical_parent != source) {
+    if (target == NULL || source == NULL) {
       continue;
     }
     // `G<1>` instantiated from a member of `G<2>` has the same pattern as the
@@ -1196,13 +1275,48 @@ static TypeRecord* SubstituteNestedTypeFromActiveInstantiation(
     if (i > 0 && source == lookup_sources[0]) {
       continue;
     }
+    // A class nested two levels down (`Outer::Inner`) names a sibling of an
+    // enclosing class (`Table::InternalTable`), or a nested-nested class
+    // (`BucketsOperation::InternalTableClaimer`).  Walk the active source
+    // and target together until that enclosing class is reached.
+    Struct* nested_type = type->info.struct_info;
+    Struct* nested_parent = nested_type->lexical_parent;
+    Struct* walk_source = source;
+    Struct* walk_target = target;
+    bool matched = false;
+    while (walk_source != NULL && walk_target != NULL) {
+      if (nested_parent == walk_source) {
+        matched = true;
+        break;
+      }
+      for (Struct* ancestor = nested_parent; ancestor != NULL;
+           ancestor = ancestor->lexical_parent) {
+        if (ancestor == walk_source) {
+          matched = true;
+          break;
+        }
+      }
+      if (matched) {
+        break;
+      }
+      walk_source = walk_source->lexical_parent;
+      walk_target = walk_target->lexical_parent;
+    }
+    if (!matched || walk_source == NULL || walk_target == NULL) {
+      continue;
+    }
+    Struct* lookup_owner = MapNestedClassParentOntoInstantiation(
+        parser, nested_type, walk_source, walk_target);
+    if (lookup_owner == NULL) {
+      continue;
+    }
     StructMember* member =
-        FindStructMember(target, type->info.struct_info->tag_name);
+        FindStructMember(lookup_owner, nested_type->tag_name);
     if (member != NULL && member->symbol != NULL &&
         member->symbol->type != NULL && TypeIsStructOrUnion(member->symbol->type)) {
       Struct* nested = member->symbol->type->info.struct_info;
-      if (source != target && nested != NULL &&
-          nested->lexical_parent == source &&
+      if (walk_source != walk_target && nested != NULL &&
+          nested->lexical_parent != lookup_owner &&
           StructHasMemberFunction(nested)) {
         return SubstituteNestedStructTemplateParameters(
             parser, member->symbol->type, args);
@@ -3029,10 +3143,31 @@ static void SubstituteArrayTemplateBound(TypeParser* parser,
   }
 }
 
-static void SubstituteMemberPointerClass(TypeRecord* copy, Vector* args) {
-  if (copy == NULL || copy->declarator != kDeclMemberPointer ||
-      copy->template_parameter_index < 0 || args == NULL ||
-      (size_t)copy->template_parameter_index >= args->length) {
+static void SubstituteMemberPointerClass(TypeParser* parser, TypeRecord* copy,
+                                         Vector* args) {
+  if (copy == NULL || copy->declarator != kDeclMemberPointer) {
+    return;
+  }
+  if (copy->template_parameter_index < 0) {
+    if (parser != NULL && args != NULL && copy->info.struct_info != NULL &&
+        copy->info.struct_info->tag_symbol != NULL &&
+        copy->info.struct_info->tag_symbol->type != NULL) {
+      TypeRecord* concrete_owner = SubstituteTemplateParameters(
+          parser, copy->info.struct_info->tag_symbol->type, args);
+      if (concrete_owner != NULL && TypeIsStructOrUnion(concrete_owner) &&
+          concrete_owner->info.struct_info != NULL &&
+          concrete_owner->info.struct_info != copy->info.struct_info) {
+        TypeRecordSetStructInfo(copy, concrete_owner->info.struct_info);
+        if (!TypeContainsTemplateParameter(concrete_owner)) {
+          copy->type &= ~kTypeUnknown;
+        }
+        copy->size = MemberPointerSize(copy);
+      }
+      TypeRecordDelete(concrete_owner);
+    }
+    return;
+  }
+  if (args == NULL || (size_t)copy->template_parameter_index >= args->length) {
     return;
   }
   TemplateArgument* argument =
@@ -3180,7 +3315,7 @@ TypeRecord* SubstituteCopiedTypeRecord(TypeParser* parser,
     return TypeRecordCalculateSize(copy);
   }
   TypeRecord* copy = TypeRecordCopy(type);
-  SubstituteMemberPointerClass(copy, args);
+  SubstituteMemberPointerClass(parser, copy, args);
   SubstituteArrayTemplateBound(parser, copy, type, args);
   if (copy->next != NULL) {
     AttachSubstitutedSpineNext(parser, copy,

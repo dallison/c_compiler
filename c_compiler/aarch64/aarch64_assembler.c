@@ -221,6 +221,14 @@ DECLARE_INST_FUNC(isb);
 DECLARE_INST_FUNC(tlbi);
 DECLARE_INST_FUNC(ic);
 DECLARE_INST_FUNC(dc);
+DECLARE_INST_FUNC(ld1);
+DECLARE_INST_FUNC(ld2);
+DECLARE_INST_FUNC(ld3);
+DECLARE_INST_FUNC(ld4);
+DECLARE_INST_FUNC(st1);
+DECLARE_INST_FUNC(st2);
+DECLARE_INST_FUNC(st3);
+DECLARE_INST_FUNC(st4);
 DECLARE_INST_FUNC(sys);
 DECLARE_INST_FUNC(nop);
 DECLARE_INST_FUNC(yield);
@@ -493,6 +501,14 @@ static void InitializeInstructions(Map* instructions) {
   INST(tlbi);
   INST(ic);
   INST(dc);
+  INST(ld1);
+  INST(ld2);
+  INST(ld3);
+  INST(ld4);
+  INST(st1);
+  INST(st2);
+  INST(st3);
+  INST(st4);
   INST(sys);
   INST(nop);
   INST(yield);
@@ -3489,6 +3505,163 @@ static void Assemble_paciasp(AARCH64Assembler* assembler) {
 }
 static void Assemble_autiasp(AARCH64Assembler* assembler) {
   AssembleHint(assembler, 29);
+}
+
+// Advanced SIMD load/store single structure, no-offset and post-index.
+// Forms: ld1/st1 .. ld4/st4 { vN.T, ... }[index], [xM]
+static void AssembleSimdStruct(AARCH64Assembler* assembler, int n, bool load) {
+  if (!LexMatch(&ASM.lex, TOK(lbrace))) {
+    AssemblerError(&ASM, "Expected {");
+    return;
+  }
+  Register regs[4];
+  int elem = -1;
+  for (int i = 0; i < n; i++) {
+    if (i > 0 && !NeedComma(assembler)) {
+      return;
+    }
+    regs[i] = GetRegister(assembler);
+    if (!regs[i].fp_or_simd || regs[i].kind != kQ) {
+      AssemblerError(&ASM, "Expected vector register");
+      return;
+    }
+    if (regs[i].num != regs[0].num + i) {
+      AssemblerError(&ASM, "Vector registers must be consecutive");
+      return;
+    }
+    if (regs[i].size < 0) {
+      AssemblerError(&ASM, "Vector element size expected");
+      return;
+    }
+    if (elem < 0) {
+      elem = regs[i].size;
+    } else if (regs[i].size != elem) {
+      AssemblerError(&ASM, "Vector element sizes must match");
+      return;
+    }
+  }
+  if (!LexMatch(&ASM.lex, TOK(rbrace))) {
+    AssemblerError(&ASM, "Expected }");
+    return;
+  }
+  if (!LexMatch(&ASM.lex, TOK(lsquare))) {
+    AssemblerError(&ASM, "Expected [");
+    return;
+  }
+  int index = (int)AssemblerEvaluateExpression(&ASM);
+  if (!LexMatch(&ASM.lex, TOK(rsquare))) {
+    AssemblerError(&ASM, "Expected ]");
+    return;
+  }
+  if (!NeedComma(assembler)) {
+    return;
+  }
+  if (!LexMatch(&ASM.lex, TOK(lsquare))) {
+    AssemblerError(&ASM, "Expected [");
+    return;
+  }
+  Register rn = GetRegister(assembler);
+  if (rn.fp_or_simd || rn.kind != kX) {
+    AssemblerError(&ASM, "Base must be an X register");
+    return;
+  }
+  int rm = 0;
+  bool post = false;
+  if (LexMatch(&ASM.lex, TOK(comma))) {
+    // Post-index is written after the closing bracket.
+    AssemblerError(&ASM, "Unexpected comma in SIMD address");
+    return;
+  }
+  if (!LexMatch(&ASM.lex, TOK(rsquare))) {
+    AssemblerError(&ASM, "Expected ]");
+    return;
+  }
+  if (LexMatch(&ASM.lex, TOK(comma))) {
+    post = true;
+    if (LexLookingAt(&ASM.lex, TOK(identifier))) {
+      Register r = GetRegister(assembler);
+      if (r.fp_or_simd || r.kind != kX) {
+        AssemblerError(&ASM, "Post-index must be an X register");
+        return;
+      }
+      rm = r.num;
+    } else {
+      int imm = (int)AssemblerEvaluateExpression(&ASM);
+      int scale = (elem == 3) ? 8 : (1 << elem);
+      if (imm != scale * n) {
+        AssemblerError(&ASM, "Invalid SIMD post-index immediate");
+        return;
+      }
+      rm = 31;  // immediate post-index
+    }
+  }
+
+  int max_index = elem == 0 ? 15 : elem == 1 ? 7 : elem == 2 ? 3 : 1;
+  if (index < 0 || index > max_index) {
+    AssemblerError(&ASM, "SIMD element index out of range");
+    return;
+  }
+
+  int Q = 0;
+  int S = 0;
+  int size = 0;
+  int opcode = (n >= 3) ? 1 : 0;
+  if (elem == 0) {
+    opcode |= 0;
+    Q = (index >> 3) & 1;
+    S = (index >> 2) & 1;
+    size = index & 3;
+  } else if (elem == 1) {
+    opcode |= 2;
+    Q = (index >> 2) & 1;
+    S = (index >> 1) & 1;
+    size = (index & 1) << 1;
+  } else if (elem == 2) {
+    opcode |= 4;
+    Q = (index >> 1) & 1;
+    S = index & 1;
+    size = 0;
+  } else {
+    opcode |= 4;
+    Q = index & 1;
+    S = 0;
+    size = 1;
+  }
+  int R = (n == 2 || n == 4) ? 1 : 0;
+  uint32_t word = 0x0d000000u | ((uint32_t)Q << 30) | ((uint32_t)(load ? 1 : 0) << 22) |
+                  ((uint32_t)R << 21) | ((uint32_t)(post ? rm : 0) << 16) |
+                  ((uint32_t)opcode << 13) | ((uint32_t)S << 12) |
+                  ((uint32_t)size << 10) | ((uint32_t)rn.num << 5) |
+                  (uint32_t)regs[0].num;
+  if (post) {
+    word |= 1u << 23;
+  }
+  AssemblerEmitWord(&ASM, ASMO.current_section, word);
+}
+
+static void Assemble_ld1(AARCH64Assembler* assembler) {
+  AssembleSimdStruct(assembler, 1, true);
+}
+static void Assemble_ld2(AARCH64Assembler* assembler) {
+  AssembleSimdStruct(assembler, 2, true);
+}
+static void Assemble_ld3(AARCH64Assembler* assembler) {
+  AssembleSimdStruct(assembler, 3, true);
+}
+static void Assemble_ld4(AARCH64Assembler* assembler) {
+  AssembleSimdStruct(assembler, 4, true);
+}
+static void Assemble_st1(AARCH64Assembler* assembler) {
+  AssembleSimdStruct(assembler, 1, false);
+}
+static void Assemble_st2(AARCH64Assembler* assembler) {
+  AssembleSimdStruct(assembler, 2, false);
+}
+static void Assemble_st3(AARCH64Assembler* assembler) {
+  AssembleSimdStruct(assembler, 3, false);
+}
+static void Assemble_st4(AARCH64Assembler* assembler) {
+  AssembleSimdStruct(assembler, 4, false);
 }
 
 static void Assemble_hint(AARCH64Assembler* assembler) {

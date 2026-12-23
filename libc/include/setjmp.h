@@ -79,15 +79,35 @@ typedef struct __jmp_buf_tag {
   struct __jmp_buf buf;
 } jmp_buf[1];
 
+#include <signal.h>
+
+typedef struct __sigjmp_buf_tag {
+  struct __jmp_buf buf;
+  int __savemask;
+  sigset_t __mask;
+} sigjmp_buf[1];
+
 #ifdef __cplusplus
 extern "C" {
 #endif
 
 extern int setjmp(jmp_buf buf);
-extern void longjmp(jmp_buf buf, int value);
+#ifdef __cplusplus
+[[noreturn]] void longjmp(jmp_buf buf, int value);
+[[noreturn]] void siglongjmp(sigjmp_buf buf, int value);
+#else
+void __attribute__((noreturn)) longjmp(jmp_buf buf, int value);
+void __attribute__((noreturn)) siglongjmp(sigjmp_buf buf, int value);
+#endif
+void __sigjmp_save(sigjmp_buf env, int savemask);
 
 #ifdef __cplusplus
 }
 #endif
+
+/* sigsetjmp must run setjmp in the caller so the saved context is the
+ * caller's, not a libc wrapper's. */
+#define sigsetjmp(env, savemask) \
+  (__sigjmp_save((env), (savemask)), setjmp(*(jmp_buf*)(void*)(env)))
 
 #endif /* setjmp_h */

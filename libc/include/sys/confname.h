@@ -1,5 +1,8 @@
 
 
+#ifndef sys_confname_h
+#define sys_confname_h
+
 /* Values for the NAME argument to `pathconf' and `fpathconf'.  */
 enum
   {
@@ -653,3 +656,5 @@ enum
     _CS_V7_ENV
 #define _CS_V7_ENV			_CS_V7_ENV
   };
+
+#endif

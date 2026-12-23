@@ -544,9 +544,11 @@ static void CoroADLCollectNamespacesForType(TypeRecord* type,
  * candidate set, skipping non-functions and duplicates. */
 static void CoroADLAddFunctionOverloadCandidates(Vector* candidates,
                                                  Symbol* first) {
-  first = CoroFollowUsingAlias(first);
   for (Symbol* candidate = first; candidate != NULL;
        candidate = candidate->overload_next) {
+    if (candidate->flags.is_using_directive) {
+      continue;
+    }
     Symbol* effective = CoroFollowUsingAlias(candidate);
     if (effective != NULL && effective->type != NULL &&
         TypeIsFunction(effective->type) &&
@@ -560,6 +562,9 @@ static void CoroADLAddFunctionOverloadCandidates(Vector* candidates,
 static void CoroAddCollectedFunctionSymbols(Vector* candidates, Vector* functions) {
   for (size_t i = 0; i < functions->length; i++) {
     Symbol* sym = (Symbol*)functions->value.p[i];
+    if (sym != NULL && sym->flags.is_using_directive) {
+      continue;
+    }
     Symbol* effective = CoroFollowUsingAlias(sym);
     if (effective != NULL && effective->type != NULL &&
         TypeIsFunction(effective->type) &&

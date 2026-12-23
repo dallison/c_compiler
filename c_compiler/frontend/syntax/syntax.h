@@ -77,6 +77,7 @@ typedef struct Syntax {
   // The case label just parsed was directly followed by another label.
   bool case_label_chains_to_next_label;
   bool parsing_default_member_initializer;  // NSDMI; later members are in scope.
+  int parsing_sizeof_operand;  // Unevaluated sizeof operand; class members OK.
   int parsing_lambda_body_depth;
   int parsing_consteval_block_depth;
   // Nesting depth of enum-specifiers whose enumerator-list is being parsed.

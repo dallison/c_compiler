@@ -758,6 +758,7 @@ static bool ValidateNativeObjectRequest(Vector* compiler_options) {
 // preprocessor resolved.  Build systems (Bazel) use it to rebuild when a
 // header changes.
 static bool g_depfile_requested = false;
+static bool g_depfile_user_only = false;
 static const char* g_depfile_path = NULL;
 
 static void DepfileWritePath(FILE* fp, const char* path) {
@@ -801,6 +802,9 @@ static bool WriteDepfile(const char* target, const char* source) {
   DepfileWritePath(fp, source);
   const Vector* deps = PreprocessorIncludeDependencies();
   for (size_t i = 0; i < deps->length; i++) {
+    if (g_depfile_user_only && PreprocessorIncludeDependencyIsSystem(i)) {
+      continue;
+    }
     fputs(" \\\n  ", fp);
     DepfileWritePath(fp, PreprocessorIncludeDependencyPath(i));
   }
@@ -1780,6 +1784,9 @@ static CompilerOptionDefinition driver_options[] = {
     {"--version", kCompilerOptionBool, kOptionDriver, false,
      "Print the DaveCC version and exit; -version does the same",
      kOptionGroupOverall},
+    {"-v", kCompilerOptionBool, kOptionDriver, false,
+     "Print gcc-compatible version information; configure scripts grep for gcc",
+     kOptionGroupOverall},
     {"-", kCompilerOptionBool, kOptionDriver, false,
      "Read the translation unit from standard input; must be the only input",
      kOptionGroupOverall},
@@ -1850,6 +1857,36 @@ static void PrintDriverHelp(void) {
       0);
 }
 
+/* Cross builds pass --sysroot / -isysroot. The driver turns that into
+ * -isystem and -L paths; the compiler itself does not see the flag. */
+static const char* g_sysroot = NULL;
+
+static void SetSysroot(const char* path) {
+  if (path == NULL || path[0] == '\0') {
+    fprintf(stderr, "--sysroot needs a directory\n");
+    exit(1);
+  }
+  g_sysroot = path;
+}
+
+/* Current `-x` language.  Empty means classify inputs by file extension. */
+static const char* g_input_language = NULL;
+/* `-E` preprocesses files whose suffix is not a known compiler input. */
+static bool g_preprocess_only = false;
+
+static bool LanguageIsAssembler(const char* language) {
+  return language != NULL &&
+         (strcmp(language, "assembler") == 0 ||
+          strcmp(language, "assembler-with-cpp") == 0);
+}
+
+static bool LanguageIsCompilerInput(const char* language) {
+  return language != NULL &&
+         (strcmp(language, "c") == 0 || strcmp(language, "c++") == 0 ||
+          strcmp(language, "cpp-output") == 0 ||
+          strcmp(language, "assembler-with-cpp") == 0);
+}
+
 static int ParseArg(int i, int argc, char** argv,
                     Vector* compiler_args,
                     Vector* linker_args,
@@ -1858,6 +1895,19 @@ static int ParseArg(int i, int argc, char** argv,
                     bool* run_compiler, bool* compile_only,
                     bool* read_stdin, int* num_inputs,
                     const char** fuse_ld) {
+  if (strcmp(argv[i], "-x") == 0) {
+    if (i + 1 >= argc) {
+      fprintf(stderr, "-x needs a language\n");
+      exit(1);
+    }
+    if (strcmp(argv[i + 1], "none") == 0) {
+      g_input_language = NULL;
+    } else {
+      g_input_language = argv[i + 1];
+    }
+    return i + 2;
+  }
+
   if (strcmp(argv[i], "-") == 0) {
     // A lone "-" means: read the translation unit from standard input.  It is
     // only valid as the sole input file (enforced by the caller).
@@ -1889,9 +1939,13 @@ static int ParseArg(int i, int argc, char** argv,
         }
       }
     } else if (StringEqual(option, "-c") || StringEqual(option, "-S") ||
+               StringEqual(option, "-E") ||
                StringEqual(option, "-fsyntax-only")) {
       // Compile only flag.
       *compile_only = true;
+      if (StringEqual(option, "-E")) {
+        g_preprocess_only = true;
+      }
       VectorAppend(compiler_args, argv[i]);
     } else if (StringEqual(option, "-o")) {
       // -o option is followed by a filename
@@ -1922,6 +1976,18 @@ static int ParseArg(int i, int argc, char** argv,
       // Get next arg into compiler_args too.
       VectorAppend(compiler_args, argv[i+1]);
       i++;
+    } else if (StringStartsWith(option, "--sysroot=")) {
+      SetSysroot(argv[i] + 10);
+    } else if (StringEqual(option, "--sysroot") ||
+               StringEqual(option, "-isysroot")) {
+      if (i == argc - 1) {
+        fprintf(stderr, "%s needs a directory\n", argv[i]);
+        exit(1);
+      }
+      SetSysroot(argv[i + 1]);
+      i++;
+    } else if (StringStartsWith(option, "-isysroot=")) {
+      SetSysroot(argv[i] + 10);
     } else if (StringEqual(option, "-isystem")) {
       // -isystem option is followed by an include dir
       if (i == argc-1) {
@@ -1933,10 +1999,12 @@ static int ParseArg(int i, int argc, char** argv,
       // Get next arg into compiler_args too.
       VectorAppend(compiler_args, argv[i+1]);
         i++;
-    } else if (StringEqual(option, "-MD")) {
+    } else if (StringEqual(option, "-MD") || StringEqual(option, "-MMD")) {
       // Write a dependency file for each -c compile (see WriteDepfile).  Not
       // passed to the compiler: the dependency list is produced by us.
+      // -MMD omits headers found on the system include path.
       g_depfile_requested = true;
+      g_depfile_user_only = StringEqual(option, "-MMD");
     } else if (StringEqual(option, "-MF")) {
       if (i == argc-1) {
         fprintf(stderr, "-MF needs the name of a file\n");
@@ -2055,7 +2123,11 @@ static int ParseArg(int i, int argc, char** argv,
       i++;
     } else if (StringEqual(option, "--gc-sections") ||
                StringEqual(option, "--no-gc-sections") ||
-               StringEqual(option, "--print-gc-sections")) {
+               StringEqual(option, "--print-gc-sections") ||
+               StringEqual(option, "--as-needed") ||
+               StringEqual(option, "--no-as-needed") ||
+               StringEqual(option, "-as-needed") ||
+               StringEqual(option, "-no-as-needed")) {
       VectorAppend(linker_args, argv[i]);
     } else if (StringEqual(option, "-e")) {
       if (i == argc - 1) {
@@ -2071,6 +2143,35 @@ static int ParseArg(int i, int argc, char** argv,
       VectorAppend(linker_args, argv[i]);
       VectorAppend(compiler_args, "-fPIC");
       VectorAppend(compiler_args, "-ftls-model=local-exec");
+    } else if (StringEqual(option, "-pthread") ||
+               StringEqual(option, "-pthreads")) {
+      // DaveOS and the guest libc are always threaded.  Pass the flag to
+      // the linker, which accepts it, and do not send it to the compiler.
+      VectorAppend(linker_args, argv[i]);
+    } else if (StringEqual(option, "-pipe")) {
+      // GCC/Clang use pipes between compiler stages. DaveCC compiles
+      // in-process, so the flag is accepted and ignored.
+    } else if (StringEqual(option, "-m64")) {
+      // The selected -target already fixes the pointer width.
+    } else if (StringEqual(option, "-static-libstdc++") ||
+               StringEqual(option, "-static-libgcc")) {
+      // DaveCC links its own C++ runtime and compiler support.
+    } else if (StringEqual(option, "-fstrict-aliasing") ||
+               StringEqual(option, "-fno-strict-aliasing")) {
+      // Alias analysis is object-based and already treats a store through
+      // one type as possibly visible to a load of another type.  Both
+      // spellings are accepted; -fno-strict-aliasing matches that analysis.
+      VectorAppend(compiler_args, argv[i]);
+    } else if (StringStartsWith(option, "-fvisibility=") ||
+               StringEqual(option, "-fvisibility-inlines-hidden") ||
+               StringEqual(option, "-fno-visibility-inlines-hidden")) {
+      VectorAppend(compiler_args, argv[i]);
+    } else if (StringEqual(option, "-fno-omit-frame-pointer") ||
+               StringEqual(option, "-fomit-frame-pointer")) {
+      // Frame-pointer omission is not a separate codegen mode yet.
+      // -fno-omit-frame-pointer matches the frames DaveCC already emits.
+      // -fomit-frame-pointer is accepted so GCC-style driver lines compile;
+      // the generated code still keeps the frame pointer.
     } else if (StringEqual(option, "-shared")) {
       VectorAppend(linker_args, argv[i]);
       VectorAppend(compiler_args, "-fPIC");
@@ -2176,11 +2277,25 @@ static int ParseArg(int i, int argc, char** argv,
       VectorAppend(compiler_args, argv[i]);
       *run_compiler = true;
       (*num_inputs)++;
-    } else if (StringEndsWith(&arg, ".s") || StringEndsWith(&arg, ".S")) {
+    } else if (LanguageIsCompilerInput(g_input_language) &&
+               !(LanguageIsAssembler(g_input_language) && !*compile_only)) {
+      // `-x assembler-with-cpp -E` preprocesses like a compiler input.
+      // Without `-E`, assembler-with-cpp is assembled below.
+      VectorAppend(compiler_args, argv[i]);
+      *run_compiler = true;
+      (*num_inputs)++;
+    } else if (LanguageIsAssembler(g_input_language) ||
+               StringEndsWith(&arg, ".s") || StringEndsWith(&arg, ".S")) {
       VectorAppend(asm_files, NewString(argv[i]));
       (*num_inputs)++;
     } else if (StringEndsWith(&arg, ".o")) {
       VectorAppend(linker_args, argv[i]);
+      (*num_inputs)++;
+    } else if (g_preprocess_only) {
+      // GCC `-E` preprocesses any input, including generated templates such
+      // as `UnixConstants.java.template`.
+      VectorAppend(compiler_args, argv[i]);
+      *run_compiler = true;
       (*num_inputs)++;
     } else {
       // Unknown extension, add to linker args.
@@ -2768,6 +2883,7 @@ int main(int argc, char * argv[]) {
   // only when it appears first.
   for (int argi = 1; argi < argc; argi++) {
     if (strcmp(argv[argi], "-c") == 0 || strcmp(argv[argi], "-S") == 0 ||
+        strcmp(argv[argi], "-E") == 0 ||
         strcmp(argv[argi], "-fsyntax-only") == 0) {
       compile_only = true;
       break;
@@ -2791,6 +2907,45 @@ int main(int argc, char * argv[]) {
         strcmp(argv[i], "--version") == 0) {
       version = true;
       break;
+    }
+    if (strcmp(argv[i], "-v") == 0) {
+      fprintf(stderr, "davecc %s\n", DaveCCVersion());
+      fprintf(stderr, "gcc version 12.2.0 (DaveCC)\n");
+      i++;
+      continue;
+    }
+    if (strcmp(argv[i], "-dumpversion") == 0) {
+      printf("0.1\n");
+      exit(0);
+    }
+    if (strcmp(argv[i], "-dumpmachine") == 0) {
+      const char* machine = "aarch64-unknown-daveos-davecc";
+      for (int j = 1; j < argc; j++) {
+        if (strcmp(argv[j], "-target") == 0 && j + 1 < argc) {
+          machine = argv[j + 1];
+        }
+      }
+      printf("%s\n", machine);
+      exit(0);
+    }
+    if (strcmp(argv[i], "-print-prog-name=ld") == 0 ||
+        (strcmp(argv[i], "-print-prog-name") == 0 && i + 1 < argc &&
+         strcmp(argv[i + 1], "ld") == 0)) {
+      char linker[PATH_MAX];
+      if (resources.executable_dir.length != 0) {
+        snprintf(linker, sizeof(linker), "%s/daveld",
+                 resources.executable_dir.value);
+        if (access(linker, X_OK) == 0) {
+          printf("%s\n", linker);
+          exit(0);
+        }
+      }
+      printf("ld\n");
+      exit(0);
+    }
+    if (strcmp(argv[i], "-v") == 0) {
+      fprintf(stderr, "davecc %s\n", DaveCCVersion());
+      fprintf(stderr, "Target: aarch64-unknown-daveos-davecc\n");
     }
     i = ParseArg(i, argc, argv, &compiler_args, &linker_args, &object_files,
                  &asm_files, &args_from_file, &run_compiler, &compile_only,
@@ -2820,6 +2975,30 @@ int main(int argc, char * argv[]) {
                                run_compiler || asm_files.length > 0);
   AddDefaultSystemInclude(&compiler_args, &resources,
                           run_compiler || asm_files.length > 0);
+  if (g_sysroot != NULL) {
+    const char* include_suffixes[] = {"/usr/include", "/include"};
+    for (size_t s = 0; s < 2; s++) {
+      String* dir = NewEmptyString();
+      StringPrintf(dir, "%s%s", g_sysroot, include_suffixes[s]);
+      if (PathIsDirectory(dir->value)) {
+        VectorAppend(&compiler_args, "-isystem");
+        VectorAppend(&compiler_args, dir->value);
+      } else {
+        StringDelete(dir);
+      }
+    }
+    const char* lib_suffixes[] = {"/usr/lib", "/lib"};
+    for (size_t s = 0; s < 2; s++) {
+      String* dir = NewEmptyString();
+      StringPrintf(dir, "%s%s", g_sysroot, lib_suffixes[s]);
+      if (PathIsDirectory(dir->value)) {
+        String* flag = NewEmptyString();
+        StringPrintf(flag, "-L%s", dir->value);
+        VectorAppend(&linker_args, flag->value);
+      }
+      StringDelete(dir);
+    }
+  }
 
   // Parse compiler options for C and asm files.
   Vector compiler_options;
@@ -2929,6 +3108,16 @@ int main(int argc, char * argv[]) {
   }
 
   if (num_inputs == 0 && linker_args.length == 1) {
+    bool verbose = false;
+    for (int j = 1; j < argc; j++) {
+      if (strcmp(argv[j], "-v") == 0) {
+        verbose = true;
+        break;
+      }
+    }
+    if (verbose) {
+      exit(0);
+    }
     fprintf(stderr, "davecc: error: no input files\n");
     exit(1);
   }

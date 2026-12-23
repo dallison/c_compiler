@@ -16,6 +16,9 @@
 #if !defined(__DAVECC_NATIVE_DARWIN__) && !defined(_POSIX_THREADS)
 #define _POSIX_THREADS 200809L
 #endif
+#if !defined(__DAVECC_NATIVE_DARWIN__) && !defined(_POSIX_THREAD_SAFE_FUNCTIONS)
+#define _POSIX_THREAD_SAFE_FUNCTIONS 200809L
+#endif
 #if !defined(__DAVECC_NATIVE_DARWIN__) && !defined(_POSIX_SEMAPHORES)
 #define _POSIX_SEMAPHORES 200809L
 #endif
@@ -690,7 +693,11 @@ enum __SC_NAMES
 extern "C" {
 #endif
 
-extern void    _exit(int status);
+#ifdef __cplusplus
+[[noreturn]] void _exit(int status);
+#else
+void __attribute__((noreturn)) _exit(int status);
+#endif
 extern int    access(const char *path, int mode);
 extern int    faccessat(int dirfd, const char *path, int mode, int flags);
 extern int    chdir(const char *path);
@@ -740,10 +747,13 @@ extern int      clone(int (*function)(void*), void* child_stack, int flags,
 extern uid_t    getuid(void);
 extern int    isatty(int fd);
 extern long    lseek(int fd, long offset, int whence);
+extern long    lseek64(int fd, long offset, int whence);
 extern int    pipe(int *fildes);
 extern int    pipe2(int *fildes, int flags);
 extern ssize_t pread(int fd, void *buf, size_t size, off_t offset);
 extern ssize_t pwrite(int fd, const void *buf, size_t size, off_t offset);
+extern ssize_t pread64(int fd, void *buf, size_t size, off_t offset);
+extern ssize_t pwrite64(int fd, const void *buf, size_t size, off_t offset);
 struct iovec;
 extern ssize_t preadv(int fd, const struct iovec *iov, int iovcnt, off_t offset);
 extern ssize_t pwritev(int fd, const struct iovec *iov, int iovcnt, off_t offset);
@@ -760,6 +770,8 @@ extern int    renameat(int olddirfd, const char* oldpath, int newdirfd,
                        const char* newpath);
 extern int    ftruncate(int fd, off_t length);
 extern int    truncate(const char* path, off_t length);
+extern int    ftruncate64(int fd, off_t length);
+extern int    truncate64(const char* path, off_t length);
 extern int    fsync(int fd);
 extern int    fdatasync(int fd);
 extern void   sync(void);
@@ -804,6 +816,14 @@ extern int    sethostname(const char *name, size_t len);
 #endif
 extern ssize_t write(int fd, const void *buf, size_t size);
 extern long   sysconf(int name);
+#if !defined(__DAVECC_NATIVE_DARWIN__)
+#ifndef _CS_PATH
+#define _CS_PATH 0
+#define _CS_GNU_LIBC_VERSION 2
+#define _CS_GNU_LIBPTHREAD_VERSION 3
+#endif
+extern size_t confstr(int name, char *buf, size_t len);
+#endif
 #ifndef _PC_LINK_MAX
 #define _PC_LINK_MAX 0
 #define _PC_MAX_CANON 1

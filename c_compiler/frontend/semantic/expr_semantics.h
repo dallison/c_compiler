@@ -100,6 +100,8 @@ ASTNode* SemanticBindReferenceInitializer(ASTNode* expr,
 // Returns `expr` materialized into a temporary when it needs a destructor and
 // has no object yet, otherwise `expr` itself.
 ASTNode* SemanticMaterializeClassPrvalue(ASTNode* expr);
+ASTNode* MaterializeTemporary(ASTNode* expr, TypeRecord* type);
+ASTNode* NewAnalyzedBuiltinAddressOf(ASTNode* sub, SourceLocation location);
 
 // Lower a bare braced-init-list used as an expression (function argument,
 // return value or assignment right-hand side) into a temporary of `target`

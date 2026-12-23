@@ -174,7 +174,8 @@ ASTNode* NewMemberAccessFromThis(Syntax* syntax,
 ASTNode* NewMemberAccessFromEnclosingClass(
     Syntax* syntax, FullyQualifiedIdentifier* name) {
   if (!CompilerIsCXX() || name == NULL || name->is_qualified ||
-      !syntax->parsing_default_member_initializer ||
+      (!syntax->parsing_default_member_initializer &&
+       syntax->parsing_sizeof_operand == 0) ||
       syntax->cxx_class_head == NULL ||
       syntax->cxx_class_head->tag_symbol == NULL ||
       syntax->cxx_class_head->tag_symbol->type == NULL) {
@@ -934,6 +935,14 @@ ASTNode* ParseStructMember(ASTNode* left, ASTOpcode op, Syntax* syntax,
       } else if (member_node != NULL &&
                  member_node->op == AST_OP(identifier)) {
         ((IdentifierASTNode*)member_node)->template_arguments =
+            template_arguments;
+        template_arguments = NULL;
+      } else if (member_node != NULL &&
+                 member_node->op == AST_OP(string)) {
+        // `ptr->KlassType::template f<T>()` cannot bind the member while
+        // `KlassType` is still a type parameter.  Keep `<T>` on the
+        // unresolved name so instantiation can pass it to deduction.
+        ((ConstantASTNode*)member_node)->template_arguments =
             template_arguments;
         template_arguments = NULL;
       } else {

@@ -64,6 +64,10 @@
 #error "GCC compatibility version macros are incomplete"
 #endif
 
+#ifndef __VERSION__
+#error "__VERSION__ is not defined"
+#endif
+
 int main(void) {
   return 0;
 }

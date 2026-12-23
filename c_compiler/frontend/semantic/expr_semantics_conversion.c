@@ -231,13 +231,6 @@ static int OverloadBaseConversionRankMaterialized(TypeRecord* actual,
     }
     return -1;
   }
-  // A same-width signedness change (`unsigned char` to `char`, `int` to
-  // `unsigned int`) is an integral conversion, not a promotion.  Ranking it
-  // with promotions made `unsigned char` ambiguous between `Arg(char)` and
-  // `Arg(int)`, so `absl::Substitute` rejected a descriptor type field.
-  if (TypeEqualIgnoringSign(actual, target)) {
-    return 2;
-  }
   if (TypeIsEnum(actual) && TypeIsEnum(target)) {
     return actual->info.enum_info == target->info.enum_info ? 0 : -1;
   }
@@ -258,6 +251,13 @@ static int OverloadBaseConversionRankMaterialized(TypeRecord* actual,
         !TypeIsCharFamily(target)) {
       return 1;
     }
+    return 2;
+  }
+  // A same-width signedness change (`unsigned char` to `char`, `int` to
+  // `unsigned int`) is an integral conversion, not a promotion.  Ranking it
+  // with promotions made `unsigned char` ambiguous between `Arg(char)` and
+  // `Arg(int)`, so `absl::Substitute` rejected a descriptor type field.
+  if (TypeEqualIgnoringSign(actual, target)) {
     return 2;
   }
   if (TypeIsInt(target) && !TypeIsUnsigned(target) &&
@@ -1025,7 +1025,6 @@ static int OverloadConversionRankReferenceFallback(ASTNode* actual,
       TypeIsFunction(target->next)) {
     ASTNode* lambda_expr = CXXLambdaConversionExpression(actual);
     if (lambda_expr != NULL &&
-        (lambda_expr->flags & kASTLambdaExpression) != 0 &&
         LambdaCallMatchesFunctionPointer(lambda_expr, target)) {
       return binding_rank;
     }
@@ -1078,7 +1077,6 @@ static int OverloadConversionRankValueFallback(ASTNode* actual,
       TypeIsFunction(target->next)) {
     ASTNode* lambda_expr = CXXLambdaConversionExpression(actual);
     if (lambda_expr != NULL &&
-        (lambda_expr->flags & kASTLambdaExpression) != 0 &&
         LambdaCallMatchesFunctionPointer(lambda_expr, target)) {
       return 5;
     }
@@ -1135,6 +1133,62 @@ static int OverloadConversionRankReference(ASTNode* actual,
                                                  binding_rank);
 }
 
+/* `&C::f` is typed as the first overload.  Ranking against a concrete
+ * pointer-to-member must consider the rest of the set, otherwise
+ * `take<narrowOop>(&C::do_oop)` is rejected when `do_oop(oop*)` is first. */
+static int OverloadedMemberPointerConversionRank(ASTNode* actual,
+                                                 TypeRecord* target) {
+  if (!CompilerIsCXX() || actual == NULL || actual->op != AST_OP(member_ptr) ||
+      target == NULL || !TypeIsMemberPointer(target)) {
+    return -1;
+  }
+  ASTNode* sub = ((UnaryASTNode*)actual)->sub;
+  if (sub == NULL || sub->op != AST_OP(structmember)) {
+    return -1;
+  }
+  StructMember* current = ((StructMemberASTNode*)sub)->member;
+  if (current == NULL || current->symbol == NULL ||
+      !current->is_member_function) {
+    return -1;
+  }
+  Struct* owner = TypeMemberPointerClass(actual->type);
+  if (owner == NULL && current->symbol->type != NULL &&
+      TypeIsFunction(current->symbol->type)) {
+    owner = current->symbol->type->info.function.cxx_member_owner;
+  }
+  if (owner == NULL) {
+    return -1;
+  }
+  StructMember* head = FindStructMember(owner, &current->symbol->name);
+  if (head == NULL || head->overload_next == NULL) {
+    return -1;
+  }
+  int best = -1;
+  int matches = 0;
+  for (StructMember* cand = head; cand != NULL; cand = cand->overload_next) {
+    if (cand->is_static || !cand->is_member_function || cand->symbol == NULL ||
+        cand->symbol->type == NULL || cand->symbol->flags.is_template) {
+      continue;
+    }
+    TypeRecord* pointee = TypeMemberPointerPointeeFromMember(cand);
+    TypeRecord* mptr = NewMemberPointerTypeRecord(owner, kQualPlain);
+    TypeRecordChain(mptr, pointee);
+    TypeRecordCalculateSize(mptr);
+    int rank = OverloadBaseConversionRank(mptr, target);
+    TypeRecordDelete(mptr);
+    if (rank < 0) {
+      continue;
+    }
+    matches++;
+    if (matches == 1 || rank < best) {
+      best = rank;
+    } else if (rank == best) {
+      return -1;
+    }
+  }
+  return matches == 1 ? best : -1;
+}
+
 // Contract: Non-reference formal parameter dispatch; may mutate braced-init children.
 static int OverloadConversionRankValue(ASTNode* actual, TypeRecord* target) {
   if (actual != NULL && actual->op == AST_OP(braced_init)) {
@@ -1143,6 +1197,10 @@ static int OverloadConversionRankValue(ASTNode* actual, TypeRecord* target) {
   int base_rank = OverloadBaseConversionRank(actual->type, target);
   if (base_rank >= 0) {
     return OverloadConversionRankStandardValue(actual, target, base_rank);
+  }
+  int member_rank = OverloadedMemberPointerConversionRank(actual, target);
+  if (member_rank >= 0) {
+    return member_rank * 10 + 5;
   }
   return OverloadConversionRankValueFallback(actual, target);
 }

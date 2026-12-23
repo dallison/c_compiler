@@ -184,10 +184,14 @@ SegmentMemoryRegion* SegmentDefaultRegion(Segment* segment);
 typedef struct Linker {
   String output_filename;     // Output filename.
   String soname;              // DT_SONAME override (-soname); empty → basename.
+  String version_script;      // --version-script path; empty if none.
   Vector files;               // All object files.
   Vector architectures;       // Vector of LinkerArchitecture*.
   struct LinkerArchitecture* arch;     // Current architecture.
   Vector rpath;               // Vector of String*.
+  bool rpath_is_rpath;        // --disable-new-dtags: emit DT_RPATH, not DT_RUNPATH.
+  bool no_undefined;          // -z defs: undefined symbols are errors in a DSO.
+  bool origin_flag;           // -z origin: record DT_FLAGS ORIGIN.
   String interpreter;         // Interpreter name.
   HashTable global_symbol_table;  // All global symbols.
   Vector section_groups;      // All SectionGroups.
@@ -299,6 +303,7 @@ void LinkerWarning(struct ObjectFile* file, const char* warn, const char* error,
 void VLinkerWarning(struct ObjectFile* file, const char* warn, const char* error, va_list ap);
 
 void LinkerInitArchitecture(Linker* linker);
+void LinkerApplyVersionScript(Linker* linker);
 
 void LinkerInitConfigLayout(Linker* linker,
                             const char* config_file,

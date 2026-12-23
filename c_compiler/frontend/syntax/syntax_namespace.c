@@ -133,9 +133,10 @@ static void ImportNamespaceSymbol(BinaryTreeNode* node, int depth, void* data) {
   (void)depth;
   Syntax* syntax = data;
   Symbol* target = ((SymbolNode*)node)->symbol;
-  AddUsingAlias(syntax, NewUsingAliasSymbol(target->name.value, target,
-                                            syntax->lex->current_token_location),
-                /*is_tag=*/false, /*current_scope_only=*/false);
+  Symbol* alias = NewUsingAliasSymbol(target->name.value, target,
+                                      syntax->lex->current_token_location);
+  alias->flags.is_using_directive = true;
+  AddUsingAlias(syntax, alias, /*is_tag=*/false, /*current_scope_only=*/false);
 }
 
 // Binary-tree callback: introduces one namespace tag symbol into the current
@@ -144,9 +145,10 @@ static void ImportNamespaceTag(BinaryTreeNode* node, int depth, void* data) {
   (void)depth;
   Syntax* syntax = data;
   Symbol* target = ((SymbolNode*)node)->symbol;
-  AddUsingAlias(syntax, NewUsingAliasSymbol(target->name.value, target,
-                                            syntax->lex->current_token_location),
-                /*is_tag=*/true, /*current_scope_only=*/false);
+  Symbol* alias = NewUsingAliasSymbol(target->name.value, target,
+                                      syntax->lex->current_token_location);
+  alias->flags.is_using_directive = true;
+  AddUsingAlias(syntax, alias, /*is_tag=*/true, /*current_scope_only=*/false);
 }
 
 // Namespace iterator callback: recursively imports an inline namespace child.

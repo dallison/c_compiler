@@ -1112,25 +1112,27 @@ static ASTNode* NewRangeForMemberCall(Symbol* range_sym, const char* name,
 static ASTNode* NewRangeForADLCall(Syntax* syntax, Symbol* range_sym,
                                    const char* name,
                                    SourceLocation location) {
-  String function_name;
-  StringInit(&function_name, name);
-  Symbol* function = SyntaxFindSymbol(syntax, &function_name);
-  if (function == NULL) {
-    TypeRecord* return_type =
-        NewTypeRecordWithSize(kTypeInt | kTypeUnknown, kQualPlain);
-    TypeRecord* function_type = NewFunctionTypeRecord();
-    function_type->info.function.unknown_args = true;
-    TypeRecordChain(function_type, return_type);
-    function = NewSymbol(name, function_type, STO(implicit));
-    function->flags.is_forward_declared = true;
-    function->flags.invented = true;
-    SyntaxAddSymbol(syntax, function);
-  }
-  StringDestruct(&function_name);
+  (void)syntax;
+  // [stmt.ranged]/1.3: `begin(__range)` and `end(__range)` are looked up ONLY
+  // in the associated namespaces ([basic.lookup.argdep]), never via ordinary
+  // unqualified lookup (which would otherwise find local variables such as
+  // `hb_codepoint_t end` or unrelated enclosing class members).
+  TypeRecord* return_type =
+      NewTypeRecordWithSize(kTypeInt | kTypeUnknown, kQualPlain);
+  TypeRecord* function_type = NewFunctionTypeRecord();
+  function_type->info.function.unknown_args = true;
+  TypeRecordChain(function_type, return_type);
+  Symbol* function = NewSymbol(name, function_type, STO(implicit));
+  function->flags.is_forward_declared = true;
+  function->flags.invented = true;
+  function->flags.is_block_scope = true;
   Vector* args = NewVector();
   VectorAppend(args, NewIdentifierASTNode(range_sym, location));
-  return NewVectorASTNode(AST_OP(call), NULL, location,
-                          NewIdentifierASTNode(function, location), args);
+  ASTNode* call = NewVectorASTNode(AST_OP(call), NULL, location,
+                                   NewIdentifierASTNode(function, location),
+                                   args);
+  call->flags |= kASTADLOnlyCall;
+  return call;
 }
 
 static COMPILER_UNUSED ASTNode* NewRangeForMemberAccess(Symbol* object,

@@ -869,12 +869,15 @@ void ExpandRuntimePath(LoadedDynamicLibrary* lib, String* rpath) {
   StringDestruct(&result);
 }
 
-// Look for DT_RUNPATH in the dynamic section and build
-// the runtime path vector from its contents.  Older libraries
-// used DT_RPATH but this is not supported here.
+// Look for DT_RUNPATH, or the older DT_RPATH, and build the runtime path
+// vector from its contents.  DT_RUNPATH wins when both are present.
 static void BuildRuntimePaths(LoadedDynamicLibrary* lib) {
   int64_t runpath_offset = DynamicLoaderFindDynamicSectionOffsetEntry(lib,
                                                                   DT(runpath));
+  if (runpath_offset == -1) {
+    runpath_offset =
+        DynamicLoaderFindDynamicSectionOffsetEntry(lib, DT(rpath));
+  }
   if (runpath_offset == -1) {
     return;
   }

@@ -111,6 +111,7 @@ void free_sized(void *ptr, size_t size);
 void free_aligned_sized(void *ptr, size_t alignment, size_t size);
 void *malloc(size_t size);
 void *realloc(void *ptr, size_t size);
+void *reallocarray(void *ptr, size_t nmemb, size_t size);
 void *aligned_alloc(size_t alignment, size_t size);
 size_t memalignment(const void *ptr);
 int posix_memalign(void **result, size_t alignment, size_t size);
@@ -122,10 +123,19 @@ char *mkdtemp(char *template_name);
 void __attribute__((noreturn)) abort(void);
 #endif
 int atexit(void (*func)(void));
-void exit(int status);
-void _Exit(int status);
+#ifdef __cplusplus
+[[noreturn]] void exit(int status);
+[[noreturn]] void _Exit(int status);
+#else
+void __attribute__((noreturn)) exit(int status);
+void __attribute__((noreturn)) _Exit(int status);
+#endif
 int at_quick_exit(void (*func)(void));
-void quick_exit(int status);
+#ifdef __cplusplus
+[[noreturn]] void quick_exit(int status);
+#else
+void __attribute__((noreturn)) quick_exit(int status);
+#endif
 char *getenv(const char *name);
 int setenv(const char *name, const char *value, int overwrite);
 int unsetenv(const char *name);
@@ -147,6 +157,7 @@ lldiv_t lldiv(long long int numer, long long int denom);
 int mblen(const char *s, size_t n);
 int mbtowc(wchar_t * restrict pwc,
    const char * restrict s, size_t n);
+int getloadavg(double loadavg[], int nelem);
 int wctomb(char *s, wchar_t wchar);
 size_t mbstowcs(wchar_t * restrict pwcs,
       const char * restrict s, size_t n);
@@ -188,5 +199,7 @@ char* ptsname(int fd);
 #ifdef __cplusplus
 }
 #endif
+/* glibc declares alloca from <stdlib.h>.  The definition is the builtin. */
+#include <alloca.h>
 #endif /* __DAVECC__ */
 #endif /* stdlib_h */

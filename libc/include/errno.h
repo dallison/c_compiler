@@ -61,6 +61,7 @@
 #define EPROTONOSUPPORT 93
 #define ENOTSUP 95
 #define EOPNOTSUPP ENOTSUP
+#define EPFNOSUPPORT 96
 #define EAFNOSUPPORT 97
 #define EADDRINUSE 98
 #define EADDRNOTAVAIL 99
@@ -78,7 +79,16 @@
 #define EALREADY 114
 #define ECANCELED 125
 #define ENOLCK 37
+#define ENOMSG 42
+#define EIDRM 43
+#define ENOSTR 60
+#define ETIME 62
+#define ENOSR 63
 #define ENOLINK 67
+#define EPROTO 71
+#define EBADMSG 74
+#define EBADFD 77
+#define ESTRPIPE 86
 #define EUNKNOWN 4095
 #elif defined(__DAVECC_NATIVE_DARWIN__)
 /* Values match Darwin's <sys/errno.h>.  Native code sees libSystem's errno. */
@@ -185,6 +195,8 @@
 #define ENOSTR 99
 #define EPROTO 100
 #define ETIME 101
+#define EBADFD 102
+#define ESTRPIPE 103
 #define EUNKNOWN 4095
 #else
 #define EDOM 200
@@ -236,6 +248,7 @@
 #define EPROTOTYPE      43
 #define ENOPROTOOPT     44
 #define EPROTONOSUPPORT 45
+#define EPFNOSUPPORT    96
 #define EAFNOSUPPORT    46
 #define EADDRINUSE      47
 #define EADDRNOTAVAIL   48
@@ -258,6 +271,17 @@
 #define EMSGSIZE        65      /* Message too long */
 #define EOWNERDEAD      66      /* Robust mutex owner died */
 #define ENOTRECOVERABLE 67      /* Robust mutex is unusable */
+#define EBADFD          68      /* File descriptor in bad state */
+#define ESTRPIPE        69      /* Streams pipe error */
+#define EHOSTDOWN       70      /* Host is down */
+#define ENODATA         71      /* No data available */
+#define EIDRM           72      /* Identifier removed */
+#define ENOMSG          73      /* No message of desired type */
+#define EBADMSG         74      /* Bad message */
+#define ENOSR           75      /* Out of streams resources */
+#define ENOSTR          76      /* Not a stream */
+#define EPROTO          77      /* Protocol error */
+#define ETIME           78      /* Timer expired */
 #endif
 
 #if defined(__6502__)

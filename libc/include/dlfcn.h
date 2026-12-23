@@ -17,8 +17,11 @@
 #else
 #define RTLD_LAZY 1
 #define RTLD_NOW 2
+#define RTLD_NOLOAD 4
 #define RTLD_GLOBAL 0x100
 #define RTLD_LOCAL 0
+#define RTLD_NODELETE 0x1000
+#define RTLD_NEXT ((void*)-1)
 #define RTLD_DEFAULT ((void*)0)
 #endif
 
@@ -31,7 +34,6 @@ void* dlsym(void* handle, const char* symbol);
 int dlclose(void* handle);
 char* dlerror(void);
 
-#if defined(__DAVECC_NATIVE_DARWIN__)
 typedef struct dl_info {
   const char* dli_fname;
   void* dli_fbase;
@@ -40,7 +42,10 @@ typedef struct dl_info {
 } Dl_info;
 
 int dladdr(const void* address, Dl_info* info);
-#endif
+
+#define RTLD_DI_LINKMAP 2
+int dlinfo(void* handle, int request, void* info);
+void* dlvsym(void* handle, const char* symbol, const char* version);
 
 #ifdef __cplusplus
 }

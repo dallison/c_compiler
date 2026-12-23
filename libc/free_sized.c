@@ -3,9 +3,8 @@
 #include <stdlib.h>
 #include <errno.h>
 
-void* aligned_alloc(size_t alignment, size_t size) {
-  if (alignment == 0 || (alignment & (alignment - 1)) != 0 ||
-      size % alignment != 0) {
+static void* allocate_aligned(size_t alignment, size_t size) {
+  if (alignment == 0 || (alignment & (alignment - 1)) != 0) {
     return NULL;
   }
   size_t natural_alignment =
@@ -29,6 +28,22 @@ void* aligned_alloc(size_t alignment, size_t size) {
   ((size_t*)aligned)[-2] = (size_t)(uintptr_t)raw;
   ((size_t*)aligned)[-1] = 1;
   return (void*)aligned;
+}
+
+void* aligned_alloc(size_t alignment, size_t size) {
+  if (alignment == 0 || (alignment & (alignment - 1)) != 0 ||
+      size % alignment != 0) {
+    return NULL;
+  }
+  return allocate_aligned(alignment, size);
+}
+
+void* memalign(size_t alignment, size_t size) {
+  if (alignment == 0 || (alignment & (alignment - 1)) != 0) {
+    errno = EINVAL;
+    return NULL;
+  }
+  return allocate_aligned(alignment, size);
 }
 
 int posix_memalign(void** result, size_t alignment, size_t size) {

@@ -1878,7 +1878,8 @@ static int ConversionOperatorTrailingRank(TypeRecord* result, TypeRecord* to) {
   // target must bind an exact `operator T&` rather than a value-returning one.
   if (TypeIsStructOrUnion(result) || TypeIsStructOrUnion(to) ||
       TypeIsPointerOrArray(result) || TypeIsPointerOrArray(to) ||
-      TypeIsReference(result) || TypeIsReference(to)) {
+      TypeIsReference(result) || TypeIsReference(to) ||
+      (CompilerIsCXX() && TypeIsEnum(to))) {
     return -1;
   }
   if (TypeEqualIgnoringSign(result, to)) {
@@ -2123,17 +2124,95 @@ bool SemanticConvertCXXSwitchCondition(ASTNode* from) {
   return true;
 }
 
+static bool CXXScalarTargetViableForParentOperator(ASTNode* from,
+                                                   TypeRecord* result) {
+  if (from == NULL || from->parent == NULL || result == NULL) {
+    return true;
+  }
+  bool result_integral_or_unscoped_enum =
+      TypeIsIntegral(result) ||
+      (TypeIsEnum(result) && result->info.enum_info != NULL &&
+       !result->info.enum_info->is_scoped);
+  bool result_arithmetic =
+      result_integral_or_unscoped_enum || TypeIsFloatingPoint(result);
+  ASTNode* parent = from->parent;
+  ASTOpcode op = parent->op;
+  if (op == AST_OP(onescomp)) {
+    return result_integral_or_unscoped_enum;
+  }
+  if (op == AST_OP(uminus)) {
+    return result_arithmetic;
+  }
+  if (op == AST_OP(and) || op == AST_OP(bitor) || op == AST_OP(exor) ||
+      op == AST_OP(lshift) || op == AST_OP(rshift) || op == AST_OP(rshiftl) ||
+      op == AST_OP(rshifta) || op == AST_OP(mod)) {
+    return result_integral_or_unscoped_enum;
+  }
+  if (op == AST_OP(mult) || op == AST_OP(div)) {
+    return result_arithmetic;
+  }
+  if (op == AST_OP(less) || op == AST_OP(lesseq) || op == AST_OP(greater) ||
+      op == AST_OP(greatereq) || op == AST_OP(spaceship) ||
+      op == AST_OP(equal) || op == AST_OP(noteq) ||
+      op == AST_OP(plus) || op == AST_OP(minus) || op == AST_OP(colon)) {
+    BinaryASTNode* bin = (BinaryASTNode*)parent;
+    ASTNode* peer = bin->left == from ? bin->right
+                                      : (bin->right == from ? bin->left : NULL);
+    if (peer == NULL || peer->type == NULL) {
+      return true;
+    }
+    bool peer_arithmetic =
+        TypeIsIntegral(peer->type) || TypeIsFloatingPoint(peer->type) ||
+        (TypeIsEnum(peer->type) && peer->type->info.enum_info != NULL &&
+         !peer->type->info.enum_info->is_scoped);
+    if (op == AST_OP(less) || op == AST_OP(lesseq) || op == AST_OP(greater) ||
+        op == AST_OP(greatereq) || op == AST_OP(spaceship)) {
+      if (peer_arithmetic) {
+        return result_arithmetic;
+      }
+      if (TypeIsPointer(peer->type)) {
+        return TypeIsPointer(result);
+      }
+    } else if (op == AST_OP(equal) || op == AST_OP(noteq) ||
+               op == AST_OP(colon)) {
+      if (peer_arithmetic && !NodeIsNullPointerConstant(peer)) {
+        return result_arithmetic;
+      }
+      if (TypeIsPointer(peer->type)) {
+        return TypeIsPointer(result) || TypeIsNullPointer(result);
+      }
+    } else if (op == AST_OP(plus)) {
+      if (TypeIsPointer(peer->type)) {
+        return result_integral_or_unscoped_enum;
+      }
+      if (TypeIsFloatingPoint(peer->type)) {
+        return result_arithmetic;
+      }
+    } else if (op == AST_OP(minus)) {
+      if (TypeIsFloatingPoint(peer->type)) {
+        return result_arithmetic;
+      }
+      if (from == bin->right && peer_arithmetic) {
+        return result_arithmetic;
+      }
+    }
+  }
+  return true;
+}
+
 // [over.match.oper]/7: with no user-declared operator viable, a class operand
 // of a built-in operator reaches the built-in candidates through a conversion
 // function (`atomic<int> n; n - 1`).  Only a unique scalar target is chosen;
 // several conversion functions to different types are left as an error.
-static bool ConvertClassOperandToScalar(ASTNode* from) {
-  if (!CompilerIsCXX() || from == NULL || from->parent == NULL ||
+static TypeRecord* UniqueClassScalarConversionTarget(ASTNode* from) {
+  if (!CompilerIsCXX() || from == NULL ||
       from->type == NULL || !TypeIsStructOrUnion(from->type) ||
       from->type->info.struct_info == NULL ||
       TypeContainsTemplateParameter(from->type)) {
-    return false;
+    return NULL;
   }
+  bool receiver_const = TypeIsConst(from->type);
+  bool receiver_volatile = TypeIsVolatile(from->type);
   Vector candidates;
   VectorInit(&candidates);
   CollectConversionOperators(from->type->info.struct_info, &candidates);
@@ -2146,6 +2225,10 @@ static bool ConvertClassOperandToScalar(ASTNode* from) {
       continue;
     }
     TypeRecord* function = member->symbol->type;
+    if ((receiver_const && !function->info.function.is_const_member) ||
+        (receiver_volatile && !function->info.function.is_volatile_member)) {
+      continue;
+    }
     if (!ConversionOperatorAllowedInContext(function, function->next,
                                             kConvertNormal)) {
       continue;
@@ -2155,7 +2238,8 @@ static bool ConvertClassOperandToScalar(ASTNode* from) {
       result = result->next;
     }
     if (result == NULL || !TypeIsScalar(result) ||
-        TypeContainsTemplateParameter(result)) {
+        TypeContainsTemplateParameter(result) ||
+        !CXXScalarTargetViableForParentOperator(from, result)) {
       continue;
     }
     if (target == NULL) {
@@ -2169,7 +2253,26 @@ static bool ConvertClassOperandToScalar(ASTNode* from) {
         TypeRecordOverlayQualifiers(&result_overlay, result, kQualPlain));
   }
   VectorDestruct(&candidates);
-  if (target == NULL || ambiguous) {
+  return ambiguous ? NULL : target;
+}
+
+bool CXXOperandCanConvertToScalar(ASTNode* node) {
+  if (node == NULL || node->type == NULL) {
+    return false;
+  }
+  if (TypeIsScalar(node->type) || TypeIsArray(node->type) ||
+      TypeIsFunction(node->type)) {
+    return true;
+  }
+  return UniqueClassScalarConversionTarget(node) != NULL;
+}
+
+static bool ConvertClassOperandToScalar(ASTNode* from) {
+  if (from == NULL || from->parent == NULL) {
+    return false;
+  }
+  TypeRecord* target = UniqueClassScalarConversionTarget(from);
+  if (target == NULL) {
     return false;
   }
   TypeRecord* to = TypeRecordCopy(target);
@@ -2276,10 +2379,40 @@ static bool SelectConversionOperatorTemplate(Struct* str, TypeRecord* to,
   return true;
 }
 
+// [class.conv.fct]/1: a conversion function is never used to convert a
+// (possibly cv-qualified) object to the (possibly cv-qualified) same object
+// type (or a reference to it), to a (possibly cv-qualified) base class of that
+// type (or a reference to it), or to cv void.
+static bool ConversionOperatorDisallowedForTarget(TypeRecord* source_class,
+                                                  TypeRecord* to) {
+  if (source_class == NULL || to == NULL || !TypeIsStructOrUnion(source_class)) {
+    return false;
+  }
+  TypeRecord* target = TypeIsReference(to) ? to->next : to;
+  if (target == NULL) {
+    return false;
+  }
+  if (TypeIsVoid(target)) {
+    return true;
+  }
+  if (!TypeIsStructOrUnion(target)) {
+    return false;
+  }
+  TypeRecordQualifierOverlay source_overlay;
+  TypeRecordQualifierOverlay target_overlay;
+  TypeRecord* plain_source =
+      TypeRecordOverlayQualifiers(&source_overlay, source_class, kQualPlain);
+  TypeRecord* plain_target =
+      TypeRecordOverlayQualifiers(&target_overlay, target, kQualPlain);
+  return TypeEqual(plain_source, plain_target) ||
+         TypeIsDerivedFrom(plain_source, plain_target);
+}
+
 int SemanticConversionFunctionRank(ASTNode* from, TypeRecord* to) {
   if (!CompilerIsCXX() || from == NULL || from->type == NULL || to == NULL ||
       !TypeIsStructOrUnion(from->type) ||
-      from->type->info.struct_info == NULL) {
+      from->type->info.struct_info == NULL ||
+      ConversionOperatorDisallowedForTarget(from->type, to)) {
     return -1;
   }
   int rank = -1;
@@ -2301,7 +2434,8 @@ int SemanticConversionFunctionRank(ASTNode* from, TypeRecord* to) {
 static bool TryConvertWithConversionOperator(ASTNode* from, TypeRecord* to,
                                              ConversionContext ctx) {
   if (!CompilerIsCXX() || from == NULL || from->type == NULL ||
-      !TypeIsStructOrUnion(from->type)) {
+      !TypeIsStructOrUnion(from->type) ||
+      ConversionOperatorDisallowedForTarget(from->type, to)) {
     return false;
   }
   StructMember* member =
@@ -2355,7 +2489,18 @@ static bool TryConvertWithConversionOperator(ASTNode* from, TypeRecord* to,
     // scalar that initializes the temporary the reference binds.
     if (call != NULL && call->type != NULL && !TypeIsReference(to) &&
         !TypeEqual(call->type, to)) {
-      SemanticConvertType(call, to, ctx);
+      if (!TypeIsStructOrUnion(call->type) && !TypeIsStructOrUnion(to)) {
+        SemanticConvertType(call, to, ctx);
+      } else if (TypeIsStructOrUnion(call->type) && TypeIsStructOrUnion(to)) {
+        TypeRecordQualifierOverlay result_overlay;
+        TypeRecordQualifierOverlay target_overlay;
+        if (TypeEqual(TypeRecordOverlayQualifiers(&result_overlay, call->type,
+                                                  kQualPlain),
+                      TypeRecordOverlayQualifiers(&target_overlay, to,
+                                                  kQualPlain))) {
+          ASTNodeSetType(call, to);
+        }
+      }
     } else if (call != NULL && call->type != NULL && TypeIsReference(to) &&
                to->next != NULL && !TypeIsStructOrUnion(call->type)) {
       TypeRecordQualifierOverlay result_overlay;
@@ -2594,7 +2739,7 @@ void SemanticConvertType(ASTNode* from, TypeRecord* to, ConversionContext ctx) {
         NewUnaryASTNode(AST_OP(address), pointer_type, from->location, from);
     ASTNodeSetType(address, pointer_type);
     from->flags |= kASTNeedAddress;
-    address->flags |= kASTAnalyzed;
+    address->flags |= kASTAnalyzed | kASTBuiltinAddress;
     ASTNodeReplaceChild(parent, child_id, address, false);
     SemanticConvertType(address, to, ctx);
     return;
@@ -2802,6 +2947,15 @@ void SemanticConvertType(ASTNode* from, TypeRecord* to, ConversionContext ctx) {
       if (TypeIsFunction(from->type) && TypeIsFunctionPointer(to)) {
         // Functions can be converted to function pointers to the same type.
         if (TypeEqual(from->type, to->next)) {
+          return;
+        }
+        // C: a prototyped function converts to an unprototyped function
+        // pointer (`void (*)()`), which is how AWT registers typed loops.
+        if (!CompilerIsCXX() && to->next != NULL &&
+            TypeIsFunction(to->next) &&
+            TypeEqual(from->type->next, to->next->next) &&
+            (from->type->info.function.unknown_args ||
+             to->next->info.function.unknown_args)) {
           return;
         }
       }
@@ -3044,15 +3198,20 @@ void SemanticAnalyzeVariableDefinition(Syntax* syntax,
                        ? true
                        : EvaluateScalarConstantForSymbol(node->symbol,
                                                          node->initializer));
-    if (!scalar && TypeIsPointer(node->symbol->type)) {
-      scalar = SemanticEvaluatePointerConstantForSymbol(node->symbol,
-                                                        node->initializer);
-    }
     bool ordinary_automatic_const =
         node->symbol->flags.is_local &&
         !StorageIs(node->symbol->storage, STO(static) | STO(thread)) &&
         !node->symbol->flags.is_constexpr &&
         !node->symbol->flags.is_constinit;
+    // Speculative pointer folding of an ordinary automatic `T* const` is
+    // optional.  The initializer is a runtime expression, so a failed fold
+    // must not diagnose: `Header* const h = ::new (base) Header(n);` is not
+    // a constant-evaluation context.
+    if (!scalar && TypeIsPointer(node->symbol->type) &&
+        !ordinary_automatic_const) {
+      scalar = SemanticEvaluatePointerConstantForSymbol(node->symbol,
+                                                        node->initializer);
+    }
     if (!scalar && !ordinary_automatic_const) {
       if (ASTNodeAny(node->initializer,
                      SemanticExpressionRequiresASTConstexpr, NULL)) {

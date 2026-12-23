@@ -11,6 +11,14 @@ struct dl_phdr_info {
   ElfW(Half) dlpi_phnum;
 };
 
+struct link_map {
+  ElfW(Addr) l_addr;
+  char* l_name;
+  ElfW(Dyn) * l_ld;
+  struct link_map* l_next;
+  struct link_map* l_prev;
+};
+
 #ifdef __cplusplus
 extern "C" {
 #endif

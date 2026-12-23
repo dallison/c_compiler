@@ -258,23 +258,61 @@ ASTNode* AnalyzeMemberPointerReference(BinaryASTNode* node) {
   }
 
   if (TypeIsFunction(pointee)) {
+    if ((node->base.flags & kASTCalleeExpression) == 0) {
+      SemanticError((ASTNode*)node,
+                    "Reference to non-static member function must be called");
+      ASTNodeSetType((ASTNode*)node, NewTypeRecordWithSize(kTypeInt, kQualPlain));
+      return (ASTNode*)node;
+    }
+    if ((TypeIsConst(receiver_type) && !pointee->info.function.is_const_member) ||
+        (TypeIsVolatile(receiver_type) &&
+         !pointee->info.function.is_volatile_member)) {
+      SemanticError((ASTNode*)node,
+                    "Pointer-to-member function call drops cv-qualifiers");
+      ASTNodeSetType((ASTNode*)node, NewTypeRecordWithSize(kTypeInt, kQualPlain));
+      return (ASTNode*)node;
+    }
+    if (pointee->info.function.ref_qualifier == kCXXRefQualifierLValue &&
+        !receiver_is_pointer && !ASTNodeIsLValue(node->left)) {
+      SemanticError((ASTNode*)node,
+                    "Pointer-to-member function requires an lvalue receiver");
+      ASTNodeSetType((ASTNode*)node, NewTypeRecordWithSize(kTypeInt, kQualPlain));
+      return (ASTNode*)node;
+    }
+    if (pointee->info.function.ref_qualifier == kCXXRefQualifierRValue &&
+        (receiver_is_pointer || ASTNodeIsLValue(node->left))) {
+      SemanticError((ASTNode*)node,
+                    "Pointer-to-member function requires an rvalue receiver");
+      ASTNodeSetType((ASTNode*)node, NewTypeRecordWithSize(kTypeInt, kQualPlain));
+      return (ASTNode*)node;
+    }
     ASTNodeSetType((ASTNode*)node, TypeRecordCopy(pointee));
     node->base.value_category = kValueCategoryLvalue;
     return (ASTNode*)node;
   }
 
-  ASTNode* member_ptr = node->right;
+  bool receiver_is_lvalue =
+      receiver_is_pointer || TypeIsReference(pointee) ||
+      ASTNodeIsLValue(node->left);
+  TypeRecord* qualified_pointee = TypeRecordAddQualifiers(
+      TypeRecordCopy(pointee),
+      receiver_type != NULL ? GetQualifiers(receiver_type) : kQualPlain);
+  ASTNode* receiver = ASTNodeMove(node->left);
+  ASTNode* member_ptr = ASTNodeMove(node->right);
   MemberPointerValue pm_value;
   if (MemberPointerTryEvaluateConstant(member_ptr, member_ptr->type, &pm_value)) {
-    member_ptr = NewIntConstantASTNode(pm_value.ptr, member_ptr->type,
+    ASTNode* old_member_ptr = member_ptr;
+    member_ptr = NewIntConstantASTNode(pm_value.ptr, old_member_ptr->type,
                                         node->base.location);
+    ASTNodeDelete(old_member_ptr);
     member_ptr = AnalyzeExpression(member_ptr);
   }
 
   ASTNode* result = MemberPointerApplyDataAccess(&compiler->syntax, node->base.location,
-                                        node->left, receiver_is_pointer,
-                                        member_ptr, TypeRecordCopy(pointee));
-  result->value_category = kValueCategoryLvalue;
+                                        receiver, receiver_is_pointer,
+                                        member_ptr, qualified_pointee);
+  result->value_category =
+      receiver_is_lvalue ? kValueCategoryLvalue : kValueCategoryXvalue;
   return result;
 }
 
@@ -1188,7 +1226,7 @@ void AnalyzeContentsOperator(UnaryASTNode* node) {
                                   function);
       ASTNodeSetType(node->sub, pointer_type);
       node->sub->parent = (ASTNode*)node;
-      node->sub->flags |= kASTAnalyzed;
+      node->sub->flags |= kASTAnalyzed | kASTBuiltinAddress;
       node->sub->value_category = kValueCategoryPrvalue;
     }
   }
@@ -1321,7 +1359,7 @@ void AnalyzeSizeofExpression(SizeofASTNode* node) {
                                        incomplete_format);
     if (TypeIsVLAObject(operand_type)) {
       // sizeof(vla) is calculated at runtime.  A VLA parameter is a pointer.
-    } else {
+    } else if (TypeIncompleteObjectClass(operand_type, false) == NULL) {
       node->base.value.ivalue =
           is_alignof ? TypeRecordAlignment(operand_type) : operand_type->size;
     }
@@ -1330,12 +1368,24 @@ void AnalyzeSizeofExpression(SizeofASTNode* node) {
     // A `sizeof(type-id)` / `alignof(type-id)` whose operand has become
     // concrete (e.g. after template instantiation): re-measure now.
     TypeRecord* operand_type = SizeofOperandType(node->type_operand);
+    if (operand_type != NULL && operand_type->template_arguments != NULL &&
+        !TypeTemplateArgumentsNameIncompleteClass(
+            operand_type->template_arguments)) {
+      TypeRecord* materialized = TypeMaterializeClassTemplateSpecialization(
+          &compiler->syntax, operand_type);
+      if (materialized != NULL && materialized != operand_type) {
+        node->type_operand = materialized;
+        operand_type = SizeofOperandType(node->type_operand);
+      }
+    }
     DiagnoseSizeofFunctionType(node, operand_type, is_alignof);
     SemanticRejectIncompleteObjectType((ASTNode*)node, operand_type,
                                        incomplete_format);
-    TypeRecordCalculateSize(operand_type);
-    node->base.value.ivalue =
-        is_alignof ? TypeRecordAlignment(operand_type) : operand_type->size;
+    if (TypeIncompleteObjectClass(operand_type, false) == NULL) {
+      TypeRecordCalculateSize(operand_type);
+      node->base.value.ivalue =
+          is_alignof ? TypeRecordAlignment(operand_type) : operand_type->size;
+    }
   }
   ASTNodeSetType((ASTNode*)node, NewSizeTypeRecord());
 }
@@ -1412,6 +1462,7 @@ ASTNode* AnalyzeTypeidExpression(TypeidASTNode* node) {
     // compiler-invented void** member can inherit the vtable aggregate stride.
     ASTNode* address =
         NewUnaryASTNode(AST_OP(address), NULL, location, operand);
+    address->flags |= kASTBuiltinAddress;
     ASTNode* vptr = NewBinaryASTNode(
         AST_OP(arrow), NULL, location, address,
         NewStringConstantASTNode(NewString("__vptr"), NULL, location));

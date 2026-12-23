@@ -6,8 +6,8 @@
 //  Copyright © 2020 David Allison. All rights reserved.
 //
 
-#ifndef string_h
-#define string_h
+#ifndef __davecc_string_h__
+#define __davecc_string_h__
 #ifdef __DAVECC__
 
 #if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L
@@ -70,9 +70,12 @@ char *strpbrk(const char *s1, const char *s2);
 char *strrchr(const char *s, int c);
 size_t strspn(const char *s1, const char *s2);
 char *strstr(const char *s1, const char *s2);
+char *strcasestr(const char *haystack, const char *needle);
+int strverscmp(const char *s1, const char *s2);
 char *strtok(char * restrict s1, const char * restrict s2);
 char *strtok_r(char * restrict s, const char * restrict delimiters,
                char ** restrict save);
+char *strsep(char ** restrict stringp, const char * restrict delim);
 void *memset(void *s, int c, size_t n);
 void *memset_explicit(void *s, int c, size_t n);
 void explicit_bzero(void *s, size_t n);
@@ -107,4 +110,4 @@ char *strndup(const char *s, size_t n);
 #endif
 
 #endif /* __DAVECC__ */
-#endif /* string_h */
+#endif /* __davecc_string_h__ */

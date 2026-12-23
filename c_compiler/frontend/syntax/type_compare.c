@@ -1914,11 +1914,16 @@ bool TypeEqual(TypeRecord* t1, TypeRecord* t2) {
           // argument list (so `function<void(T*)>` and an older
           // `function<void(string_view)>` record share the class).  The Struct
           // is the type.  The primary template also shares one Struct across
-          // still-dependent ids, and those must stay distinct; `is_template`
-          // marks that case.
+          // still-dependent ids, and those must stay distinct.  `is_template`
+          // is set only after the class body is parsed, so a class whose body
+          // is still being defined (`defining_template_scope_count`) is the
+          // same case: `Outer<T>` and `Outer<double>` share the primary Struct
+          // and must not collapse overloads.
           if (t1->info.struct_info != NULL &&
               t1->info.struct_info == t2->info.struct_info &&
-              !t1->info.struct_info->is_template && same_dependent_member) {
+              !t1->info.struct_info->is_template &&
+              t1->info.struct_info->defining_template_scope_count <= 0 &&
+              same_dependent_member) {
             return true;
           }
           // When both operands are template-ids that carry explicit arguments,
@@ -2474,6 +2479,14 @@ static bool PointeesCompatible(TypeRecord* from, TypeRecord* to) {
   SetQualifiers(&left, GetQualifiers(&left) & ~cv);
   SetQualifiers(&right, GetQualifiers(&right) & ~cv);
   if (!CompilerIsCXX()) {
+    // C old-style `void (*)()` is compatible with a prototyped function
+    // pointer of the same return type.  AWT stores typed loops in
+    // `typedef void (AnyFunc)();` this way.
+    if (TypeIsFunction(from) && TypeIsFunction(to) &&
+        TypeEqual(from->next, to->next) &&
+        (from->info.function.unknown_args || to->info.function.unknown_args)) {
+      return true;
+    }
     return TypeEqualIgnoringSign(&left, &right);
   }
   if (TypeEqualForCXXOverride(&compiler->syntax, &left, &right)) {

@@ -27,6 +27,7 @@ typedef long off_t;
 #define PROT_NONE       0x0             /* Page can not be accessed.  */
 #define MAP_SHARED      0x01            /* Share changes.  */
 #define MAP_PRIVATE     0x02            /* Changes are private.  */
+#define MAP_FILE        0               /* Map a file.  Ignored; the fd selects the file.  */
 
 #define MAP_FIXED       0x10            /* Interpret addr exactly.  */
 #if !defined(__DAVECC_NATIVE_DARWIN__)
@@ -113,6 +114,7 @@ extern "C" {
 #endif
 
 extern void*  mmap(void *, size_t, int, int, int, off_t);
+extern void*  mmap64(void *, size_t, int, int, int, off_t);
 extern int    munmap(void *, size_t);
 extern int    msync(const void *, size_t, int);
 extern int    mprotect(const void *, size_t, int);

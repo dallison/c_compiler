@@ -137,6 +137,22 @@ int fstat(int fd, struct stat* output) {
   return 0;
 }
 
+int stat64(const char* path, struct stat64* output) {
+  return stat(path, (struct stat*)output);
+}
+
+int lstat64(const char* path, struct stat64* output) {
+  return lstat(path, (struct stat*)output);
+}
+
+int fstat64(int fd, struct stat64* output) {
+  return fstat(fd, (struct stat*)output);
+}
+
+int fstatat64(int dirfd, const char* path, struct stat64* output, int flags) {
+  return fstatat(dirfd, path, (struct stat*)output, flags);
+}
+
 char* getcwd(char* buffer, size_t size) {
   if (buffer == NULL || size == 0) {
     errno = EINVAL;

@@ -5,6 +5,7 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #include <syscall.h>
 #include <link.h>
@@ -137,11 +138,151 @@ char* dlerror(void) {
 }
 
 
+/* Link-map names must outlive the syscall buffer: callers keep dli_fname
+ * and dlpi_name after the lookup returns. */
+struct DlName {
+  char text[64];
+  struct DlName* next;
+};
+
+static struct DlName* dl_names;
+
+static const char* dl_intern_name(const char* name) {
+  for (struct DlName* node = dl_names; node != NULL; node = node->next) {
+    if (strcmp(node->text, name) == 0) {
+      return node->text;
+    }
+  }
+  struct DlName* node = malloc(sizeof(*node));
+  if (node == NULL) {
+    return name;
+  }
+  size_t i = 0;
+  while (name[i] != '\0' && i + 1 < sizeof(node->text)) {
+    node->text[i] = name[i];
+    i++;
+  }
+  node->text[i] = '\0';
+  node->next = dl_names;
+  dl_names = node;
+  return node->text;
+}
+
+static int dl_object_headers(const struct DaveOsDlPhdr* object,
+                             const ElfW(Ehdr)** ehdr_out,
+                             const ElfW(Phdr)** phdr_out) {
+  const uintptr_t candidates[2] = {(uintptr_t)object->map_start,
+                                   (uintptr_t)object->load_bias};
+  for (int i = 0; i < 2; i++) {
+    uintptr_t base = candidates[i];
+    if (base == 0) {
+      continue;
+    }
+    const ElfW(Ehdr)* ehdr = (const ElfW(Ehdr)*)base;
+    if (ehdr->e_ident[0] != 0x7f || ehdr->e_ident[1] != 'E' ||
+        ehdr->e_ident[2] != 'L' || ehdr->e_ident[3] != 'F') {
+      continue;
+    }
+    *ehdr_out = ehdr;
+    *phdr_out = (const ElfW(Phdr)*)(base + (uintptr_t)ehdr->e_phoff);
+    return 0;
+  }
+  return -1;
+}
+
 int dl_iterate_phdr(int (*callback)(struct dl_phdr_info* info, size_t size,
                                     void* data),
                     void* data) {
-  (void)callback;
-  (void)data;
-  return 0;
+  if (callback == NULL) {
+    return 0;
+  }
+  for (int64_t index = 0;; index++) {
+    struct DaveOsDlPhdr object;
+    long rc = syscall(DAVEOS_SYS_DL_ITERATE, index, &object);
+    if (rc < 0) {
+      errno = (int)-rc;
+      return -1;
+    }
+    if (rc == 0) {
+      return 0;
+    }
+    const ElfW(Ehdr)* ehdr = NULL;
+    const ElfW(Phdr)* phdr = NULL;
+    if (dl_object_headers(&object, &ehdr, &phdr) != 0) {
+      continue;
+    }
+    struct dl_phdr_info out;
+    out.dlpi_addr = (ElfW(Addr))object.load_bias;
+    out.dlpi_name = dl_intern_name(object.name);
+    out.dlpi_phdr = phdr;
+    out.dlpi_phnum = ehdr->e_phnum;
+    int stop = callback(&out, sizeof(out), data);
+    if (stop != 0) {
+      return stop;
+    }
+  }
+}
+
+int dladdr(const void* address, Dl_info* info) {
+  if (address == NULL || info == NULL) {
+    return 0;
+  }
+  uintptr_t addr = (uintptr_t)address;
+  for (int64_t index = 0;; index++) {
+    struct DaveOsDlPhdr object;
+    long rc = syscall(DAVEOS_SYS_DL_ITERATE, index, &object);
+    if (rc <= 0) {
+      return 0;
+    }
+    if (addr < (uintptr_t)object.map_start ||
+        addr >= (uintptr_t)object.map_end) {
+      continue;
+    }
+    info->dli_fname = dl_intern_name(object.name);
+    info->dli_fbase = (void*)(uintptr_t)(object.load_bias != 0
+                                             ? object.load_bias
+                                             : object.map_start);
+    info->dli_sname = NULL;
+    info->dli_saddr = NULL;
+    return 1;
+  }
+}
+
+void* dlvsym(void* handle, const char* symbol, const char* version) {
+  (void)version;
+  return dlsym(handle, symbol);
+}
+
+int dlinfo(void* handle, int request, void* info) {
+  if (request != RTLD_DI_LINKMAP || info == NULL) {
+    errno = EINVAL;
+    return -1;
+  }
+  uintptr_t want = (uintptr_t)handle;
+  for (int64_t index = 0;; index++) {
+    struct DaveOsDlPhdr object;
+    long rc = syscall(DAVEOS_SYS_DL_ITERATE, index, &object);
+    if (rc <= 0) {
+      errno = EINVAL;
+      return -1;
+    }
+    uintptr_t bias = (uintptr_t)(object.load_bias != 0 ? object.load_bias
+                                                       : object.map_start);
+    if (want != 0 && want != bias && want != (uintptr_t)object.map_start) {
+      continue;
+    }
+    struct link_map* map = malloc(sizeof(*map));
+    if (map == NULL) {
+      errno = ENOMEM;
+      return -1;
+    }
+    map->l_addr = (ElfW(Addr))bias;
+    map->l_name = (char*)dl_intern_name(object.name);
+    map->l_ld = NULL;
+    map->l_next = NULL;
+    map->l_prev = NULL;
+    *(struct link_map**)info = map;
+    return 0;
+  }
 }
 #endif

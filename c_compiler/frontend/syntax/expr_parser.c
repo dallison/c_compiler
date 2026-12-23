@@ -1168,29 +1168,9 @@ static ASTNode* ParsePostfixOperators(Syntax* syntax, ASTNode* result,
     } else if (LexMatch(syntax->lex, TOK(dot))) {
       result = ParseStructMember(result, AST_OP(dot), syntax,
                                  followers);
-    } else if (CompilerIsCXX() &&
-               LexLookingAt(syntax->lex, TOK(dotstar))) {
-      if (MemberPointerOperatorPrecedesFoldEllipsis(syntax)) {
-        break;
-      }
-      LexMatch(syntax->lex, TOK(dotstar));
-      ASTNode* pm = ParseCastExpression(syntax, followers);
-      result = NewBinaryASTNode(AST_OP(dotstar), NULL,
-                                syntax->lex->current_token_location, result,
-                                pm);
     } else if (LexMatch(syntax->lex, TOK(arrow))) {
       result = ParseStructMember(result, AST_OP(arrow), syntax,
                                  followers);
-    } else if (CompilerIsCXX() &&
-               LexLookingAt(syntax->lex, TOK(arrowstar))) {
-      if (MemberPointerOperatorPrecedesFoldEllipsis(syntax)) {
-        break;
-      }
-      LexMatch(syntax->lex, TOK(arrowstar));
-      ASTNode* pm = ParseCastExpression(syntax, followers);
-      result = NewBinaryASTNode(AST_OP(arrowstar), NULL,
-                                syntax->lex->current_token_location, result,
-                                pm);
     } else {
       break;
     }
@@ -1357,6 +1337,7 @@ static bool TrialParseTypeName(Syntax* syntax, TypeParser* parser,
   int saved_watch_trap_depth = compiler->diagnostic_watch_trap_depth;
   int saved_watch_suppression_depth =
       compiler->diagnostic_watch_suppression_depth;
+  bool saved_parsing_template_argument = syntax->parsing_template_argument;
   Struct* volatile saved_class_head = syntax->cxx_class_head;
   AbortOnErrorState saved_abort = AbortOnErrorBegin();
   if (setjmp(error_abort_state) == 0) {
@@ -1377,6 +1358,7 @@ static bool TrialParseTypeName(Syntax* syntax, TypeParser* parser,
   compiler->diagnostic_watch_suppression_depth = saved_watch_suppression_depth;
   if (!parse_completed) {
     syntax->cxx_class_head = saved_class_head;
+    syntax->parsing_template_argument = saved_parsing_template_argument;
   }
   bool trapped = DiagnosticErrorTrapped();
   DiagnosticErrorTrapEnd(saved_trap);
@@ -1500,12 +1482,16 @@ static ASTNode* ParseSizeof(Syntax* syntax, TokenClass followers) {
     // The opening '(' is already consumed; parse the expression and let the
     // closing ')' be consumed below.  Reusing found_open_paren here made a
     // nested '(' such as `sizeof(*(p))` steal the sizeof parentheses.
+    syntax->parsing_sizeof_operand++;
     ASTNode* expr =
         SyntaxParseExpression(syntax, followers | TC(closebra));
+    syntax->parsing_sizeof_operand--;
     result = NewSizeofASTNodeWithExpression(expr,
                                             syntax->lex->current_token_location);
   } else {
+    syntax->parsing_sizeof_operand++;
     ASTNode* expr = ParseUnaryExpression(syntax, followers);
+    syntax->parsing_sizeof_operand--;
     result = NewSizeofASTNodeWithExpression(expr,
                                             syntax->lex->current_token_location);
   }
@@ -2246,6 +2232,34 @@ ASTNode* ParseCastExpression(Syntax* syntax, TokenClass followers) {
     return ParseParenthesizedCast(syntax, followers);
   }
   return ParseUnaryExpression(syntax, followers);
+}
+
+// pm-expression:
+//   cast-expression
+//   pm-expression .* cast-expression
+//   pm-expression ->* cast-expression
+//
+// `.*` and `->*` bind less tightly than a cast, so `(T)p->*m` is
+// `((T)p)->*m`.  Parsing them as postfix made the cast swallow the
+// pointer-to-member operator.
+ASTNode* ParsePmExpression(Syntax* syntax, TokenClass followers) {
+  ASTNode* result = ParseCastExpression(syntax, followers);
+  if (!CompilerIsCXX()) {
+    return result;
+  }
+  while (LexLookingAt(syntax->lex, TOK(dotstar)) ||
+         LexLookingAt(syntax->lex, TOK(arrowstar))) {
+    if (MemberPointerOperatorPrecedesFoldEllipsis(syntax)) {
+      break;
+    }
+    ASTOpcode op = LexLookingAt(syntax->lex, TOK(dotstar)) ? AST_OP(dotstar)
+                                                           : AST_OP(arrowstar);
+    LexNextToken(syntax->lex);
+    ASTNode* pm = ParseCastExpression(syntax, followers);
+    result = NewBinaryASTNode(op, NULL, syntax->lex->current_token_location,
+                              result, pm);
+  }
+  return result;
 }
 
 

@@ -36,6 +36,24 @@ struct stat {
     uint64_t  st_ino;
 };
 
+/* LP64 aarch64 uses one stat layout; the *64 names match glibc. */
+struct stat64 {
+    uint64_t  st_dev;
+    uint64_t       __st_ino;
+    uint32_t        st_mode;
+    uint32_t        st_nlink;
+    uint64_t       st_uid;
+    uint64_t       st_gid;
+    uint64_t  st_rdev;
+    int64_t           st_size;
+    uint64_t  st_blksize;
+    uint64_t  st_blocks;
+    struct timespec st_atim;
+    struct timespec st_mtim;
+    struct timespec st_ctim;
+    uint64_t  st_ino;
+};
+
 #define st_atime st_atim.tv_sec
 #define st_atime_nsec st_atim.tv_nsec
 #define st_mtime st_mtim.tv_sec
@@ -89,6 +107,10 @@ extern int stat(const char* path, struct stat* buf);
 extern int fstat(int fd, struct stat* buf);
 extern int lstat(const char* path, struct stat* buf);
 extern int fstatat(int dirfd, const char* path, struct stat* buf, int flags);
+extern int stat64(const char* path, struct stat64* buf);
+extern int fstat64(int fd, struct stat64* buf);
+extern int lstat64(const char* path, struct stat64* buf);
+extern int fstatat64(int dirfd, const char* path, struct stat64* buf, int flags);
 extern int chmod(const char* path, mode_t mode);
 extern int lchmod(const char* path, mode_t mode);
 extern int fchmod(int fd, mode_t mode);

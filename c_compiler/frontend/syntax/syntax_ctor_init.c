@@ -495,6 +495,11 @@ static TypeRecord* CXXTypedefTypeVisibleFromClass(Struct* owner,
     }
     Symbol* tag = current->tag_symbol;
     Namespace* ns = tag != NULL ? tag->namespace_ : NULL;
+    /* Global classes often leave tag->namespace_ unset; their typedefs live
+     * in the translation-unit namespace. */
+    if (ns == NULL && compiler != NULL) {
+      ns = compiler->global_namespace;
+    }
     while (ns != NULL && found == NULL) {
       Symbol* symbol = NamespaceFindSymbol(ns, &lookup);
       if (symbol != NULL && StorageIs(symbol->storage, STO(typedef)) &&
@@ -503,6 +508,15 @@ static TypeRecord* CXXTypedefTypeVisibleFromClass(Struct* owner,
         break;
       }
       ns = ns->parent;
+    }
+  }
+  /* File-scope typedefs are stored in the global symbol table, not in
+   * compiler->global_namespace. */
+  if (found == NULL) {
+    Symbol* symbol = FindGlobalSymbol(&lookup);
+    if (symbol != NULL && StorageIs(symbol->storage, STO(typedef)) &&
+        symbol->type != NULL) {
+      found = symbol->type;
     }
   }
   StringDestruct(&lookup);
@@ -537,8 +551,43 @@ static TypeRecord* CXXTemplateParameterBaseType(Struct* owner, const char* name,
   Vector* parameters = &origin->type->info.struct_info->template_parameters;
   for (size_t i = 0; i < parameters->length; i++) {
     TemplateParameter* param = parameters->value.p[i];
-    if (param == NULL || param->kind != kTemplateParameterType ||
-        param->name.value == NULL || strcmp(param->name.value, name) != 0) {
+    if (param == NULL || param->name.value == NULL ||
+        strcmp(param->name.value, name) != 0) {
+      continue;
+    }
+    /* `template<template<typename> class Rep, typename S>
+     *  class TimeInstant : public Rep<S> { TimeInstant() : Rep<S>() {} };`
+     * After instantiation the base tag is the bound template, not `Rep`. */
+    if (param->kind == kTemplateParameterTemplate) {
+      if (param->index < 0 || (size_t)param->index >= args->length) {
+        return NULL;
+      }
+      TemplateArgument* arg = args->value.p[param->index];
+      Symbol* templ = arg != NULL ? TemplateArgumentExtraOf(arg)->template_symbol
+                                  : NULL;
+      if (templ == NULL) {
+        return NULL;
+      }
+      for (size_t b = 0; b < owner->bases.length; b++) {
+        CXXBaseSpecifier* base = owner->bases.value.p[b];
+        if (base == NULL || base->type == NULL) {
+          continue;
+        }
+        Symbol* base_origin = base->type->template_origin;
+        if (base_origin == NULL && TypeIsStructOrUnion(base->type) &&
+            base->type->info.struct_info != NULL &&
+            base->type->info.struct_info->tag_symbol != NULL &&
+            base->type->info.struct_info->tag_symbol->type != NULL) {
+          base_origin =
+              base->type->info.struct_info->tag_symbol->type->template_origin;
+        }
+        if (base_origin == templ) {
+          return base->type;
+        }
+      }
+      return NULL;
+    }
+    if (param->kind != kTemplateParameterType) {
       continue;
     }
     if (param->index < 0 || (size_t)param->index >= args->length) {

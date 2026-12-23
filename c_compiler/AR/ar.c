@@ -295,11 +295,47 @@ static bool ReadFileHeaders(ARArchive* archive, FILE* fp) {
     file->mode = (int)ReadInteger(header.mode, sizeof(header.mode));
     file->timestamp = ReadInteger(header.timestamp, sizeof(header.timestamp));
     file->file_offset = ftell(fp);
-    
+    int64_t stored_size = file->size;
+
+    // Darwin stores a long name as "#1/<length>" and places the name in the
+    // first <length> bytes of the member.  The reader stops a header name at
+    // '/', so that spelling arrives here as "#1".
+    if (StringEqual(&file->filename, "#1") && file->size > 0) {
+      int name_len = 0;
+      const char* digits = header.filename;
+      while (*digits != '\0' && *digits != '/') {
+        digits++;
+      }
+      if (*digits == '/') {
+        digits++;
+        while (*digits >= '0' && *digits <= '9') {
+          name_len = name_len * 10 + (*digits - '0');
+          digits++;
+        }
+      }
+      if (name_len > 0 && name_len <= file->size) {
+        char* name = malloc((size_t)name_len + 1);
+        if (name != NULL &&
+            fread(name, 1, (size_t)name_len, fp) == (size_t)name_len) {
+          while (name_len > 0 &&
+                 (name[name_len - 1] == '\0' || name[name_len - 1] == ' ')) {
+            name_len--;
+          }
+          name[name_len] = '\0';
+          StringSet(&file->filename, name);
+          file->file_offset += name_len;
+          file->size -= name_len;
+        }
+        free(name);
+      }
+    }
+
     if (StringEqual(&file->filename, "//")) {
       // Extended filenames file.
       archive->extended_filenames_offset = file->file_offset;
     }
+    // "/" is the System V symbol table.  Darwin uses "__.SYMDEF" and
+    // "__.SYMDEF SORTED", whose contents are not the System V table.
     if (StringEqual(&file->filename, "/")) {
       archive->symbol_table_file = file;
     }
@@ -314,10 +350,10 @@ static bool ReadFileHeaders(ARArchive* archive, FILE* fp) {
     kv.value.p = file;
     MapInsert(&archive->file_offsets, kv);
     
-    // Skip to next file header.
-    // This is 2-byte aligned.
-    int64_t aligned_size = (file->size + 1) & ~1;
-    fseek(fp, aligned_size, SEEK_CUR);
+    // Skip to the next header.  stored_size includes a BSD long name that
+    // was consumed above, and members are 2-byte aligned.
+    int64_t aligned_size = (stored_size + 1) & ~1;
+    fseek(fp, file_start + (int64_t)sizeof(header) + aligned_size, SEEK_SET);
   }
   return true;
 }
@@ -649,6 +685,9 @@ static void PrepareSymbolTable(ARArchiveBuilder* archive) {
 static void PrepareExtendedFilenames(ARArchiveBuilder* archive) {
   for (size_t i = 0; i < archive->files.length; i++) {
     ARFile* file = (ARFile*)archive->files.value.p[i];
+    if (file->deleted) {
+      continue;
+    }
     if (file->filename.length > 15) {
       // Need extended name.
       file->extended_filename_offset = archive->next_long_filename_offset;
@@ -725,9 +764,13 @@ bool ARArchiveBuilderWrite(ARArchiveBuilder* archive) {
     offset += Align2(sizeof(ARFileHeader) + archive->next_long_filename_offset);
   }
   
-  // Calculate the file offsets.
+  // Calculate the file offsets.  Deleted members are omitted from the
+  // archive, so they must not consume space in the planned offsets.
   for (size_t i = 0; i < archive->files.length; i++) {
     ARFile* file = (ARFile*)archive->files.value.p[i];
+    if (file->deleted) {
+      continue;
+    }
     file->file_offset = offset;
     offset += Align2(file->size + sizeof(ARFileHeader));
   }

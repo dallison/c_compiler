@@ -539,8 +539,19 @@ static IRNode* Int128ObjectAddress(Generator* gen, IRNode* value,
 // emitted between its computation and the return (the scope-exit destructors),
 // which the register allocator does not otherwise keep live across the
 // `result` opcode.  Reload the value with GeneratorReloadSpilledValue.
+// An array expression is represented by its address.  Spilling that value
+// stores a pointer, so the temporary is the decayed pointer type.  A flexible
+// array member has size 0 and cannot be the temporary's object type.
+static TypeRecord* SpillValueType(TypeRecord* type) {
+  if (type != NULL && TypeIsArray(type) && type->next != NULL) {
+    return NewPointerTo(kQualPlain, type->next);
+  }
+  return type;
+}
+
 IRNode* GeneratorSpillValueToTemp(Generator* gen, IRNode* value,
                                   TypeRecord* type) {
+  type = SpillValueType(type);
   Symbol* tmp = SyntaxNewTemporary(gen->syntax, type);
   // The spill is explicitly addressed below and must remain stack-backed.
   // Register variables do not have an address the target can reload through.
@@ -562,6 +573,7 @@ IRNode* GeneratorSpillValueToTemp(Generator* gen, IRNode* value,
 
 IRNode* GeneratorReloadSpilledValue(Generator* gen, IRNode* addr,
                                     TypeRecord* type) {
+  type = SpillValueType(type);
   assert(addr->opcode == IR_OP(addressof));
   IRNode* reload_addr =
       IRSetType(GeneratorEmit(
@@ -7049,17 +7061,32 @@ static IRNode* GenerateConditionalExpression(Generator* gen,
     merge_var = GeneratorGetVariable(gen, merge_symbol);
   }
 
-  // Evaluate condition.
-  IRNode* cond = GenerateExpression(gen, node->left);
-  
+  // GNU `cond ?: alt` evaluates cond once.  The true arm is a clone used only
+  // for analysis; the runtime value is the condition evaluated here.
+  bool gnu_omitted_middle =
+      (colon->base.flags & kASTCompilerGeneratedGoto) != 0;
+  IRNode* left = NULL;
+  IRNode* cond = NULL;
+  if (gnu_omitted_middle) {
+    if (need_address) {
+      colon->left->flags |= kASTNeedAddress;
+    }
+    left = GenerateExpression(gen, colon->left);
+    cond = GenerateBooleanValue(gen, left);
+  } else {
+    cond = GenerateExpression(gen, node->left);
+  }
+
   // Branch to false label.
   GeneratorEmit(gen, NewIR2(IR_OP(bfalse), cond, false_label));
 
   // Generate true branch.
-  if (need_address) {
-    colon->left->flags |= kASTNeedAddress;
+  if (!gnu_omitted_middle) {
+    if (need_address) {
+      colon->left->flags |= kASTNeedAddress;
+    }
+    left = GenerateExpression(gen, colon->left);
   }
-  IRNode* left = GenerateExpression(gen, colon->left);
   if (value_is_used && !direct_struct_destination &&
       colon->left->op != AST_OP(throw)) {
     if (use_ir_tmp) {

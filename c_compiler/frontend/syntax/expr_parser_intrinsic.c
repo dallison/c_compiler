@@ -36,6 +36,7 @@ static struct Intrinsic {
   int num_args;
 } intrinsics[] = {
     {"__atomic_add_fetch", AST_OP(builtin_atomic_add_fetch), 3},
+    {"__atomic_compare_exchange", AST_OP(builtin_atomic_compare_exchange_n), 6},
     {"__atomic_compare_exchange_n", AST_OP(builtin_atomic_compare_exchange_n), 6},
     {"__atomic_exchange_n", AST_OP(builtin_atomic_exchange), 3},
     {"__atomic_fetch_add", AST_OP(builtin_atomic_fetch_add), 3},
@@ -43,8 +44,10 @@ static struct Intrinsic {
     {"__atomic_fetch_or", AST_OP(builtin_atomic_fetch_or), 3},
     {"__atomic_fetch_sub", AST_OP(builtin_atomic_fetch_sub), 3},
     {"__atomic_fetch_xor", AST_OP(builtin_atomic_fetch_xor), 3},
+    {"__atomic_load", AST_OP(builtin_atomic_load), 3},
     {"__atomic_load_n", AST_OP(builtin_atomic_load), 2},
     {"__atomic_signal_fence", AST_OP(builtin_atomic_fence), 1},
+    {"__atomic_store", AST_OP(builtin_atomic_store), 3},
     {"__atomic_store_n", AST_OP(builtin_atomic_store), 3},
     {"__atomic_sub_fetch", AST_OP(builtin_atomic_sub_fetch), 3},
     {"__atomic_thread_fence", AST_OP(builtin_atomic_fence), 1},
@@ -681,6 +684,41 @@ ASTNode* VarargsIntrinsic(Syntax* syntax, ASTNode* left,
           "Wrong number of args for builtin; expected %d, got %zd",
           intrinsic->num_args, actuals->length);
       }
+    }
+    // GCC's pointer forms: `__atomic_load(ptr, ret, order)` writes `*ret`,
+    // `__atomic_store(ptr, val, order)` reads `*val`, and
+    // `__atomic_compare_exchange` takes a pointer to the desired value.
+    if (valid_arity && strcmp(name, "__atomic_load") == 0) {
+      SourceLocation location = syntax->lex->current_token_location;
+      ASTNode* ptr = actuals->value.p[0];
+      ASTNode* ret = actuals->value.p[1];
+      ASTNode* order = actuals->value.p[2];
+      Vector* load_args = NewVector();
+      VectorAppend(load_args, ptr);
+      VectorAppend(load_args, order);
+      Symbol* load_sym =
+          NewSymbol("__atomic_load_n",
+                    NewTypeRecordWithSize(kTypeInt, kQualPlain), STO(implicit));
+      load_sym->flags.invented = true;
+      ASTNode* load = NewVectorASTNode(
+          AST_OP(builtin_atomic_load), NULL, location,
+          NewIdentifierASTNode(load_sym, location), load_args);
+      ASTNode* dest =
+          NewUnaryASTNode(AST_OP(contents), NULL, location, ret);
+      actuals->length = 0;
+      VectorDelete(actuals);
+      ASTNodeDelete(left);
+      return NewBinaryASTNode(AST_OP(assign), NULL, location, dest, load);
+    }
+    if (valid_arity && strcmp(name, "__atomic_store") == 0) {
+      ASTNode* value = actuals->value.p[1];
+      actuals->value.p[1] = NewUnaryASTNode(
+          AST_OP(contents), NULL, syntax->lex->current_token_location, value);
+    }
+    if (valid_arity && strcmp(name, "__atomic_compare_exchange") == 0) {
+      ASTNode* desired = actuals->value.p[2];
+      actuals->value.p[2] = NewUnaryASTNode(
+          AST_OP(contents), NULL, syntax->lex->current_token_location, desired);
     }
     return NewVectorASTNode(intrinsic->opcode, NULL,
                             syntax->lex->current_token_location, left, actuals);

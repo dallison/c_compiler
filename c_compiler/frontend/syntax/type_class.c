@@ -911,6 +911,16 @@ static Symbol* ParseStructBody(TypeParser* parser, String* tag_name,
   if (str->lexical_parent == NULL && saved_member_owner != NULL) {
     str->lexical_parent = saved_member_owner;
   }
+  // An out-of-line member body parses with `cxx_member_owner` unset, so a
+  // local class defined there would otherwise have no enclosing class.
+  // Nested lookup (`ContainerPtr` in `G1CardSet::num_containers`) walks
+  // `lexical_parent` from the local class and must reach that member's class.
+  if (str->lexical_parent == NULL && str->access_enclosing_function != NULL &&
+      str->access_enclosing_function->type != NULL &&
+      TypeIsFunction(str->access_enclosing_function->type)) {
+    str->lexical_parent = str->access_enclosing_function->type->info.function
+                              .cxx_member_owner;
+  }
   // A specialization of a member class template is a member of the primary's
   // class, with its access, even when defined at namespace scope
   // (`template <> struct Outer::Inner<int> { ... };`).
@@ -1216,6 +1226,21 @@ Symbol* TypeParserParseStruct(TypeParser* parser, bool is_union, bool is_class) 
       if (head->lexical_parent == NULL && saved_base_member_owner != NULL) {
         head->lexical_parent = saved_base_member_owner;
       }
+      parser->cxx_member_owner = head;
+      parser->syntax->cxx_class_head = head;
+    }
+  } else if (has_qualified_tag && LexLookingAt(parser->lex, TOK(colon))) {
+    // `class Atomic::PlatformBitops : public PrefetchBitopsUsingCmpxchg`
+    // looks up the base in Atomic, not at namespace scope.
+    Symbol* resolved =
+        SyntaxFindQualifiedSymbol(parser->syntax, &qualified_tag);
+    if (resolved == NULL) {
+      resolved = SyntaxFindQualifiedTag(parser->syntax, &qualified_tag);
+    }
+    if (resolved != NULL && resolved->type != NULL &&
+        TypeIsStructOrUnion(resolved->type) &&
+        resolved->type->info.struct_info != NULL) {
+      Struct* head = resolved->type->info.struct_info;
       parser->cxx_member_owner = head;
       parser->syntax->cxx_class_head = head;
     }

@@ -66,7 +66,7 @@ int thrd_detach(thrd_t thr);
 int thrd_join(thrd_t thr, int* res);
 thrd_t thrd_current(void);
 int thrd_equal(thrd_t a, thrd_t b);
-void thrd_exit(int res);
+void __attribute__((noreturn)) thrd_exit(int res);
 int thrd_sleep(const struct timespec* duration, struct timespec* remaining);
 void thrd_yield(void);
 

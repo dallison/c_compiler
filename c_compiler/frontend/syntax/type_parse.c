@@ -1146,6 +1146,18 @@ static Symbol* FindCurrentClassNestedType(TypeParser* parser, String* name) {
          SymbolIsTagSymbol(member->symbol))) {
       return member->symbol;
     }
+    // A data member may hide a nested type of the same name
+    // (`union U { ... } U;`).  Type lookup still finds the nested type.
+    if (member != NULL && !StructMemberIsNestedType(member)) {
+      for (size_t i = 0; i < owner->members.length; i++) {
+        StructMember* candidate = owner->members.value.p[i];
+        if (StructMemberIsNestedType(candidate) &&
+            candidate->symbol != NULL &&
+            StringEqual(&candidate->symbol->name, name->value)) {
+          return candidate->symbol;
+        }
+      }
+    }
     if (member != NULL && member->symbol != NULL &&
         (!member->is_member_function ||
          !TypeIsFunction(member->symbol->type) ||
@@ -1883,6 +1895,25 @@ static bool CTypeofOperandIsBitField(ASTNode* expr) {
   return member != NULL && member->bit_size != 0;
 }
 
+// `typeof` names a type, not a definition.  Copying a defined function's
+// type would otherwise keep that function's body, and a later declarator
+// with a different name would emit the original function a second time.
+static void DropCopiedFunctionDefinition(TypeRecord* type) {
+  for (TypeRecord* t = type; t != NULL; t = t->next) {
+    if (!TypeIsFunction(t)) {
+      continue;
+    }
+    t->info.function.body = NULL;
+    t->info.function.symbol = NULL;
+    t->info.function.definition = false;
+    t->info.function.body_analyzed = false;
+    t->info.function.native_code_emitted = false;
+    t->info.function.body_had_parse_errors = false;
+    t->info.function.has_been_inlined = false;
+    t->info.function.references_marked = false;
+  }
+}
+
 static TypeRecord* ParseCTypeofSpecifier(TypeParser* parser, bool unqualified) {
   Lex* lex = parser->lex;
   LexNextToken(lex);
@@ -1923,6 +1954,7 @@ static TypeRecord* ParseCTypeofSpecifier(TypeParser* parser, bool unqualified) {
   if (result == NULL) {
     result = NewTypeRecordWithSize(kTypeInt | kTypeUnknown, kQualPlain);
   }
+  DropCopiedFunctionDefinition(result);
   if (unqualified) {
     SetQualifiers(result,
                   GetQualifiers(result) & ~(kQualConst | kQualVolatile |
@@ -3920,6 +3952,18 @@ static void ValidateCAtomicDeclarator(TypeParser* parser, TypeRecord* type) {
   }
 }
 
+// True when `owner` is `cls` or a class nested inside `cls`.  An out-of-line
+// definition of `Table<T>::Node::next` names `typename Table<T>::Node`, whose
+// origin is `Table`, while the member owner is the nested `Node`.
+static bool StructIsOrNestedIn(Struct* owner, Struct* cls) {
+  for (Struct* scope = owner; scope != NULL; scope = scope->lexical_parent) {
+    if (scope == cls) {
+      return true;
+    }
+  }
+  return false;
+}
+
 // `typename Class<T>::alias` as the return type of `Class<T>::member` is the
 // current instantiation.  The in-class declaration already used the alias's
 // real type, including when that type still names a template parameter.
@@ -3928,12 +3972,14 @@ static void ValidateCAtomicDeclarator(TypeParser* parser, TypeRecord* type) {
 // `typename Other<T>::type` stays dependent so it does not collapse into `T`.
 // A member of a partial specialization (`typename P<T*>::size_type
 // P<T*>::npos`) names that specialization by its pattern arguments.
+// Nested members of the current instantiation (`Table<T>::Node::next`) are
+// included: the nested class is in the enclosing template's scope.
 static bool NamesMemberOwner(TypeRecord* type, Struct* owner) {
   Struct* origin = type->template_origin->type->info.struct_info;
   if (origin == NULL) {
     return false;
   }
-  if (origin == owner) {
+  if (StructIsOrNestedIn(owner, origin)) {
     return TemplateArgumentsAreIdentity(type->template_arguments,
                                         type->template_origin);
   }
@@ -3943,12 +3989,55 @@ static bool NamesMemberOwner(TypeRecord* type, Struct* owner) {
     if (partial != NULL && partial->tag_symbol != NULL &&
         partial->tag_symbol->type != NULL &&
         TypeIsStructOrUnion(partial->tag_symbol->type) &&
-        partial->tag_symbol->type->info.struct_info == owner) {
+        StructIsOrNestedIn(owner,
+                           partial->tag_symbol->type->info.struct_info)) {
       return TemplateArgumentPatternVectorEqual(type->template_arguments,
                                                 &partial->pattern_arguments);
     }
   }
   return false;
+}
+
+// Class whose members `typename Origin<Args>::name` should be looked up on
+// for an out-of-line definition owned by `owner`.  Nested definitions look
+// on the enclosing origin (or partial specialization), not on the nested
+// class, because `Node` is a member of `Table`, not of `Node`.
+static Struct* OutOfLineDependentMemberLookupClass(TypeRecord* type,
+                                                   Struct* owner) {
+  if (type == NULL || owner == NULL || type->template_origin == NULL ||
+      type->template_origin->type == NULL ||
+      !TypeIsStructOrUnion(type->template_origin->type)) {
+    return owner;
+  }
+  Struct* origin = type->template_origin->type->info.struct_info;
+  if (origin != NULL && StructIsOrNestedIn(owner, origin) &&
+      TemplateArgumentsAreIdentity(type->template_arguments,
+                                   type->template_origin)) {
+    return origin;
+  }
+  if (origin != NULL) {
+    for (size_t i = 0; i < origin->partial_specializations.length; i++) {
+      ClassTemplatePartialSpecialization* partial =
+          origin->partial_specializations.value.p[i];
+      if (partial != NULL && partial->tag_symbol != NULL &&
+          partial->tag_symbol->type != NULL &&
+          TypeIsStructOrUnion(partial->tag_symbol->type) &&
+          StructIsOrNestedIn(owner,
+                             partial->tag_symbol->type->info.struct_info) &&
+          TemplateArgumentPatternVectorEqual(type->template_arguments,
+                                             &partial->pattern_arguments)) {
+        return partial->tag_symbol->type->info.struct_info;
+      }
+    }
+  }
+  return owner;
+}
+
+static bool OutOfLineDependentMemberIsType(StructMember* member) {
+  return member != NULL && member->symbol != NULL &&
+         member->symbol->type != NULL &&
+         (StorageIs(member->symbol->storage, STO(typedef)) ||
+          SymbolIsTagSymbol(member->symbol));
 }
 
 static void ResolveOutOfLineDependentReturnType(TypeParser* parser) {
@@ -3960,11 +4049,11 @@ static void ResolveOutOfLineDependentReturnType(TypeParser* parser) {
       !NamesMemberOwner(type, parser->cxx_member_owner)) {
     return;
   }
+  Struct* lookup = OutOfLineDependentMemberLookupClass(
+      type, parser->cxx_member_owner);
   StructMember* member = FindStructMember(
-      parser->cxx_member_owner, TypeDependentOf(type)->dependent_member_name);
-  if (member == NULL || member->symbol == NULL ||
-      member->symbol->type == NULL ||
-      !StorageIs(member->symbol->storage, STO(typedef))) {
+      lookup, TypeDependentOf(type)->dependent_member_name);
+  if (!OutOfLineDependentMemberIsType(member)) {
     return;
   }
   Qualifiers preserved = GetQualifiers(parser->base_type) &

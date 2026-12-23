@@ -63,7 +63,8 @@ static bool VectorContainsPointer(Vector* vec, void* value);
 static void ADLAddAssociatedNamespaceClosure(Vector* namespaces, Namespace* ns);
 static TypeRecord* ADLCanonicalType(TypeRecord* type);
 static void ADLCollectNamespacesForType(TypeRecord* type, Vector* namespaces, int depth);
-static void AddCollectedFunctionSymbols(Vector* candidates, Vector* functions);
+static void AddCollectedFunctionSymbols(Vector* candidates, Vector* functions,
+                                        bool ignore_using_directives);
 static const char* IncDecOperatorFunctionName(ASTOpcode op);
 static bool IsPostIncDec(ASTOpcode op);
 static ASTNode* NewPostfixDummyArgument(SourceLocation location);
@@ -1227,11 +1228,47 @@ void AddFunctionOverloadCandidates(Vector* candidates, Symbol* first) {
   }
 }
 
+// Using-directive aliases are visible to ordinary lookup and invisible to
+// argument-dependent lookup ([basic.lookup.argdep]).
+static bool SkipUsingDirectiveAlias(Symbol* symbol, bool ignore_using_directives) {
+  return ignore_using_directives && symbol != NULL &&
+         symbol->flags.is_using_directive;
+}
+
+// Walk an overload chain, optionally omitting `using namespace` aliases.
+static void AddFunctionOverloadCandidatesFiltered(Vector* candidates,
+                                                  Symbol* first,
+                                                  bool ignore_using_directives) {
+  if (SkipUsingDirectiveAlias(first, ignore_using_directives)) {
+    first = first->overload_next;
+  }
+  if (!ignore_using_directives) {
+    AddFunctionOverloadCandidates(candidates, first);
+    return;
+  }
+  for (Symbol* candidate = first; candidate != NULL;
+       candidate = candidate->overload_next) {
+    if (SkipUsingDirectiveAlias(candidate, true)) {
+      continue;
+    }
+    Symbol* effective = FollowUsingAliasForADL(candidate);
+    if (effective != NULL && effective->type != NULL &&
+        TypeIsFunction(effective->type) &&
+        !VectorContainsPointer(candidates, effective)) {
+      VectorAppend(candidates, effective);
+    }
+  }
+}
+
 // Contract: Merges `functions` into overload `candidates` with alias resolution;
 // no AST changes.
-static void AddCollectedFunctionSymbols(Vector* candidates, Vector* functions) {
+static void AddCollectedFunctionSymbols(Vector* candidates, Vector* functions,
+                                        bool ignore_using_directives) {
   for (size_t i = 0; i < functions->length; i++) {
     Symbol* sym = (Symbol*)functions->value.p[i];
+    if (SkipUsingDirectiveAlias(sym, ignore_using_directives)) {
+      continue;
+    }
     Symbol* effective = FollowUsingAliasForADL(sym);
     if (effective != NULL && effective->type != NULL &&
         TypeIsFunction(effective->type) &&
@@ -1242,20 +1279,28 @@ static void AddCollectedFunctionSymbols(Vector* candidates, Vector* functions) {
 }
 
 // Contract: Populates `candidates` from namespace/global lookup; read-only on AST.
-void AddNamedFunctionCandidates(String* name, Namespace* ns,
-                                       Vector* candidates) {
+static void AddNamedFunctionCandidatesFiltered(String* name, Namespace* ns,
+                                               Vector* candidates,
+                                               bool ignore_using_directives) {
   Vector functions;
   VectorInit(&functions);
   if (ns == NULL || ns == compiler->global_namespace) {
     NamespaceCollectFunctionSymbolsInInlineSet(compiler->global_namespace, name,
                                                &functions);
-    AddCollectedFunctionSymbols(candidates, &functions);
-    AddFunctionOverloadCandidates(candidates, FindGlobalSymbol(name));
+    AddCollectedFunctionSymbols(candidates, &functions, ignore_using_directives);
+    AddFunctionOverloadCandidatesFiltered(candidates, FindGlobalSymbol(name),
+                                          ignore_using_directives);
   } else {
     NamespaceCollectFunctionSymbolsInInlineSet(ns, name, &functions);
-    AddCollectedFunctionSymbols(candidates, &functions);
+    AddCollectedFunctionSymbols(candidates, &functions, ignore_using_directives);
   }
   VectorDestruct(&functions);
+}
+
+void AddNamedFunctionCandidates(String* name, Namespace* ns,
+                                       Vector* candidates) {
+  AddNamedFunctionCandidatesFiltered(name, ns, candidates,
+                                     /*ignore_using_directives=*/false);
 }
 
 // Contract: ADL namespace discovery from argument types, then named lookup;
@@ -1274,7 +1319,8 @@ void AddADLFunctionCandidates(String* name, Vector* actuals,
     }
   }
   for (size_t i = 0; i < namespaces.length; i++) {
-    AddNamedFunctionCandidates(name, namespaces.value.p[i], candidates);
+    AddNamedFunctionCandidatesFiltered(name, namespaces.value.p[i], candidates,
+                                       /*ignore_using_directives=*/true);
   }
   VectorDestruct(&namespaces);
 }
@@ -1309,7 +1355,18 @@ ASTNode* TryAnalyzeOverloadedUnaryOperator(UnaryASTNode* node) {
 
   StructMember* member =
       FindStructMemberByName(node->sub->type->info.struct_info, op_name);
-  if (member != NULL && member->is_member_function) {
+  bool has_unary_member = false;
+  for (StructMember* candidate = member; candidate != NULL;
+       candidate = candidate->overload_next) {
+    if (candidate->is_member_function && candidate->symbol != NULL &&
+        candidate->symbol->type != NULL &&
+        TypeIsFunction(candidate->symbol->type) &&
+        candidate->symbol->type->info.function.prototype.length == 1) {
+      has_unary_member = true;
+      break;
+    }
+  }
+  if (has_unary_member) {
     ASTNode* receiver = ASTNodeMove(node->sub);
     ASTNode* call = NewOperatorMemberCall(receiver, op_name, NULL,
                                           node->base.location);
@@ -1324,7 +1381,8 @@ ASTNode* TryAnalyzeOverloadedUnaryOperator(UnaryASTNode* node) {
   Symbol* function = ResolveFreeFunctionWithADL(&name, &actuals,
                                                 /*diagnose_ambiguous=*/true);
   VectorDestruct(&actuals);
-  if (function != NULL && TypeIsFunction(function->type)) {
+  if (function != NULL && TypeIsFunction(function->type) &&
+      function->type->info.function.prototype.length == 1) {
     ASTNode* actual = ASTNodeMove(node->sub);
     ASTNode* call = NewOperatorFreeCall(function, actual, NULL,
                                         node->base.location);
@@ -1721,16 +1779,33 @@ ASTNode* TryAnalyzeOverloadedBinaryOperator(BinaryASTNode* node) {
               TypeIsFunction(compiler->current_function)
           ? compiler->current_function->info.function.symbol
           : NULL;
+  // Trailing-return `decltype(b | 1)` is analyzed before the member body, so
+  // `current_function` may still be unset.  Ordinary members of a class
+  // template are also not marked `is_template`.  Instantiated functions carry
+  // `template_arguments` and must resolve the operator for real.
+  bool instantiated_function =
+      compiler->current_function != NULL &&
+      TypeIsFunction(compiler->current_function) &&
+      compiler->current_function->template_arguments != NULL;
   bool template_pattern =
-      current_symbol != NULL && current_symbol->flags.is_template &&
-      compiler->current_function->template_arguments == NULL;
+      !instantiated_function &&
+      ((current_symbol != NULL && current_symbol->flags.is_template) ||
+       compiler->syntax.parsing_template_declaration ||
+       compiler->syntax.current_template_parameter_count > 0 ||
+       (compiler->syntax.cxx_class_head != NULL &&
+        compiler->syntax.cxx_class_head->is_template));
   bool dependent_class_operand =
       (left_class != NULL && left_class->info.struct_info != NULL &&
        left_class->info.struct_info->is_template) ||
       (right_class != NULL && right_class->info.struct_info != NULL &&
        right_class->info.struct_info->is_template);
+  bool class_operand =
+      (node->left->type != NULL && TypeIsStructOrUnion(node->left->type)) ||
+      (node->right->type != NULL && TypeIsStructOrUnion(node->right->type));
   if (template_pattern &&
-      (dependent_class_operand ||
+      (dependent_class_operand || class_operand ||
+       TypeContainsTemplateParameter(node->left->type) ||
+       TypeContainsTemplateParameter(node->right->type) ||
        ExpressionIsTemplateDependent(node->left) ||
        ExpressionIsTemplateDependent(node->right))) {
     // Built-in comma yields the right operand even when the left is a
@@ -1819,6 +1894,29 @@ ASTNode* TryAnalyzeOverloadedBinaryOperator(BinaryASTNode* node) {
   // member call: the existing member-overload machinery either performs the call
   // or emits a precise diagnostic (including for an ambiguous member set).
   if (member_present) {
+    if (!member_viable && !member_ambiguous &&
+        node->base.op != AST_OP(assign)) {
+      if (CXXOperandCanConvertToScalar(node->left) &&
+          CXXOperandCanConvertToScalar(node->right)) {
+        return NULL;
+      }
+      ASTOpcode op = node->base.op;
+      if ((node->base.flags & kASTReversedComparison) == 0) {
+        if ((op == AST_OP(equal) || op == AST_OP(noteq)) &&
+            BinaryOperatorViableForOperands(node->right, node->left,
+                                            "operator==")) {
+          return NULL;
+        }
+        if ((op == AST_OP(less) || op == AST_OP(lesseq) ||
+             op == AST_OP(greater) || op == AST_OP(greatereq)) &&
+            (BinaryOperatorViableForOperands(node->left, node->right,
+                                             "operator<=>") ||
+             BinaryOperatorViableForOperands(node->right, node->left,
+                                             "operator<=>"))) {
+          return NULL;
+        }
+      }
+    }
     return BuildMemberOperatorCall(node, op_name);
   }
   return NULL;
@@ -2672,17 +2770,25 @@ static bool AnalyzeComparisonOperatorFinishNullptrTComparison(
 // decay, diagnostics, numeric conversions, logical result type.
 static ASTNode* AnalyzeComparisonOperatorFinishScalarComparison(
     BinaryASTNode* node) {
-  // A function designator compared with a null pointer constant (`f != 0`)
-  // decays to a function pointer.
+  // A function designator decays to a function pointer in a comparison
+  // (`f != 0`, `*fp == f`, `fp == f`).  sizeof, _Alignof, and unary & are
+  // the only contexts that keep the function type.
   for (int child = 0; child < 2; child++) {
     ASTNode* operand = child == 0 ? node->left : node->right;
-    ASTNode* other = child == 0 ? node->right : node->left;
-    if (operand != NULL && other != NULL && TypeIsFunction(operand->type) &&
-        IsNullPointer(other)) {
+    if (operand != NULL && TypeIsFunction(operand->type)) {
       SourceLocation location = operand->location;
       ASTNode* address =
           NewAnalyzedBuiltinAddressOf(ASTNodeMove(operand), location);
       ASTNodeReplaceChild((ASTNode*)node, child, address, false);
+      operand = child == 0 ? node->left : node->right;
+    }
+    /* Array-to-pointer decay so `"" != nullptr` compares pointers. */
+    if (operand != NULL && TypeIsArray(operand->type) &&
+        operand->type->next != NULL) {
+      TypeRecord* ptr =
+          NewPointerTo(kQualPlain, TypeRecordCopy(operand->type->next));
+      operand->flags |= kASTNeedAddress;
+      ASTNodeSetType(operand, ptr);
     }
   }
   SemanticCheckScalarType(node->left);
@@ -3319,6 +3425,18 @@ static bool AnalyzeConditionalExpressionPhaseMemberPointerAndMixedPointer(
 // complex cast wrappers, and propagation of colon type/category to `node`.
 static void AnalyzeConditionalExpressionPhaseUsualArithmetic(
     BinaryASTNode* node, BinaryASTNode* colon) {
+  if (CompilerIsCXX() &&
+      (TypeIsStructOrUnion(colon->left->type) ||
+       TypeIsStructOrUnion(colon->right->type)) &&
+      CXXOperandCanConvertToScalar(colon->left) &&
+      CXXOperandCanConvertToScalar(colon->right)) {
+    if (TypeIsStructOrUnion(colon->left->type)) {
+      SemanticCheckScalarType(colon->left);
+    }
+    if (TypeIsStructOrUnion(colon->right->type)) {
+      SemanticCheckScalarType(colon->right);
+    }
+  }
   // ISO C 6.5.15p5 always applies usual arithmetic conversions (including
   // integer promotions) to arithmetic conditional arms.  In C++ [expr.cond]/7,
   // operands of the same cv-unqualified type keep that type without promoting

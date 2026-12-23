@@ -12,3 +12,7 @@ long lseek(int fd, fpos_t pos, int whence) {
 #endif
   return result;
 }
+
+long lseek64(int fd, fpos_t pos, int whence) {
+  return lseek(fd, pos, whence);
+}

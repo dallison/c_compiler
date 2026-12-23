@@ -469,6 +469,8 @@ static void MatchOutOfLineMemberDefinition(TypeParser* parser,
        matching_member == NULL && candidate != NULL;
        candidate = candidate->overload_next) {
     if (candidate->symbol != NULL && candidate->symbol->type != NULL &&
+        FunctionHasImplicitThisParameter(candidate->symbol->type) ==
+            FunctionHasImplicitThisParameter(sym->type) &&
         TypeEqual(candidate->symbol->type, sym->type)) {
       matching_member = candidate;
     }
@@ -530,6 +532,11 @@ static void CheckExternalRedefinition(TypeParser* parser,
       !TemplateArgumentVectorEqual(
           old_sym->type->template_arguments,
           sym->type->template_arguments);
+  bool owner_is_class_template_instantiation =
+      parser->cxx_member_owner != NULL &&
+      parser->cxx_member_owner->tag_symbol != NULL &&
+      parser->cxx_member_owner->tag_symbol->type != NULL &&
+      parser->cxx_member_owner->tag_symbol->type->template_origin != NULL;
   bool ool_explicit_specialization_definition =
       syntax->parsing_template_specialization &&
       parser->cxx_member_definition != NULL &&
@@ -542,7 +549,11 @@ static void CheckExternalRedefinition(TypeParser* parser,
             old_sym->type->template_arguments,
             sym->type->template_arguments)) ||
        (old_sym->flags.is_explicit_specialization &&
-        old_sym->type->info.function.body == NULL));
+        old_sym->type->info.function.body == NULL) ||
+       // `template<> template<typename T> T C<8>::operator()(...)` replaces
+       // the body cloned from the primary class template.
+       (owner_is_class_template_instantiation &&
+        !old_sym->flags.is_explicit_specialization));
   if (distinct_member_specialization) {
     d->old_sym = NULL;
   } else if (ool_explicit_specialization_definition) {
@@ -550,6 +561,7 @@ static void CheckExternalRedefinition(TypeParser* parser,
     // the explicit specialization declaration.  The out-of-line
     // definition in a .cc file is authoritative.
     old_sym->flags.is_defined = false;
+    old_sym->flags.is_explicit_specialization = true;
     old_sym->type->info.function.definition = false;
     if (old_sym->type->info.function.body != NULL) {
       ASTNodeDelete(old_sym->type->info.function.body);
@@ -680,9 +692,10 @@ static void ResolveExternalDeclarator(TypeParser* parser,
     sym->storage = STO(static);
   }
   if (parser->cxx_member_definition != NULL &&
-      syntax->parsing_template_specialization) {
+      syntax->parsing_template_specialization &&
+      !syntax->parsing_template_declaration) {
     MatchExplicitMemberSpecialization(parser, d);
-  } else {
+  } else if (parser->cxx_member_definition == NULL) {
     MarkFunctionTemplateSpecialization(syntax, sym, d->old_sym);
   }
   if (CompilerIsCXX() && parser->cxx_member_definition == NULL &&
@@ -696,7 +709,8 @@ static void ResolveExternalDeclarator(TypeParser* parser,
     AddExternalFunctionOverload(parser, d);
   }
   if (parser->cxx_member_definition != NULL &&
-      !syntax->parsing_template_specialization) {
+      (!syntax->parsing_template_specialization ||
+       syntax->parsing_template_declaration)) {
     MatchOutOfLineMemberDefinition(parser, d);
   }
   // Capture whether the in-class declaration already defined this static
@@ -832,6 +846,59 @@ static void MergeDeclaratorIntoPrevious(Syntax* syntax, Symbol* sym,
       SymbolSetAsmNameCString(old_sym, SymbolAsmName(sym));
     } else if (SymbolHasAsmName(old_sym)) {
       SymbolSetAsmNameCString(sym, SymbolAsmName(old_sym));
+    }
+    // Visibility on a prototype must reach the definition.  Expat declares
+    // XMLPARSEAPI functions with visibility("default") and then defines them
+    // without repeating the attribute.
+    Attribute* visibility =
+        AttributeListFind(SymbolAttributes(sym), "visibility");
+    if (visibility != NULL &&
+        !AttributeListHas(SymbolAttributes(old_sym), "visibility")) {
+      SymbolAddAttribute(old_sym, AttributeClone(visibility));
+    }
+    visibility = AttributeListFind(SymbolAttributes(old_sym), "visibility");
+    if (visibility != NULL &&
+        !AttributeListHas(SymbolAttributes(sym), "visibility")) {
+      SymbolAddAttribute(sym, AttributeClone(visibility));
+    }
+    // Fontconfig attaches `alias` on a redeclaration of the public name.
+    Attribute* alias = AttributeListFind(SymbolAttributes(sym), "alias");
+    if (alias != NULL &&
+        !AttributeListHas(SymbolAttributes(old_sym), "alias")) {
+      SymbolAddAttribute(old_sym, AttributeClone(alias));
+    }
+    alias = AttributeListFind(SymbolAttributes(old_sym), "alias");
+    if (alias != NULL && !AttributeListHas(SymbolAttributes(sym), "alias")) {
+      SymbolAddAttribute(sym, AttributeClone(alias));
+    }
+    // A version can be attached to either the definition or a later
+    // redeclaration.  The emitter reads the definition symbol.
+    Attribute* symver = AttributeListFind(SymbolAttributes(sym), "symver");
+    if (symver != NULL &&
+        !AttributeListHas(SymbolAttributes(old_sym), "symver")) {
+      SymbolAddAttribute(old_sym, AttributeClone(symver));
+    }
+    symver = AttributeListFind(SymbolAttributes(old_sym), "symver");
+    if (symver != NULL && !AttributeListHas(SymbolAttributes(sym), "symver")) {
+      SymbolAddAttribute(sym, AttributeClone(symver));
+    }
+    // A prototype stays in the symbol table and the definition is a separate
+    // symbol.  A version written after the body lands on the table symbol, so
+    // copy it onto the definition the emitter actually reads.
+    if (TypeIsFunction(old_sym->type) && old_sym->value.func_defn != NULL &&
+        old_sym->value.func_defn != old_sym &&
+        old_sym->value.func_defn != sym) {
+      Symbol* defn = old_sym->value.func_defn;
+      symver = AttributeListFind(SymbolAttributes(old_sym), "symver");
+      if (symver != NULL &&
+          !AttributeListHas(SymbolAttributes(defn), "symver")) {
+        SymbolAddAttribute(defn, AttributeClone(symver));
+      }
+      visibility = AttributeListFind(SymbolAttributes(old_sym), "visibility");
+      if (visibility != NULL &&
+          !AttributeListHas(SymbolAttributes(defn), "visibility")) {
+        SymbolAddAttribute(defn, AttributeClone(visibility));
+      }
     }
   }
   if (TypeIsFunction(sym->type)) {

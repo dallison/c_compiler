@@ -747,6 +747,13 @@ static bool DesignatesStaticObject(ASTNode* expr) {
     case AST_OP(contents):
       return ASTNodeGetShape(expr) == kASTShapeUnary &&
              HasStaticAddress(((UnaryASTNode*)expr)->sub);
+    case AST_OP(call):
+    case AST_OP(inline_call):
+      // A call that returns a reference is an lvalue.  Static emission
+      // resolves `&Mapping::tagset()` to the referred-to static object.
+      return expr->value_category == kValueCategoryLvalue;
+    case AST_OP(cast):
+      return DesignatesStaticObject(((CastASTNode*)expr)->expr);
     default:
       return false;
   }

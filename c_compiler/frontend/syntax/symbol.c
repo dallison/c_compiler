@@ -309,6 +309,7 @@ void SymbolInit(Symbol* sym, const char* name, struct TypeRecord* type,
   sym->flags.is_explicit_specialization = false;
   sym->flags.is_name_independent = false;
   sym->flags.name_independent_lookup_ambiguous = false;
+  sym->flags.is_using_directive = false;
   sym->value.fvalue = 0;
   sym->stack_offset = 0;
   sym->lexical_scope = 0;

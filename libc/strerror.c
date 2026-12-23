@@ -46,6 +46,15 @@ char* strerror(int errnum) {
     case EFBIG: return "File too large";
     case ENFILE: return "Too many open files in system";
     case EOVERFLOW: return "Value too large for defined data type";
+    case EBADFD: return "File descriptor in bad state";
+    case ESTRPIPE: return "Streams pipe error";
+    case EIDRM: return "Identifier removed";
+    case ENOMSG: return "No message of desired type";
+    case EBADMSG: return "Bad message";
+    case ENOSR: return "Out of streams resources";
+    case ENOSTR: return "Not a stream";
+    case EPROTO: return "Protocol error";
+    case ETIME: return "Timer expired";
     default: {
 #if defined(__DAVECC_HAS_TLS_THREAD_ERRNO__)
       static __thread char buf[32];

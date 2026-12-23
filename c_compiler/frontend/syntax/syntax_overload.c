@@ -379,9 +379,19 @@ void DefineExplicitFunctionInstantiation(Syntax* syntax,
     }
     Symbol* templ = ExplicitInstantiationTemplate(first, member, sym->type);
     if (templ != NULL) {
-      instance = TypeInstantiateFunctionTemplate(syntax, templ, args);
+      // `template void C::m<A>(const Map*);` may name only a prefix of the
+      // template parameter list; deduce the rest from the declared signature.
+      Vector* deduced = TypeDeduceFunctionTemplateArgumentsFromFunctionType(
+          syntax, templ, args, sym->type);
+      Vector* instantiate_args = deduced != NULL ? deduced : args;
+      instance = TypeInstantiateFunctionTemplate(syntax, templ, instantiate_args);
       if (instance == templ) {
         instance = NULL;
+      }
+      if (deduced != NULL) {
+        VectorDeleteWithContents(deduced,
+                                 (VectorElementDestructor)TemplateArgumentDelete,
+                                 /*free_element=*/false);
       }
     }
   }
@@ -646,8 +656,49 @@ static TypeRecord* PeelTypeForOutOfLineTypedefMatch(TypeRecord* type) {
   return type;
 }
 
+// True when `owner` is `cls` or a class nested inside `cls`.
+static bool OutOfLineOwnerIsOrNestedIn(Struct* owner, Struct* cls) {
+  for (Struct* scope = owner; scope != NULL; scope = scope->lexical_parent) {
+    if (scope == cls) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Class that owns the member named by `dependent`.  Nested out-of-line
+// definitions (`Table<T>::Node::next`) look up `Node` on `Table`.
+static Struct* OutOfLineDependentMemberLookupClass(TypeParser* parser,
+                                                   TypeRecord* dependent) {
+  Struct* owner = parser->cxx_member_owner;
+  if (dependent == NULL || dependent->template_origin == NULL ||
+      dependent->template_origin->type == NULL ||
+      !TypeIsStructOrUnion(dependent->template_origin->type)) {
+    return owner;
+  }
+  Struct* origin = dependent->template_origin->type->info.struct_info;
+  if (origin != NULL && OutOfLineOwnerIsOrNestedIn(owner, origin)) {
+    return origin;
+  }
+  if (origin != NULL) {
+    for (size_t i = 0; i < origin->partial_specializations.length; i++) {
+      ClassTemplatePartialSpecialization* partial =
+          origin->partial_specializations.value.p[i];
+      if (partial != NULL && partial->tag_symbol != NULL &&
+          partial->tag_symbol->type != NULL &&
+          TypeIsStructOrUnion(partial->tag_symbol->type) &&
+          OutOfLineOwnerIsOrNestedIn(
+              owner, partial->tag_symbol->type->info.struct_info)) {
+        return partial->tag_symbol->type->info.struct_info;
+      }
+    }
+  }
+  return owner;
+}
+
 // Returns true when `dependent`'s dependent member name resolves to a class
-// typedef that matches `decl` after peeling references and const.
+// typedef or nested type that matches `decl` after peeling references and
+// const.
 static bool OutOfLineDependentMemberMatchesInClassTypedef(
     TypeParser* parser, TypeRecord* decl, TypeRecord* dependent) {
   if (parser == NULL || parser->cxx_member_owner == NULL || decl == NULL ||
@@ -655,11 +706,13 @@ static bool OutOfLineDependentMemberMatchesInClassTypedef(
       TypeDependentOf(dependent)->dependent_member_name == NULL) {
     return false;
   }
+  Struct* lookup = OutOfLineDependentMemberLookupClass(parser, dependent);
   StructMember* member =
-      FindStructMember(parser->cxx_member_owner,
+      FindStructMember(lookup,
                        TypeDependentOf(dependent)->dependent_member_name);
-  if (member == NULL || member->symbol == NULL ||
-      !StorageIs(member->symbol->storage, STO(typedef))) {
+  if (member == NULL || member->symbol == NULL || member->symbol->type == NULL ||
+      (!StorageIs(member->symbol->storage, STO(typedef)) &&
+       !SymbolIsTagSymbol(member->symbol))) {
     return false;
   }
   decl = PeelTypeForOutOfLineTypedefMatch(decl);

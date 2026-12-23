@@ -180,6 +180,36 @@ static bool SyntaxTemplateArgumentIsFunctionalCast(Syntax* syntax) {
       cast = false;
     }
   }
+  // `EnumRange<Id>().size()` is a non-type argument.  The class-name looks
+  // like a type-id, but a call followed by `.` / `->` / `[` is an expression.
+  if (!cast && (LexLookingAt(syntax->lex, TOK(identifier)) ||
+                LexLookingAt(syntax->lex, TOK(coloncolon)))) {
+    FullyQualifiedIdentifier name;
+    FullyQualifiedIdentifierInit(&name);
+    SyntaxParseFullyQualifiedIdentifierWithTemplateIds(
+        syntax, &name, TC(closebra) | TC(exprsep));
+    FullyQualifiedIdentifierDestruct(&name);
+    if (LexLookingAt(syntax->lex, TOK(lparen))) {
+      LexNextToken(syntax->lex);
+      Token inner = syntax->lex->current_token;
+      // `T (&)[N]` is a reference-to-array type-id, not a call.
+      if (inner != TOK(amp) && inner != TOK(ampamp) && inner != TOK(star)) {
+        int depth = 1;
+        while (depth > 0 && !LexLookingAt(syntax->lex, TOK(eof))) {
+          if (LexLookingAt(syntax->lex, TOK(lparen))) {
+            depth++;
+          } else if (LexLookingAt(syntax->lex, TOK(rparen))) {
+            depth--;
+          }
+          LexNextToken(syntax->lex);
+        }
+        if (LexLookingAt(syntax->lex, TOK(dot)) ||
+            LexLookingAt(syntax->lex, TOK(arrow))) {
+          cast = true;
+        }
+      }
+    }
+  }
   LexCheckpointRestore(syntax->lex, &checkpoint);
   LexCheckpointDestruct(&checkpoint);
   return cast;
@@ -541,15 +571,11 @@ static void ParseNonTypeTemplateArgument(Syntax* syntax,
   }
   // A template argument can only be value-dependent when template parameters
   // are in scope.  Outside one it must be a concrete constant expression, so
-  // it has to be folded now.  The dependence probe below inspects the
-  // still-unanalysed expression, where every interior node (a `+`, a call,
-  // ...) has a null/unknown type and so is spuriously reported as dependent;
-  // gating on the parse state avoids deferring -- and thus dropping to 0 --
-  // such non-dependent arguments.  Parameters are also in scope for the rest
-  // of their own list, which is where the pre-C++20 constraint idiom writes
-  // its condition (`typename enable_if<C<T>, int>::type = 0`); the
-  // declaration flag is not set until the list has been read, so ask the
-  // parameter count as well.
+  // it has to be folded now.  Parameters are also in scope for the rest of
+  // their own list, which is where the pre-C++20 constraint idiom writes its
+  // condition (`typename enable_if<C<T>, int>::type = 0`); the declaration
+  // flag is not set until the list has been read, so ask the parameter count
+  // as well.
   bool template_parameters_in_scope =
       syntax->parsing_template_declaration ||
       syntax->current_template_parameter_count > 0;

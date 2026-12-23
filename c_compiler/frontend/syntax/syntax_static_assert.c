@@ -150,6 +150,18 @@ static bool ConstexprMemberBodyIsTemplateDependent(Symbol* symbol) {
   return dependent;
 }
 
+static bool TypeMentionsUninstantiatedClassTemplate(TypeRecord* type) {
+  for (TypeRecord* cur = type; cur != NULL; cur = cur->next) {
+    if (TypeIsStructOrUnion(cur) && cur->info.struct_info != NULL &&
+        (cur->info.struct_info->is_template ||
+         cur->info.struct_info->defining_template_scope_count > 0) &&
+        cur->template_arguments == NULL) {
+      return true;
+    }
+  }
+  return false;
+}
+
 // Visitor predicate: true when `node` is value-dependent for template
 // instantiation, including identifiers, sizeof operands, and constexpr calls.
 static bool ExpressionNodeIsTemplateDependent(ASTNode* node, void* data) {
@@ -158,7 +170,10 @@ static bool ExpressionNodeIsTemplateDependent(ASTNode* node, void* data) {
     return false;
   }
   if (TypeContainsTemplateParameter(node->type) ||
-      TypeContainsAuto(node->type)) {
+      TypeMentionsUninstantiatedClassTemplate(node->type) ||
+      TypeContainsAuto(node->type) ||
+      (node->type != NULL && TypeIsUnknown(node->type) &&
+       node->op != AST_OP(sizeof) && node->op != AST_OP(alignof))) {
     return true;
   }
   if ((node->flags & kASTDependentQualifiedName) != 0 ||
@@ -171,7 +186,8 @@ static bool ExpressionNodeIsTemplateDependent(ASTNode* node, void* data) {
     // though the node's own type is size_t; the operand type is retained only
     // when dependent (see SizeofASTNode::type_operand).
     SizeofASTNode* s = (SizeofASTNode*)node;
-    if (TypeContainsTemplateParameter(s->type_operand)) {
+    if (TypeContainsTemplateParameter(s->type_operand) ||
+        TypeMentionsUninstantiatedClassTemplate(s->type_operand)) {
       return true;
     }
   }
@@ -211,7 +227,8 @@ static bool ExpressionNodeIsTemplateDependent(ASTNode* node, void* data) {
          deferred_member_template_body ||
          id->symbol->template_parameter_index >= 0 ||
          (!function_template &&
-          TypeContainsTemplateParameter(id->symbol->type)) ||
+          (TypeContainsTemplateParameter(id->symbol->type) ||
+           TypeMentionsUninstantiatedClassTemplate(id->symbol->type))) ||
          StaticAssertTemplateArgumentVectorContainsTemplateParameter(
              id->template_arguments))) {
       return true;
@@ -259,6 +276,16 @@ static bool ExpressionNodeIsTemplateDependent(ASTNode* node, void* data) {
         (compiler->syntax.current_template_parameter_count > 0 ||
          ExpressionIsTemplateDependent(
              SymbolExtraOf(id->symbol)->constexpr_initializer))) {
+      return true;
+    }
+    // `const DecoratorSet barrier = decorators & MASK; static_assert(...)`
+    // inside a function template: the local is not constexpr, and its value
+    // is not known until the function is instantiated.
+    if (id->symbol != NULL && !id->symbol->flags.value_set &&
+        id->symbol->type != NULL &&
+        (TypeIsIntegral(id->symbol->type) || TypeIsEnum(id->symbol->type)) &&
+        (GetQualifiers(id->symbol->type) & kQualConst) != 0 &&
+        compiler->syntax.current_template_parameter_count > 0) {
       return true;
     }
     // `static constexpr auto value = T{}()` is value-dependent even though
@@ -431,6 +458,20 @@ static ASTNode* StaticAssertConvertToBool(ASTNode* expression) {
   return ConvertStaticAssertMessageResult(expression, boolean);
 }
 
+// A static_assert in a class body is in the class's scope and may name its
+// private members, including unevaluated uses such as `sizeof(_v)`.
+static Struct* BeginStaticAssertClassAccess(void) {
+  Struct* saved = compiler->current_class_access_context;
+  if (compiler->syntax.cxx_class_head != NULL) {
+    compiler->current_class_access_context = compiler->syntax.cxx_class_head;
+  }
+  return saved;
+}
+
+static void EndStaticAssertClassAccess(Struct* saved) {
+  compiler->current_class_access_context = saved;
+}
+
 // Clones and constant-evaluates `expr` for a static_assert condition,
 // contextualizing class types to bool; returns NULL when evaluation fails.
 static ASTNode* EvaluateStaticAssertExpression(ASTNode* expr) {
@@ -441,11 +482,13 @@ static ASTNode* EvaluateStaticAssertExpression(ASTNode* expr) {
   ASTNodeVisit(cloned, ClearStaticAssertExprAnalysis, 0, NULL);
   // The operand is interpreted by the constant evaluator, which rejects the
   // body a call is replaced with once it is inlined.
+  Struct* saved_access = BeginStaticAssertClassAccess();
   compiler->constant_evaluation_required_depth++;
   compiler->cxx_core_constant_depth++;
   cloned = AnalyzeExpression(cloned);
   compiler->cxx_core_constant_depth--;
   compiler->constant_evaluation_required_depth--;
+  EndStaticAssertClassAccess(saved_access);
   if (cloned == NULL) {
     ASTNodeDelete(cloned);
     return NULL;
@@ -551,6 +594,38 @@ bool SyntaxEvaluateStaticAssertMessage(ASTNode* message_expr, String* message) {
   return true;
 }
 
+static bool StaticAssertInTemplateDefinition(Syntax* syntax) {
+  if (syntax != NULL &&
+      (syntax->current_template_parameter_count > 0 ||
+       syntax->parsing_template_declaration)) {
+    return true;
+  }
+  for (Struct* s = syntax != NULL ? syntax->cxx_class_head : NULL; s != NULL;
+       s = s->lexical_parent) {
+    if (s->is_template || s->defining_template_scope_count > 0 ||
+        s->in_namespace_template) {
+      return true;
+    }
+  }
+  if (compiler != NULL && compiler->current_function != NULL &&
+      TypeIsFunction(compiler->current_function)) {
+    const FunctionInfoExtra* fn_extra =
+        FunctionExtraOf(&compiler->current_function->info.function);
+    if (fn_extra->template_parameters.length > 0 ||
+        TypeContainsTemplateParameter(compiler->current_function)) {
+      return true;
+    }
+    for (Struct* s = compiler->current_function->info.function.cxx_member_owner;
+         s != NULL; s = s->lexical_parent) {
+      if (s->is_template || s->defining_template_scope_count > 0 ||
+          s->in_namespace_template) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 // Parses `static_assert`, evaluates the condition when it is not dependent,
 // emits failure diagnostics, and returns a deferred node or NULL. Consumes
 // tokens through the closing semicolon.
@@ -589,9 +664,31 @@ ASTNode* SyntaxParseStaticAssert(Syntax* syntax) {
   SyntaxNeedBracket(syntax, TOK(rparen), TC(closebra));
   SyntaxNeedBracket(syntax, TOK(semicolon), TC(semicolon));
 
+  // Member names in an unanalyzed body (`sizeof(_function[0])`) are not
+  // resolved yet, so the parsed tree can look concrete.  Analyze a copy
+  // before deciding: a subscript of a dependent member is typed as unknown
+  // and must not be folded to `sizeof(int)` while the pattern is parsed.
+  bool in_template_definition = StaticAssertInTemplateDefinition(syntax);
+  bool analyzed_dependent = false;
+  if (in_template_definition && expr != NULL) {
+    ASTNode* probe = ASTNodeClone(expr, IdentityCloneNode, NULL, NULL);
+    if (probe != NULL) {
+      ASTNodeVisit(probe, ClearStaticAssertExprAnalysis, 0, NULL);
+      Struct* saved_access = BeginStaticAssertClassAccess();
+      DiagnosticSuppressBegin();
+      probe = AnalyzeExpression(probe);
+      DiagnosticSuppressEnd();
+      EndStaticAssertClassAccess(saved_access);
+      analyzed_dependent =
+          probe == NULL || ExpressionIsTemplateDependent(probe) ||
+          (probe->type != NULL && TypeIsUnknown(probe->type));
+      ASTNodeDelete(probe);
+    }
+  }
   bool dependent =
       syntax->parsing_lambda_body_depth > 0 ||
-      (syntax->current_template_parameter_count > 0 &&
+      analyzed_dependent ||
+      (in_template_definition &&
        (ExpressionIsTemplateDependent(expr) ||
         (message_expr != NULL &&
          ExpressionIsTemplateDependent(message_expr)))) ||
@@ -667,11 +764,13 @@ int SyntaxEvaluateDeferredStaticAssert(ASTNode* node, bool* dependent) {
     return -1;
   }
   ASTNodeVisit(cloned, ClearStaticAssertExprAnalysis, 0, NULL);
+  Struct* saved_access = BeginStaticAssertClassAccess();
   compiler->constant_evaluation_required_depth++;
   compiler->cxx_core_constant_depth++;
   cloned = AnalyzeExpression(cloned);
   compiler->cxx_core_constant_depth--;
   compiler->constant_evaluation_required_depth--;
+  EndStaticAssertClassAccess(saved_access);
   if (cloned != NULL && !ExpressionIsTemplateDependent(cloned)) {
     cloned = StaticAssertConvertToBool(cloned);
   }

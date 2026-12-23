@@ -2079,14 +2079,68 @@ static void VisitBlockForResult(Generator* gen, BasicBlock* block, ReturnVisitor
     v->result_known = true;
     return;
   }
+  // A conditional branch on a constant has one possible successor.  The CFG
+  // still records both edges.  StraightenGraph may coalesce the block that
+  // branched here and append the fallthrough `bra`, so the conditional is
+  // not always `end_code`.  `while (1)` is the case that matters: the
+  // untaken edge reaches the function exit even though the loop never ends.
+  // Skip one edge to the impossible successor so a landing-pad edge to the
+  // same block is still followed.
+  BasicBlock* impossible = NULL;
+  BasicBlock* possible = NULL;
+  IRNode* branch = NULL;
+  if (!BasicBlockIsEmpty(block)) {
+    for (IRNode* inst = BasicBlockBegin(block);
+         inst != BasicBlockEnd(block); inst = IRNext(inst)) {
+      if (IRIsConditionalBranch(inst)) {
+        branch = inst;
+      }
+    }
+  }
+  if (branch != NULL && branch->inputs.length > 1 &&
+      IRIsConst(branch->inputs.value.p[0])) {
+    bool cond_nonzero = !IRIsZero(branch->inputs.value.p[0]);
+    bool take = branch->opcode == IR_OP(btrue) ? cond_nonzero : !cond_nonzero;
+    IRNode* taken_label = branch->inputs.value.p[1];
+    BasicBlock* taken_block =
+        taken_label != NULL ? taken_label->block : NULL;
+    BasicBlock* fall_block = NULL;
+    IRNode* next = IRNext(branch);
+    if (next != NULL && next->opcode == IR_OP(bra) && next->block == block &&
+        next->inputs.length > 0) {
+      IRNode* target = next->inputs.value.p[0];
+      fall_block = target != NULL ? target->block : NULL;
+    } else if (next != NULL) {
+      fall_block = next->block;
+    }
+    if (fall_block == NULL) {
+      for (size_t i = 0; i < block->out_edges.length; i++) {
+        BasicBlock* child =
+            VectorGet(&gen->basic_blocks, block->out_edges.value.w[i]);
+        if (child != taken_block) {
+          fall_block = child;
+          break;
+        }
+      }
+    }
+    possible = take ? taken_block : fall_block;
+    impossible = take ? fall_block : taken_block;
+    if (impossible == possible) {
+      impossible = NULL;
+    }
+  }
+  bool skipped_impossible = false;
   for (size_t i = 0; i < block->out_edges.length; i++) {
+    BasicBlock* child = VectorGet(&gen->basic_blocks, block->out_edges.value.w[i]);
+    if (!skipped_impossible && impossible != NULL && child == impossible) {
+      skipped_impossible = true;
+      continue;
+    }
     // Every block reached here is on a path that has not produced a result
     // yet.  Keep one visited set for the whole search so converging branches
     // and loops are traversed once rather than enumerating every simple path.
     v->result_known = false;
     v->found_result = false;
-    BlockId child_id = block->out_edges.value.w[i];
-    BasicBlock* child = VectorGet(&gen->basic_blocks, child_id);
     VisitBlockForResult(gen, child, v);
     if (v->result_known && !v->found_result) {
       break;

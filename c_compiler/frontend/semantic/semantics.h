@@ -27,6 +27,7 @@ void SemanticNote(ASTNode* node, const char* format, ...);
 void SemanticNoteAtLocation(SourceLocation location, const char* format, ...);
 
 void SemanticCheckScalarType(ASTNode* node);
+bool CXXOperandCanConvertToScalar(ASTNode* node);
 void SemanticAnalyzeFunction(Syntax* syntax, ASTNode* node);
 bool SemanticNodeIsCompilerGenerated(ASTNode* node);
 void SemanticEnterCatchHandler(void);

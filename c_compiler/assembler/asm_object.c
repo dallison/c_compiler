@@ -106,6 +106,7 @@ static AssemblerSymbol* AllocAssemblerSymbol(const char* name, bool stable_name,
   sym->is_constant = false;
   sym->is_forward_declared = false;
   sym->explicit_local = false;
+  sym->visibility = 0;
   sym->is_eqv = false;
   sym->eqv_busy = false;
   sym->eqv_ast = NULL;
@@ -866,9 +867,10 @@ static void AddLocalSymbolFunc(BinaryTreeNode* node, int depth, void* data) {
   // and leaves references unresolved.
   if (sym->exported && sym->binding == SYM_BIND(local) &&
       !SymbolIsELFGlobal(sym)) {
-    ELFWriterAddSymbol(elf, &sym->name, SymbolELFSection(sym),
-                       SymbolTypeToELFType(sym->type), STB(local), sym->size,
-                       SymbolELFValue(sym), &sym->index);
+    ELFSymbol* elf_sym = ELFWriterAddSymbol(
+        elf, &sym->name, SymbolELFSection(sym), SymbolTypeToELFType(sym->type),
+        STB(local), sym->size, SymbolELFValue(sym), &sym->index);
+    elf_sym->other = (uint8_t)sym->visibility;
   }
 }
 
@@ -885,10 +887,11 @@ static void AddGlobalSymbolFunc(BinaryTreeNode* node, int depth, void* data) {
     if (binding == SYM_BIND(local)) {
       binding = SYM_BIND(global);
     }
-    ELFWriterAddSymbol(elf, &sym->name, SymbolELFSection(sym),
-                       SymbolTypeToELFType(sym->type),
-                       SymbolBindingToELFBinding(binding), sym->size,
-                       SymbolELFValue(sym), &sym->index);
+    ELFSymbol* elf_sym = ELFWriterAddSymbol(
+        elf, &sym->name, SymbolELFSection(sym), SymbolTypeToELFType(sym->type),
+        SymbolBindingToELFBinding(binding), sym->size, SymbolELFValue(sym),
+        &sym->index);
+    elf_sym->other = (uint8_t)sym->visibility;
   }
 }
 

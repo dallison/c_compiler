@@ -1524,6 +1524,137 @@ int pthread_attr_getscope(const pthread_attr_t* attr, int* scope) {
   return 0;
 }
 
+#if !defined(__DAVECC_NATIVE_DARWIN__)
+static int ParseMapsHex(const char** p, unsigned long long* out) {
+  unsigned long long value = 0;
+  int digits = 0;
+  const char* s = *p;
+  for (;;) {
+    unsigned digit;
+    if (*s >= '0' && *s <= '9') {
+      digit = (unsigned)(*s - '0');
+    } else if (*s >= 'a' && *s <= 'f') {
+      digit = (unsigned)(*s - 'a' + 10);
+    } else if (*s >= 'A' && *s <= 'F') {
+      digit = (unsigned)(*s - 'A' + 10);
+    } else {
+      break;
+    }
+    value = (value << 4) | digit;
+    digits++;
+    s++;
+  }
+  if (digits == 0) return 0;
+  *p = s;
+  *out = value;
+  return 1;
+}
+
+static int CurrentStackFromMaps(void** stackaddr, size_t* stacksize,
+                                size_t* guardsize) {
+  char marker;
+  uintptr_t sp = (uintptr_t)&marker;
+  int fd = open("/proc/self/maps", O_RDONLY);
+  if (fd < 0) return -1;
+
+  unsigned long long prev_start = 0;
+  unsigned long long prev_end = 0;
+  int prev_none = 0;
+  char line[256];
+  size_t used = 0;
+  for (;;) {
+    char ch;
+    ssize_t n = read(fd, &ch, 1);
+    if (n < 0) {
+      close(fd);
+      return -1;
+    }
+    if (n == 0 && used == 0) break;
+    if (n > 0 && ch != '\n') {
+      if (used + 1 < sizeof(line)) line[used++] = ch;
+      continue;
+    }
+    line[used] = '\0';
+    used = 0;
+    const char* p = line;
+    unsigned long long start = 0;
+    unsigned long long end = 0;
+    if (ParseMapsHex(&p, &start) && *p == '-') {
+      p++;
+      if (ParseMapsHex(&p, &end) && *p == ' ') {
+        p++;
+        int none = p[0] == '-' && p[1] == '-' && p[2] == '-';
+        if (sp >= (uintptr_t)start && sp < (uintptr_t)end) {
+          unsigned long long base = start;
+          unsigned long long guard = 0;
+          if (prev_none && prev_end == start) {
+            base = prev_start;
+            guard = start - prev_start;
+          }
+          *stackaddr = (void*)(uintptr_t)base;
+          *stacksize = (size_t)(end - base);
+          *guardsize = (size_t)guard;
+          close(fd);
+          return 0;
+        }
+        prev_start = start;
+        prev_end = end;
+        prev_none = none;
+      }
+    }
+    if (n == 0) break;
+  }
+  close(fd);
+  return -1;
+}
+
+int pthread_getattr_np(pthread_t thread, pthread_attr_t* attr) {
+  if (attr == NULL) return EINVAL;
+  if (thread != pthread_self()) return ESRCH;
+  int rc = pthread_attr_init(attr);
+  if (rc != 0) return rc;
+
+#if defined(__DAVECC_HAS_NATIVE_THREADS__)
+  if (__davecc_linux_current_thread != NULL &&
+      __davecc_linux_current_thread->stack != NULL) {
+    attr->stackaddr = __davecc_linux_current_thread->stack;
+    attr->stacksize = __davecc_linux_current_thread->stack_size;
+    attr->stack_set = 1;
+    return 0;
+  }
+#endif
+
+#if defined(__DAVECC_DAVEOS__)
+  {
+    char marker;
+    uintptr_t sp = (uintptr_t)&marker;
+    const uintptr_t stack_top = (uintptr_t)1 << 48;
+    const uintptr_t stack_max = (uintptr_t)8 * 1024u * 1024u;
+    const uintptr_t stack_limit = stack_top - stack_max;
+    if (sp >= stack_limit && sp < stack_top) {
+      attr->stackaddr = (void*)stack_limit;
+      attr->stacksize = (size_t)stack_max;
+      attr->guardsize = 0;
+      attr->stack_set = 1;
+      return 0;
+    }
+  }
+#endif
+
+  void* stackaddr = NULL;
+  size_t stacksize = 0;
+  size_t guardsize = 0;
+  if (CurrentStackFromMaps(&stackaddr, &stacksize, &guardsize) != 0) {
+    return EINVAL;
+  }
+  attr->stackaddr = stackaddr;
+  attr->stacksize = stacksize;
+  attr->guardsize = guardsize;
+  attr->stack_set = 1;
+  return 0;
+}
+#endif
+
 #if defined(__DAVECC_HAS_GUEST_THREADS__)
 typedef struct PthreadStart {
   void* (*fn)(void*);
@@ -1636,7 +1767,9 @@ enum {
   kMutexRobust = 1,
   kMutexInconsistent = 2,
   kMutexDead = 2,
-  kMutexBroken = 3
+  kMutexBroken = 3,
+  kMutexRecursive = 4,
+  kMutexErrorCheck = 8
 };
 
 struct CancelSlot {
@@ -2098,7 +2231,8 @@ void pthread_testcancel(void) {
 
 int pthread_mutexattr_init(pthread_mutexattr_t* attr) {
   if (attr == NULL) return EINVAL;
-  attr->dummy = PTHREAD_MUTEX_STALLED;
+  attr->robust = PTHREAD_MUTEX_STALLED;
+  attr->type = PTHREAD_MUTEX_DEFAULT;
   return 0;
 }
 
@@ -2109,7 +2243,7 @@ int pthread_mutexattr_destroy(pthread_mutexattr_t* attr) {
 
 int pthread_mutexattr_getrobust(const pthread_mutexattr_t* attr, int* robust) {
   if (attr == NULL || robust == NULL) return EINVAL;
-  *robust = attr->dummy;
+  *robust = attr->robust;
   return 0;
 }
 
@@ -2118,7 +2252,47 @@ int pthread_mutexattr_setrobust(pthread_mutexattr_t* attr, int robust) {
   if (robust != PTHREAD_MUTEX_STALLED && robust != PTHREAD_MUTEX_ROBUST) {
     return EINVAL;
   }
-  attr->dummy = robust;
+  attr->robust = robust;
+  return 0;
+}
+
+int pthread_mutexattr_gettype(const pthread_mutexattr_t* attr, int* type) {
+  if (attr == NULL || type == NULL) return EINVAL;
+  *type = attr->type;
+  return 0;
+}
+
+int pthread_mutexattr_settype(pthread_mutexattr_t* attr, int type) {
+  if (attr == NULL) return EINVAL;
+  if (type != PTHREAD_MUTEX_NORMAL && type != PTHREAD_MUTEX_RECURSIVE &&
+      type != PTHREAD_MUTEX_ERRORCHECK) {
+    return EINVAL;
+  }
+  attr->type = type;
+  return 0;
+}
+
+int pthread_condattr_init(pthread_condattr_t* attr) {
+  if (attr == NULL) return EINVAL;
+  attr->clock = CLOCK_REALTIME;
+  return 0;
+}
+
+int pthread_condattr_destroy(pthread_condattr_t* attr) {
+  if (attr == NULL) return EINVAL;
+  return 0;
+}
+
+int pthread_condattr_getclock(const pthread_condattr_t* attr, clockid_t* clock) {
+  if (attr == NULL || clock == NULL) return EINVAL;
+  *clock = attr->clock;
+  return 0;
+}
+
+int pthread_condattr_setclock(pthread_condattr_t* attr, clockid_t clock) {
+  if (attr == NULL) return EINVAL;
+  if (clock != CLOCK_REALTIME && clock != CLOCK_MONOTONIC) return EINVAL;
+  attr->clock = clock;
   return 0;
 }
 
@@ -2140,8 +2314,15 @@ int pthread_mutex_init(pthread_mutex_t* mutex, const pthread_mutexattr_t* attr) 
   mutex->type = 0;
 #if defined(__DAVECC_HAS_GUEST_THREADS__) && !defined(__DAVECC_NATIVE_DARWIN__)
   mutex->__robust_next = NULL;
-  if (attr != NULL && attr->dummy == PTHREAD_MUTEX_ROBUST) {
-    mutex->type = kMutexRobust;
+  if (attr != NULL) {
+    if (attr->robust == PTHREAD_MUTEX_ROBUST) {
+      mutex->type |= kMutexRobust;
+    }
+    if (attr->type == PTHREAD_MUTEX_RECURSIVE) {
+      mutex->type |= kMutexRecursive;
+    } else if (attr->type == PTHREAD_MUTEX_ERRORCHECK) {
+      mutex->type |= kMutexErrorCheck;
+    }
   }
 #else
   (void)attr;
@@ -2161,10 +2342,19 @@ int pthread_mutex_lock(pthread_mutex_t* mutex) {
     if (__atomic_load_n(&mutex->state, 2) == kMutexBroken) {
       return ENOTRECOVERABLE;
     }
+    if (mutex->owner == (pthread_t)thrd_current() &&
+        __atomic_load_n(&mutex->state, 2) == 1) {
+      if ((mutex->type & kMutexRecursive) != 0) {
+        ++mutex->recursion;
+        return 0;
+      }
+      if ((mutex->type & kMutexErrorCheck) != 0) return EDEADLK;
+    }
 #endif
     unsigned int expected = 0;
     if (__atomic_compare_exchange_n(&mutex->state, &expected, 1, 0, 2, 0)) {
       mutex->owner = (pthread_t)thrd_current();
+      mutex->recursion = 1;
 #if defined(__DAVECC_HAS_GUEST_THREADS__) && !defined(__DAVECC_NATIVE_DARWIN__)
       if ((mutex->type & kMutexRobust) != 0) RobustPush(mutex);
 #endif
@@ -2194,6 +2384,14 @@ int pthread_mutex_lock(pthread_mutex_t* mutex) {
 int pthread_mutex_unlock(pthread_mutex_t* mutex) {
   if (mutex == NULL) return EINVAL;
 #if defined(__DAVECC_HAS_GUEST_THREADS__) && !defined(__DAVECC_NATIVE_DARWIN__)
+  if (((mutex->type & (kMutexRecursive | kMutexErrorCheck)) != 0) &&
+      mutex->owner != (pthread_t)thrd_current()) {
+    return EPERM;
+  }
+  if ((mutex->type & kMutexRecursive) != 0 && mutex->recursion > 1) {
+    --mutex->recursion;
+    return 0;
+  }
   if ((mutex->type & kMutexRobust) != 0) {
     if (mutex->owner != (pthread_t)thrd_current()) return EPERM;
     RobustUnlink(mutex);
@@ -2220,10 +2418,19 @@ int pthread_mutex_trylock(pthread_mutex_t* mutex) {
   if (mutex == NULL) return EINVAL;
 #if defined(__DAVECC_HAS_GUEST_THREADS__) && !defined(__DAVECC_NATIVE_DARWIN__)
   if (__atomic_load_n(&mutex->state, 2) == kMutexBroken) return ENOTRECOVERABLE;
+  if (mutex->owner == (pthread_t)thrd_current() &&
+      __atomic_load_n(&mutex->state, 2) == 1) {
+    if ((mutex->type & kMutexRecursive) != 0) {
+      ++mutex->recursion;
+      return 0;
+    }
+    if ((mutex->type & kMutexErrorCheck) != 0) return EDEADLK;
+  }
 #endif
   unsigned int expected = 0;
   if (__atomic_compare_exchange_n(&mutex->state, &expected, 1, 0, 2, 0)) {
     mutex->owner = (pthread_t)thrd_current();
+    mutex->recursion = 1;
 #if defined(__DAVECC_HAS_GUEST_THREADS__) && !defined(__DAVECC_NATIVE_DARWIN__)
     if ((mutex->type & kMutexRobust) != 0) RobustPush(mutex);
 #endif
@@ -2242,9 +2449,9 @@ int pthread_mutex_trylock(pthread_mutex_t* mutex) {
 }
 
 int pthread_cond_init(pthread_cond_t* cond, const pthread_condattr_t* attr) {
-  (void)attr;
   if (cond == NULL) return EINVAL;
   cond->generation = 0;
+  cond->clock = attr != NULL ? attr->clock : CLOCK_REALTIME;
   return 0;
 }
 
@@ -2323,7 +2530,8 @@ int pthread_cond_timedwait(pthread_cond_t* cond, pthread_mutex_t* mutex,
   unsigned int seen = __atomic_load_n(&cond->generation, 2);
   pthread_mutex_unlock(mutex);
   long long abs_us = TimespecToMicroseconds(deadline);
-  long long now = __davecc_realtime_time_us();
+  long long now = cond->clock == CLOCK_MONOTONIC ? __davecc_monotonic_time_us()
+                                                 : __davecc_realtime_time_us();
   long long wait_us = abs_us > now ? abs_us - now : 0;
 #if defined(__DAVECC_HAS_GUEST_THREADS__)
   int waited =
@@ -2331,7 +2539,10 @@ int pthread_cond_timedwait(pthread_cond_t* cond, pthread_mutex_t* mutex,
 #else
   int waited = thrd_success;
   while (__atomic_load_n(&cond->generation, 0) == seen) {
-    if (__davecc_realtime_time_us() >= abs_us) {
+    long long now_us = cond->clock == CLOCK_MONOTONIC
+                           ? __davecc_monotonic_time_us()
+                           : __davecc_realtime_time_us();
+    if (now_us >= abs_us) {
       waited = thrd_timedout;
       break;
     }

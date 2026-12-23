@@ -127,6 +127,54 @@ static void AttachPendingMemberTemplateArguments(Syntax* syntax,
 }
 
 
+static bool SymbolMayTakeTemplateArgumentListInExpression(Symbol* sym) {
+  if (sym == NULL) {
+    return false;
+  }
+  const SymbolExtra* extra = SymbolExtraOf(sym);
+  if (SymbolHasFunctionTemplateOverload(sym) ||
+      sym->flags.is_template || sym->flags.is_template_type_parameter ||
+      sym->flags.is_template_template_parameter || sym->flags.is_concept ||
+      extra->alias_template != NULL || extra->variable_template != NULL) {
+    return true;
+  }
+  if (sym->type != NULL && TypeIsStructOrUnion(sym->type) &&
+      sym->type->info.struct_info != NULL &&
+      (sym->type->info.struct_info->is_template ||
+       sym->type->info.struct_info->defining_template_scope_count > 0)) {
+    return true;
+  }
+  return false;
+}
+
+static bool NestedAngleIdentifierMayNameTemplate(Syntax* syntax,
+                                                 String* ident,
+                                                 bool after_coloncolon,
+                                                 bool after_template_kw) {
+  if (after_template_kw) {
+    return true;
+  }
+  if (ident == NULL || ident->length == 0) {
+    return false;
+  }
+  if (after_coloncolon) {
+    // Inside a nested-name-specifier (`std::is_same<A, B>` or dependent
+    // `T::Inner<U>`), `<` after `::ident` opens template arguments unless
+    // unqualified/member lookup proves nothing template-like exists; keep
+    // qualified `::ident <` permissive unless we are not in a qualified chain.
+    return true;
+  }
+  Symbol* sym = SyntaxFindSymbol(syntax, ident);
+  if (SymbolMayTakeTemplateArgumentListInExpression(sym)) {
+    return true;
+  }
+  Symbol* tag = SyntaxFindTag(syntax, ident);
+  if (SymbolMayTakeTemplateArgumentListInExpression(tag)) {
+    return true;
+  }
+  return false;
+}
+
 // Looks ahead for template-ids in a qualified expression name without
 // consuming input.
 static bool ExpressionIdentifierNeedsTemplateIdParser(Syntax* syntax) {
@@ -150,6 +198,11 @@ static bool ExpressionIdentifierNeedsTemplateIdParser(Syntax* syntax) {
       int paren_depth = 0;
       int square_depth = 0;
       int brace_depth = 0;
+      Token prev_token = TOK(identifier);
+      bool prev_after_coloncolon = false;
+      bool prev_after_template_kw = false;
+      String prev_ident;
+      StringInit(&prev_ident, NULL);
       do {
         // A `;` or brace at the top level of this `<...>` cannot belong to a
         // template-argument list (`a < b;`, `a < b {`).  Braces nested inside
@@ -185,13 +238,27 @@ static bool ExpressionIdentifierNeedsTemplateIdParser(Syntax* syntax) {
           }
         } else if (at_top) {
           if (token == TOK(less)) {
-            depth++;
+            if (depth == 0 ||
+                (prev_token == TOK(identifier) &&
+                 NestedAngleIdentifierMayNameTemplate(
+                     syntax, &prev_ident, prev_after_coloncolon,
+                     prev_after_template_kw))) {
+              depth++;
+            }
           } else {
             depth -= LexClosingAngleCount(token);
           }
         }
+        if (token == TOK(identifier)) {
+          StringClear(&prev_ident);
+          StringAppendString(&prev_ident, &syntax->lex->spelling);
+          prev_after_coloncolon = (prev_token == TOK(coloncolon));
+          prev_after_template_kw = (prev_token == TOK(template));
+        }
+        prev_token = token;
         LexNextToken(syntax->lex);
       } while (!LexEof(syntax->lex) && depth > 0);
+      StringDestruct(&prev_ident);
       if (depth == 0) {
         if (LexLookingAt(syntax->lex, TOK(coloncolon))) {
           needs_template_ids = true;
@@ -900,6 +967,11 @@ ASTNode* ParseIdentifier(Syntax* syntax,
       libc_name = "memmove";
     } else if (builtin != NULL && strcmp(builtin, "__builtin_memset") == 0) {
       libc_name = "memset";
+    } else if (builtin != NULL &&
+               strcmp(builtin, "__builtin___clear_cache") == 0) {
+      libc_name = "__clear_cache";
+    } else if (builtin != NULL && strcmp(builtin, "__builtin_ffs") == 0) {
+      libc_name = "ffs";
     }
     if (libc_name != NULL) {
       String libc;
@@ -1020,8 +1092,10 @@ ASTNode* ParseIdentifier(Syntax* syntax,
           symbol->type->info.function.cxx_member_owner != NULL)));
   // A default member initializer has no `this` yet, but a non-static data
   // member it names is still accessed through the object being initialized.
-  if (CompilerIsCXX() && !name.is_qualified && symbol != NULL &&
-      !block_hides_member && syntax->parsing_default_member_initializer &&
+  // `sizeof(_bitmap)` inside the class is the same unevaluated member lookup.
+  if (CompilerIsCXX() && !name.is_qualified && !block_hides_member &&
+      (syntax->parsing_default_member_initializer ||
+       syntax->parsing_sizeof_operand > 0) &&
       syntax->cxx_class_head != NULL && FindThisSymbol(syntax) == NULL) {
     String member_name;
     StringInit(&member_name, FullyQualifiedIdentifierLast(&name));
@@ -1168,7 +1242,13 @@ ASTNode* ParseIdentifier(Syntax* syntax,
     adl_template_id = name.template_arguments.value.p[0] != NULL;
   }
   if (symbol == NULL) {
-    if (name.is_qualified) {
+    // `::__builtin_alloca(...)` is the builtin, same as the unqualified name.
+    // HotSpot writes `::alloca`, which <alloca.h> expands to that form.
+    bool global_builtin_call =
+        name.absolute && name.components.length == 1 &&
+        LexLookingAt(lex, TOK(lparen)) &&
+        IsBuiltinCallName(FullyQualifiedIdentifierLast(&name));
+    if (name.is_qualified && !global_builtin_call) {
       ASTNode* member_access = NewQualifiedBaseMemberAccessFromThis(syntax, &name);
       if (member_access != NULL) {
         AttachPendingMemberTemplateArguments(syntax, member_access, followers);
@@ -1204,7 +1284,8 @@ ASTNode* ParseIdentifier(Syntax* syntax,
       if (compiler->current_function != NULL &&
           TypeIsFunction(compiler->current_function) &&
           (strcmp(simple_name, "__func__") == 0 ||
-           strcmp(simple_name, "__FUNCTION__") == 0)) {
+           strcmp(simple_name, "__FUNCTION__") == 0 ||
+           strcmp(simple_name, "__PRETTY_FUNCTION__") == 0)) {
         const char* func_name = "";
         if (compiler->current_function->info.function.symbol != NULL &&
             compiler->current_function->info.function.symbol->name.value !=
@@ -1510,7 +1591,10 @@ ASTNode* ParseIdentifier(Syntax* syntax,
   if (is_qualified_name) {
     node->flags |= kASTQualifiedName;
   }
-  if (is_functional_class_construction) {
+  if (is_functional_class_construction ||
+      (CompilerIsCXX() && symbol != NULL &&
+       StorageIs(symbol->storage, STO(typedef)) &&
+       (LexLookingAt(lex, TOK(lparen)) || LexLookingAt(lex, TOK(lbrace))))) {
     node->flags |= kASTCXXFunctionalConstruction;
     if (functional_constructor_owner != NULL) {
       TypeRecord* owner_type = NewTypeRecord(

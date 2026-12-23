@@ -287,7 +287,9 @@ static bool ParseQualifiedIdentifierComponent(Syntax* syntax, String* component)
     LexNextToken(syntax->lex);
     return true;
   }
-  return SyntaxParseOperatorFunctionName(syntax, component);
+  // Conversion-operator ids (`Base::operator bool`) are type names after
+  // `operator`, which the symbolic operator-name parser does not accept.
+  return SyntaxParseMemberOperatorName(syntax, component, NULL);
 }
 
 // Parses a nested-name-specifier and unqualified-id into `name`, stopping
@@ -1584,6 +1586,14 @@ static Symbol* FindQualifiedPrefixClassMember(Syntax* syntax, Symbol* parent,
       if (tag != NULL) {
         return tag;
       }
+    }
+    // `Outer<T>::Inner<true, U>::method` names a partial specialization of
+    // the nested class template.  Dependent arguments cannot instantiate
+    // `Inner`, but they still select `Inner<true, U>` over the primary.
+    Symbol* partial =
+        ClassTemplatePartialSpecializationTag(found, template_args);
+    if (partial != NULL) {
+      return partial;
     }
     return found;
   }

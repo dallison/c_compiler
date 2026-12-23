@@ -442,6 +442,14 @@ static void EvaluateInstantiatedStaticAsserts(TypeParser* parser,
     return;
   }
   FoldInstantiatedConstexprStaticMembers(source, target);
+  Struct* saved_access = compiler->current_class_access_context;
+  Struct* saved_class_head = parser->syntax != NULL
+                                 ? parser->syntax->cxx_class_head
+                                 : NULL;
+  compiler->current_class_access_context = target;
+  if (parser->syntax != NULL) {
+    parser->syntax->cxx_class_head = target;
+  }
   for (size_t i = 0; i < source->static_asserts.length; i++) {
     ASTNode* node = source->static_asserts.value.p[i];
     if (node == NULL || ASTNodeGetShape(node) != kASTShapeStaticAssert) {
@@ -487,6 +495,10 @@ static void EvaluateInstantiatedStaticAsserts(TypeParser* parser,
           parser->syntax, node->location,
           "static_assert expression is not an integer constant expression");
     }
+  }
+  compiler->current_class_access_context = saved_access;
+  if (parser->syntax != NULL) {
+    parser->syntax->cxx_class_head = saved_class_head;
   }
 }
 
@@ -800,19 +812,39 @@ static void RecordLateMemberBody(Struct* owner, PendingMemberBody* pending,
   late->owner = owner;
   late->substitution_source = pending->substitution_source;
   late->args = args != NULL ? TemplateArgumentVectorCopy(args) : NULL;
+  // A partial specialization's members are numbered by the partial's own
+  // bindings.  The instantiated class type still carries the primary's
+  // argument list, so a later on-demand body clone must not fall back to
+  // that list: `StoreImpl<D*, T*>` binds `D` to an incomplete class, and
+  // substituting the primary `HeapWordImpl*` for `D` turns `D*` into
+  // `HeapWordImpl**`.
+  if (symbol->type->template_arguments == NULL && late->args != NULL) {
+    symbol->type->template_arguments = TemplateArgumentVectorCopy(late->args);
+  }
   VectorAppend(&g_late_member_bodies, late);
 }
 
+/* True when `type` is a class that is only forward-declared, or whose body is
+ * still being parsed.  `TypeIsCompleteClass` is already true once the opening
+ * brace is seen, but members and `sizeof` of that class are not final yet. */
+static bool TypeIsIncompleteClassArgument(TypeRecord* type) {
+  if (type == NULL || !TypeIsStructOrUnion(type) ||
+      type->info.struct_info == NULL) {
+    return false;
+  }
+  return !TypeIsCompleteClass(type) || type->info.struct_info->being_defined;
+}
+
 /* Returns true when an argument directly names a class that has only been
- * forward-declared.  Member bodies of a specialization using such an argument
- * must remain lazy: probing the class from an otherwise-unused body would cache
- * the result before the class definition is available. */
+ * forward-declared, or whose definition is still being parsed.  Member bodies
+ * of a specialization using such an argument must remain lazy: probing the
+ * class from an otherwise-unused body would cache the result before the class
+ * definition is available. */
 static bool TemplateArgumentNamesIncompleteClass(TemplateArgument* argument) {
   if (argument == NULL) {
     return false;
   }
-  if (argument->type != NULL && TypeIsStructOrUnion(argument->type) &&
-      !TypeIsCompleteClass(argument->type)) {
+  if (TypeIsIncompleteClassArgument(argument->type)) {
     return true;
   }
   for (size_t i = 0;
@@ -826,6 +858,12 @@ static bool TemplateArgumentNamesIncompleteClass(TemplateArgument* argument) {
   }
   return false;
 }
+
+/* Instantiation requested by materialization or member lookup must proceed
+ * even when a class argument is still incomplete (`Trait<Fwd>::value`).  Parse
+ * of a template-id, and materialization through a pointer, leave the
+ * specialization deferred until those arguments are complete. */
+static int g_force_instantiate_incomplete_class_args;
 
 /* Detects class-template specializations whose body substitution must wait
  * until one of their concrete class arguments has been completed. */
@@ -4663,8 +4701,10 @@ static TypeRecord* FunctionTemplateDeductionActualType(TypeRecord* actual) {
 }
 
 /* Record a deduced type for template parameter `index`. Explicitly supplied
- * arguments (index < explicit_arg_count) are kept as-is; otherwise set the
- * deduced type, or verify consistency if it was already deduced elsewhere. */
+ * arguments (index < explicit_arg_count) are kept as-is, but the deduced type
+ * still has to match them: `call<narrowOop>(&C::do_oop)` must reject the
+ * `do_oop(oop*)` overload. Otherwise set the deduced type, or verify
+ * consistency if it was already deduced elsewhere. */
 static bool SetDeducedFunctionTemplateTypeArgumentImpl(Vector* args,
                                                        size_t explicit_arg_count,
                                                        int index,
@@ -4674,15 +4714,19 @@ static bool SetDeducedFunctionTemplateTypeArgumentImpl(Vector* args,
   if (index < 0 || (size_t)index >= args->length) {
     return false;
   }
-  if ((size_t)index < explicit_arg_count) {
-    return true;
-  }
 
   TypeRecord* deduced = strip_top_level_cv
                             ? FunctionTemplateDeductionActualType(actual)
                             : TypeRecordCalculateSize(
                                   TypeRecordInternOrCloneSpine(actual));
   TemplateArgument* existing = args->value.p[index];
+  if ((size_t)index < explicit_arg_count) {
+    bool same = existing != NULL && existing->kind == kTemplateParameterType &&
+                existing->type != NULL &&
+                TypeEqual(existing->type, deduced);
+    TypeRecordDelete(deduced);
+    return same;
+  }
   if (existing == NULL) {
     args->value.p[index] = NewDeducedTypeTemplateArgument(deduced);
     TypeRecordDelete(deduced);
@@ -5233,34 +5277,119 @@ static bool CXXExplicitSpecializationMatchesPrimary(TypeRecord* actual,
 // template and returns that base's concrete type.  Returns NULL when there is no
 // such base, or more than one distinct matching base (an ambiguous case in which
 // deduction fails).
-static TypeRecord* FindTemplateBaseForDeduction(TypeRecord* actual,
-                                                Symbol* formal_origin) {
+static bool HasAnyTemplateBaseSpecialization(TypeRecord* actual,
+                                             Symbol* formal_origin) {
   if (actual == NULL || !TypeIsStructOrUnion(actual) ||
       actual->info.struct_info == NULL || formal_origin == NULL) {
-    return NULL;
+    return false;
   }
   Struct* str = actual->info.struct_info;
-  TypeRecord* found = NULL;
   for (size_t i = 0; i < str->bases.length; i++) {
     CXXBaseSpecifier* base = str->bases.value.p[i];
     if (base == NULL || base->type == NULL) {
       continue;
     }
-    TypeRecord* candidate = NULL;
     if (ClassTemplateOriginMatches(ClassTemplateOriginOf(base->type),
-                                   formal_origin)) {
-      candidate = base->type;
-    } else {
-      candidate = FindTemplateBaseForDeduction(base->type, formal_origin);
-    }
-    if (candidate != NULL) {
-      if (found != NULL && found != candidate && !TypeEqual(found, candidate)) {
-        return NULL;
-      }
-      found = candidate;
+                                   formal_origin) ||
+        HasAnyTemplateBaseSpecialization(base->type, formal_origin)) {
+      return true;
     }
   }
-  return found;
+  return false;
+}
+
+static Vector* CloneDeductionArguments(Vector* args) {
+  if (args == NULL) {
+    return NULL;
+  }
+  Vector* copy = NewVector();
+  VectorReserve(copy, args->length);
+  for (size_t i = 0; i < args->length; i++) {
+    VectorAppend(copy, TemplateArgumentCopy(args->value.p[i]));
+  }
+  return copy;
+}
+
+static bool DeduceFunctionTemplateTemplateArguments(Vector* args,
+                                                    size_t explicit_arg_count,
+                                                    TypeRecord* formal,
+                                                    TypeRecord* actual);
+
+// [temp.deduct.call]/4.3 (CWG 2303): search `cur`'s base classes for
+// specializations of `formal_origin` that yield a valid deduced `A` against
+// `formal`.  Only bases for which deduction actually succeeds are candidates,
+// and bases of a base that itself succeeds are not considered.  If more than
+// one distinct base type succeeds, `*ambiguous` is set and deduction fails.
+static void CollectValidTemplateBasesForDeduction(
+    TypeRecord* cur, Symbol* formal_origin, TypeRecord* formal,
+    const Vector* base_args, size_t explicit_arg_count,
+    TypeRecord** found_base, Vector** found_args, bool* ambiguous) {
+  if (*ambiguous || cur == NULL || !TypeIsStructOrUnion(cur) ||
+      cur->info.struct_info == NULL) {
+    return;
+  }
+  Struct* str = cur->info.struct_info;
+  for (size_t i = 0; i < str->bases.length && !*ambiguous; i++) {
+    CXXBaseSpecifier* base = str->bases.value.p[i];
+    if (base == NULL || base->type == NULL) {
+      continue;
+    }
+    if (ClassTemplateOriginMatches(ClassTemplateOriginOf(base->type),
+                                   formal_origin)) {
+      Vector* trial = CloneDeductionArguments((Vector*)base_args);
+      if (DeduceFunctionTemplateTemplateArguments(trial, explicit_arg_count,
+                                                  formal, base->type)) {
+        if (*found_base == NULL) {
+          *found_base = base->type;
+          *found_args = trial;
+        } else if (TypeEqual(*found_base, base->type)) {
+          VectorDeleteWithContents(trial,
+                                   (VectorElementDestructor)TemplateArgumentDelete,
+                                   /*free_element=*/false);
+        } else {
+          VectorDeleteWithContents(trial,
+                                   (VectorElementDestructor)TemplateArgumentDelete,
+                                   /*free_element=*/false);
+          *ambiguous = true;
+          return;
+        }
+        continue;
+      }
+      VectorDeleteWithContents(trial,
+                               (VectorElementDestructor)TemplateArgumentDelete,
+                               /*free_element=*/false);
+    }
+    CollectValidTemplateBasesForDeduction(
+        base->type, formal_origin, formal, base_args, explicit_arg_count,
+        found_base, found_args, ambiguous);
+  }
+}
+
+static bool DeduceFromTemplateBaseClasses(Vector* args,
+                                          size_t explicit_arg_count,
+                                          TypeRecord* formal,
+                                          TypeRecord* actual,
+                                          Symbol* formal_origin) {
+  TypeRecord* found_base = NULL;
+  Vector* found_args = NULL;
+  bool ambiguous = false;
+  CollectValidTemplateBasesForDeduction(actual, formal_origin, formal, args,
+                                        explicit_arg_count, &found_base,
+                                        &found_args, &ambiguous);
+  if (ambiguous || found_base == NULL || found_args == NULL) {
+    if (found_args != NULL) {
+      VectorDeleteWithContents(found_args,
+                               (VectorElementDestructor)TemplateArgumentDelete,
+                               /*free_element=*/false);
+    }
+    return false;
+  }
+  for (size_t i = 0; i < args->length; i++) {
+    TemplateArgumentDelete(args->value.p[i]);
+    args->value.p[i] = found_args->value.p[i];
+  }
+  VectorDelete(found_args);
+  return true;
 }
 
 static bool TemplateArgumentHasDependentMemberName(TemplateArgument* arg) {
@@ -5350,11 +5479,11 @@ static bool DeduceFunctionTemplateTemplateArguments(Vector* args,
   } else if (actual_origin == NULL ||
              !ClassTemplateOriginMatches(formal_origin, actual_origin)) {
     // The argument is not itself a specialization of the parameter's template.
-    // If it derives from one, deduce against that (unique) base class.
-    TypeRecord* base = FindTemplateBaseForDeduction(actual, formal_origin);
-    if (base != NULL) {
-      return DeduceFunctionTemplateTemplateArguments(args, explicit_arg_count,
-                                                     formal, base);
+    // If it derives from a specialization for which deduction succeeds
+    // uniquely ([temp.deduct.call]/4.3), use that deduced binding.
+    if (DeduceFromTemplateBaseClasses(args, explicit_arg_count, formal, actual,
+                                      formal_origin)) {
+      return true;
     }
     if (!CXXExplicitSpecializationMatchesPrimary(actual, formal_origin)) {
       return false;
@@ -6408,7 +6537,7 @@ static bool FormalClassTemplateIdIsNonDeducedAgainst(TypeRecord* formal,
     if (ClassTemplateOriginMatches(origin, ClassTemplateOriginOf(actual))) {
       return false;
     }
-    if (FindTemplateBaseForDeduction(actual, origin) != NULL) {
+    if (HasAnyTemplateBaseSpecialization(actual, origin)) {
       return false;
     }
     if (CXXExplicitSpecializationMatchesPrimary(actual, origin)) {
@@ -6659,6 +6788,79 @@ static bool CallArgumentNamesFunctionTemplate(ASTNode* actual) {
   return false;
 }
 
+/* `&C::f` of an overloaded member is typed as the first overload.  Deduction
+ * against `void (Receiver::*)(T*)` has to try each overload, otherwise
+ * `call<narrowOop>(&C::do_oop)` fails whenever `do_oop(oop*)` is declared
+ * first.  Returns the unique overload type that deduces, or NULL. */
+static TypeRecord* DeduceOverloadedMemberPointerArgument(
+    Vector* args, size_t explicit_arg_count, TypeRecord* formal,
+    ASTNode* actual) {
+  if (actual == NULL || actual->op != AST_OP(member_ptr) || formal == NULL) {
+    return NULL;
+  }
+  TypeRecord* target = TypeIsReference(formal) ? formal->next : formal;
+  if (target == NULL || target->declarator != kDeclMemberPointer) {
+    return NULL;
+  }
+  ASTNode* sub = ((UnaryASTNode*)actual)->sub;
+  if (sub == NULL || sub->op != AST_OP(structmember)) {
+    return NULL;
+  }
+  StructMember* current = ((StructMemberASTNode*)sub)->member;
+  if (current == NULL || current->symbol == NULL ||
+      !current->is_member_function) {
+    return NULL;
+  }
+  Struct* owner = TypeMemberPointerClass(actual->type);
+  if (owner == NULL && current->symbol->type != NULL &&
+      TypeIsFunction(current->symbol->type)) {
+    owner = current->symbol->type->info.function.cxx_member_owner;
+  }
+  if (owner == NULL) {
+    return NULL;
+  }
+  StructMember* head = FindStructMember(owner, &current->symbol->name);
+  if (head == NULL || head->overload_next == NULL) {
+    return NULL;
+  }
+  TypeRecord* matched = NULL;
+  int matches = 0;
+  for (StructMember* cand = head; cand != NULL; cand = cand->overload_next) {
+    if (cand->is_static || !cand->is_member_function || cand->symbol == NULL ||
+        cand->symbol->type == NULL || cand->symbol->flags.is_template) {
+      continue;
+    }
+    TypeRecord* pointee = TypeMemberPointerPointeeFromMember(cand);
+    TypeRecord* mptr = NewMemberPointerTypeRecord(owner, kQualPlain);
+    TypeRecordChain(mptr, pointee);
+    TypeRecordCalculateSize(mptr);
+    Vector* trial = TemplateArgumentVectorCopy(args);
+    bool ok = trial != NULL &&
+              DeduceFunctionTemplateTypeArgument(trial, explicit_arg_count,
+                                                 target, mptr);
+    if (trial != NULL) {
+      VectorDeleteWithContents(trial,
+                               (VectorElementDestructor)TemplateArgumentDelete,
+                               /*free_element=*/false);
+    }
+    if (ok) {
+      matches++;
+      if (matches == 1) {
+        matched = mptr;
+        mptr = NULL;
+      } else {
+        TypeRecordDelete(matched);
+        matched = NULL;
+      }
+    }
+    TypeRecordDelete(mptr);
+    if (matches > 1) {
+      break;
+    }
+  }
+  return matches == 1 ? matched : NULL;
+}
+
 /* Deduce template arguments for one (non-pack) call argument expression against
  * formal parameter type `formal`, applying the forwarding-reference rule: a
  * `T&&` parameter binding an lvalue deduces `T&` (reference collapsing). */
@@ -6839,6 +7041,16 @@ static bool DeduceFunctionTemplateCallArgument(Vector* args,
     return SetDeducedFunctionTemplateTypeArgumentPreserveQualifiers(
                args, explicit_arg_count, placeholder_index, actual->type) ||
            non_deduced_member;
+  }
+  TypeRecord* overloaded_member_pointer =
+      DeduceOverloadedMemberPointerArgument(args, explicit_arg_count, formal,
+                                            actual);
+  if (overloaded_member_pointer != NULL) {
+    bool ok = DeduceFunctionTemplateTypeArgument(
+        args, explicit_arg_count, formal, overloaded_member_pointer);
+    TypeRecordDelete(overloaded_member_pointer);
+    return ok || non_deduced_member ||
+           FormalClassTemplateIdIsNonDeducedAgainst(formal, actual->type);
   }
   TypeRecord* decayed = DecayCallArgumentTypeForDeduction(formal, actual->type);
   if (decayed != NULL) {
@@ -7399,6 +7611,10 @@ retry_deduction:
   }
   size_t explicit_pack_length = 0;
   bool explicit_pack_actual_expansion = false;
+  bool pack_deduced_from_fixed = false;
+  size_t pack_fixed_length = 0;
+  size_t pack_match_index = 0;
+  int pack_fixed_index = -1;
   for (size_t i = 0; i < actuals->length; i++) {
     Symbol* formal = NULL;
     if (formal_pack_index >= 0 && i >= fixed_formal_count) {
@@ -7406,6 +7622,22 @@ retry_deduction:
       int pack_type_index = -1;
       ASTNode* actual = actuals->value.p[i];
       size_t pack_length = 0;
+      if (i == fixed_formal_count && formal != NULL &&
+          FindPackExpansionInType(formal->type, args, &pack_type_index,
+                                  &pack_length) &&
+          pack_type_index >= 0 &&
+          (size_t)pack_type_index < args->length) {
+        TemplateArgument* prior = args->value.p[pack_type_index];
+        if (prior != NULL && prior->pack_arguments != NULL &&
+            prior->pack_arguments->length > 0 && prior->int_value == 0) {
+          // The same pack was already deduced from an earlier non-pack
+          // parameter, e.g. `f(int (*compar)(Ts...), Ts... ds)`.  Trailing
+          // arguments must match that sequence rather than append to it.
+          pack_deduced_from_fixed = true;
+          pack_fixed_length = prior->pack_arguments->length;
+          pack_fixed_index = pack_type_index;
+        }
+      }
       if (formal != NULL &&
           FindPackExpansionInType(formal->type, args, &pack_type_index,
                                   &pack_length) &&
@@ -7458,6 +7690,29 @@ retry_deduction:
                                  /*free_element=*/false);
         return NULL;
       }
+      if (pack_deduced_from_fixed) {
+        TemplateArgument* pack = args->value.p[pack_fixed_index];
+        bool matched = pack != NULL && pack->pack_arguments != NULL &&
+                       pack_match_index < pack_fixed_length &&
+                       pack->pack_arguments->length == pack_fixed_length + 1;
+        if (matched) {
+          TemplateArgument* want =
+              pack->pack_arguments->value.p[pack_match_index];
+          TemplateArgument* got = pack->pack_arguments->value.p[pack_fixed_length];
+          matched = TemplateArgumentEqual(want, got);
+          TemplateArgumentDelete(got);
+          VectorDeleteElement(pack->pack_arguments, pack_fixed_length);
+        }
+        if (!matched) {
+          g_deduce_defer_bare_member = false;
+          g_deduce_template_parameter_base = saved_deduce_base;
+          VectorDeleteWithContents(
+              args, (VectorElementDestructor)TemplateArgumentDelete,
+              /*free_element=*/false);
+          return NULL;
+        }
+        pack_match_index++;
+      }
       continue;
     }
     // Arguments past the fixed formals belong to the ellipsis. The prototype
@@ -7483,6 +7738,14 @@ retry_deduction:
                                /*free_element=*/false);
       return NULL;
     }
+  }
+  if (pack_deduced_from_fixed && pack_match_index != pack_fixed_length) {
+    g_deduce_defer_bare_member = false;
+    g_deduce_template_parameter_base = saved_deduce_base;
+    VectorDeleteWithContents(args,
+                             (VectorElementDestructor)TemplateArgumentDelete,
+                             /*free_element=*/false);
+    return NULL;
   }
 deduction_finished:
   g_deduce_defer_bare_member = false;
@@ -8008,8 +8271,18 @@ Vector* TypeDeduceConversionOperatorTemplateArguments(Syntax* syntax,
     }
     return NULL;
   }
-  if (!DeduceFunctionTemplateTypeArgument(args, explicit_arg_count, pattern,
-                                          deduction_target)) {
+  // The conversion operator may still be the primary member template, whose
+  // parameter `C` is numbered after the enclosing class (`base == 1` for
+  // `Loader<Incomplete>::operator const C*`).  Deduction's argument vector
+  // holds only the conversion operator's own parameters, so subtract that
+  // base the same way call deduction does.
+  int saved_deduce_base = g_deduce_template_parameter_base;
+  g_deduce_template_parameter_base =
+      FunctionExtraOf(&func->info.function)->template_parameter_base;
+  bool deduced = DeduceFunctionTemplateTypeArgument(
+      args, explicit_arg_count, pattern, deduction_target);
+  g_deduce_template_parameter_base = saved_deduce_base;
+  if (!deduced) {
     if (unqualified_target != NULL) {
       TypeRecordDelete(unqualified_target);
     }
@@ -9517,13 +9790,92 @@ static Vector* NewPartialSpecializationBindings(
   return bindings;
 }
 
+static bool PatternTypeReferencesParameter(TypeRecord* type, int index);
+
+static bool PatternArgumentReferencesParameter(TemplateArgument* arg,
+                                               int index) {
+  if (arg == NULL) {
+    return false;
+  }
+  if (arg->template_parameter_index == index) {
+    return true;
+  }
+  if (arg->pack_arguments != NULL) {
+    for (size_t i = 0; i < arg->pack_arguments->length; i++) {
+      if (PatternArgumentReferencesParameter(arg->pack_arguments->value.p[i],
+                                             index)) {
+        return true;
+      }
+    }
+  }
+  if (arg->dependent_expr != NULL) {
+    TemplateParameterReferenceSet referenced = {0};
+    ASTNodeVisit(arg->dependent_expr, CollectTemplateParameterReferenceVisitor,
+                 0, &referenced);
+    if (index >= 0 && index < 64 && referenced.referenced[index]) {
+      return true;
+    }
+  }
+  return PatternTypeReferencesParameter(arg->type, index);
+}
+
+static bool PatternTypeReferencesParameter(TypeRecord* type, int index) {
+  if (type == NULL) {
+    return false;
+  }
+  if (type->template_parameter_index == index) {
+    return true;
+  }
+  if (type->template_arguments != NULL) {
+    for (size_t i = 0; i < type->template_arguments->length; i++) {
+      if (PatternArgumentReferencesParameter(type->template_arguments->value.p[i],
+                                             index)) {
+        return true;
+      }
+    }
+  }
+  if (TypeIsFunction(type)) {
+    if (PatternTypeReferencesParameter(type->next, index)) {
+      return true;
+    }
+    for (size_t i = 0; i < type->info.function.prototype.length; i++) {
+      Symbol* formal = type->info.function.prototype.value.p[i];
+      if (formal != NULL &&
+          PatternTypeReferencesParameter(formal->type, index)) {
+        return true;
+      }
+    }
+    return false;
+  }
+  return PatternTypeReferencesParameter(type->next, index);
+}
+
+static bool PartialSpecializationPatternReferencesParameter(
+    ClassTemplatePartialSpecialization* partial, int index) {
+  for (size_t i = 0; i < partial->pattern_arguments.length; i++) {
+    if (PatternArgumentReferencesParameter(
+            partial->pattern_arguments.value.p[i], index)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /* True if every (non-pack) parameter of a partial specialization received a
- * binding during pattern matching, i.e. the specialization fully applies. */
+ * binding during pattern matching, i.e. the specialization fully applies.
+ * Nested partials also record the enclosing class's parameters (`[CONFIG,
+ * EVALUATE_FUNC]` for `HaveDeletables<true, EVALUATE_FUNC>` inside
+ * `Table<CONFIG>`).  Those enclosing parameters are not deduced from the
+ * nested argument list, so only parameters named by the pattern must bind. */
 static bool PartialSpecializationBindingsComplete(
     ClassTemplatePartialSpecialization* partial, Vector* bindings) {
   for (size_t i = 0; i < partial->template_parameters.length; i++) {
     TemplateParameter* param = partial->template_parameters.value.p[i];
     if (param == NULL || param->is_parameter_pack) {
+      continue;
+    }
+    if (!PartialSpecializationPatternReferencesParameter(partial,
+                                                         param->index)) {
       continue;
     }
     if (param->index < 0 || (size_t)param->index >= bindings->length ||
@@ -10836,22 +11188,28 @@ static bool TemplateNonTypeArgumentMatchesParameter(
            TypeIsNullPointer(param->type);
   }
   if (value_kind == kTemplateValuePointer) {
-    if (!TypeIsPointer(arg->type) || !TypeIsPointer(param->type)) {
-      return false;
+    /* [temp.param]/8: a function-type NTTP adjusts to a pointer to function,
+     * so `template<int compare(const E&, const E&)>` accepts `&cmp` / `cmp`. */
+    TypeRecord* param_fn = NULL;
+    if (TypeIsFunction(param->type)) {
+      param_fn = param->type;
+    } else if (TypeIsPointer(param->type) && param->type->next != NULL &&
+               TypeIsFunction(param->type->next)) {
+      param_fn = param->type->next;
     }
     bool argument_is_function =
-        arg->type->next != NULL && TypeIsFunction(arg->type->next);
-    bool parameter_is_function =
-        param->type->next != NULL && TypeIsFunction(param->type->next);
-    if (argument_is_function != parameter_is_function) {
-      return false;
-    }
-    if (argument_is_function) {
-      return GetQualifiers(arg->type) == GetQualifiers(param->type) &&
-             TypeEqualIgnoringFunctionNoexcept(arg->type->next,
-                                               param->type->next) &&
-             (!param->type->next->info.function.is_noexcept ||
+        TypeIsPointer(arg->type) && arg->type->next != NULL &&
+        TypeIsFunction(arg->type->next);
+    if (param_fn != NULL || argument_is_function) {
+      if (param_fn == NULL || !argument_is_function) {
+        return false;
+      }
+      return TypeEqualIgnoringFunctionNoexcept(arg->type->next, param_fn) &&
+             (!param_fn->info.function.is_noexcept ||
               arg->type->next->info.function.is_noexcept);
+    }
+    if (!TypeIsPointer(arg->type) || !TypeIsPointer(param->type)) {
+      return false;
     }
     return TypeAssignmentCompatible(arg->type, param->type);
   }
@@ -10883,10 +11241,93 @@ static bool IntegralConstantMemberValue(TypeRecord* type, int64_t* out) {
   return true;
 }
 
+// Function type of a non-type parameter declared as a function or as a
+// pointer to function.  `unsigned (*HASH)(K const&)` and
+// `unsigned HASH(K const&)` both name a function type here.
+static TypeRecord* NonTypeParameterFunctionType(TypeRecord* param_type) {
+  if (param_type == NULL) {
+    return NULL;
+  }
+  if (TypeIsFunction(param_type)) {
+    return param_type;
+  }
+  if (TypeIsPointer(param_type) && param_type->next != NULL &&
+      TypeIsFunction(param_type->next)) {
+    return param_type->next;
+  }
+  return NULL;
+}
+
+// `ResourceHashtable<K, V, ..., &HashFn>` where `HashFn` is a function
+// template.  [temp.deduct.funcaddr] picks the specialization from the
+// parameter's function type so a later `HASH(key)` calls that instance
+// instead of remaining an unresolved dependent call on the primary.
+static bool ConvertFunctionTemplateNonTypeArgument(TypeParser* parser,
+                                                   TemplateParameter* param,
+                                                   TemplateArgument* arg,
+                                                   Vector* completed) {
+  TypeRecord* param_type = param->type;
+  TypeRecord* substituted = NULL;
+  // The HASH parameter is `unsigned (*)(K const&)`.  While completing
+  // `Table<int*, int, hash_ptr>`, `param->type` still names `K`; substitute
+  // the arguments already completed so deduction sees `int* const&`.
+  if (parser != NULL && completed != NULL &&
+      TypeContainsTemplateParameter(param_type)) {
+    substituted = SubstituteTemplateParameters(parser, param_type, completed);
+    if (substituted != NULL) {
+      param_type = substituted;
+    }
+  }
+  TypeRecord* target_fn = NonTypeParameterFunctionType(param_type);
+  if (target_fn == NULL || TypeContainsTemplateParameter(param_type) ||
+      TemplateArgumentConcreteValueKind(arg) != kTemplateValuePointer) {
+    TypeRecordDelete(substituted);
+    return true;
+  }
+  Symbol* symbol = TemplateArgumentExtraOf(arg)->value_symbol;
+  if (symbol == NULL || !symbol->flags.is_template || symbol->type == NULL ||
+      !TypeIsFunction(symbol->type) ||
+      symbol->flags.is_template_template_parameter) {
+    TypeRecordDelete(substituted);
+    return true;
+  }
+  Vector* deduced = TypeDeduceFunctionTemplateArgumentsFromFunctionType(
+      &compiler->syntax, symbol, /*explicit_args=*/NULL, target_fn);
+  if (deduced == NULL) {
+    TypeRecordDelete(substituted);
+    return true;
+  }
+  Symbol* instantiated = TypeInstantiateFunctionTemplateWithCompletedArguments(
+      &compiler->syntax, symbol, deduced);
+  VectorDeleteWithContents(deduced,
+                           (VectorElementDestructor)TemplateArgumentDelete,
+                           /*free_element=*/false);
+  if (instantiated == NULL || instantiated == symbol ||
+      instantiated->flags.is_template || instantiated->type == NULL) {
+    TypeRecordDelete(substituted);
+    return true;
+  }
+  TemplateArgumentMutableExtra(arg)->value_symbol = instantiated;
+  TypeRecordDelete(arg->type);
+  if (TypeIsPointer(param_type)) {
+    arg->type = TypeRecordCopy(param_type);
+  } else {
+    arg->type = NewPointerTo(kQualPlain, TypeRecordCopy(instantiated->type));
+  }
+  TypeRecordDelete(substituted);
+  return true;
+}
+
 static bool ConvertNonTypeArgumentToParameterType(TypeParser* parser,
                                                    TemplateParameter* param,
-                                                   TemplateArgument* arg) {
-  (void)parser;
+                                                   TemplateArgument* arg,
+                                                   Vector* completed) {
+  if (param != NULL && arg != NULL && param->type != NULL &&
+      param->kind == kTemplateParameterNonType &&
+      arg->kind == kTemplateParameterNonType &&
+      arg->dependent_expr == NULL && arg->template_parameter_index < 0) {
+    ConvertFunctionTemplateNonTypeArgument(parser, param, arg, completed);
+  }
   if (param == NULL || arg == NULL || param->type == NULL ||
       param->kind != kTemplateParameterNonType ||
       arg->kind != kTemplateParameterNonType ||
@@ -11151,6 +11592,72 @@ static bool SubstituteDependentNonTypeParameterTypes(TypeParser* parser,
   return true;
 }
 
+/* True when `type` names a template parameter whose source name is not one of
+ * `own_parameters`.  A member template cloned onto an instantiation can keep a
+ * default such as `Iter2 = Iter` after `Iter2` has been renumbered to 0; `Iter`
+ * is then an enclosing class parameter, not an argument of this function. */
+static bool TypeMentionsForeignTemplateParameter(TypeRecord* type,
+                                                 Vector* own_parameters) {
+  if (type == NULL) {
+    return false;
+  }
+  if (type->template_parameter_index >= 0) {
+    const String* name = TypeDependentOf(type)->template_parameter_name;
+    bool own = false;
+    if (name != NULL && name->value != NULL && own_parameters != NULL) {
+      for (size_t i = 0; i < own_parameters->length; i++) {
+        TemplateParameter* param = own_parameters->value.p[i];
+        if (param != NULL && param->name.value != NULL &&
+            strcmp(param->name.value, name->value) == 0) {
+          own = true;
+          break;
+        }
+      }
+    } else if (own_parameters != NULL &&
+               (size_t)type->template_parameter_index <
+                   own_parameters->length) {
+      own = true;
+    }
+    if (!own) {
+      return true;
+    }
+  }
+  if (TypeMentionsForeignTemplateParameter(type->next, own_parameters)) {
+    return true;
+  }
+  if (type->template_arguments != NULL) {
+    for (size_t i = 0; i < type->template_arguments->length; i++) {
+      TemplateArgument* arg = type->template_arguments->value.p[i];
+      if (arg != NULL &&
+          TypeMentionsForeignTemplateParameter(arg->type, own_parameters)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/* Substitute enclosing class-template arguments into a default that still
+ * names those parameters.  Completing the member template only has the
+ * member's own arguments, so `Iter` would otherwise stay dependent and the
+ * defaulted candidate would be discarded. */
+static TypeRecord* SubstituteDefaultTypeEnclosingArguments(
+    TypeParser* parser, TypeRecord* default_type, Vector* own_parameters) {
+  if (parser == NULL || default_type == NULL) {
+    return NULL;
+  }
+  if (parser->template_substitution_target == NULL ||
+      !TypeMentionsForeignTemplateParameter(default_type, own_parameters)) {
+    return NULL;
+  }
+  Struct* owner = parser->template_substitution_target;
+  Vector* enclosing = StructConcreteTemplateArguments(owner);
+  if (enclosing == NULL) {
+    return NULL;
+  }
+  return SubstituteTemplateParameters(parser, default_type, enclosing);
+}
+
 /* Produce a full template argument vector with one entry per declared
  * parameter: copy supplied `args`, substitute defaults (which may themselves
  * reference earlier parameters) for any omitted trailing parameters, and gather
@@ -11276,9 +11783,17 @@ static Vector* CompleteTemplateArguments(TypeParser* parser,
           param->default_type != NULL) {
         bool saved_substitution_failed = parser->template_substitution_failed;
         parser->template_substitution_failed = false;
+        TypeRecord* default_pattern = param->default_type;
+        TypeRecord* enclosing_default = SubstituteDefaultTypeEnclosingArguments(
+            parser, param->default_type, template_parameters);
+        if (enclosing_default != NULL) {
+          default_pattern = enclosing_default;
+        }
         TypeRecord* default_type =
-            SubstituteTemplateParameters(parser, param->default_type,
-                                         completed);
+            SubstituteTemplateParameters(parser, default_pattern, completed);
+        if (enclosing_default != NULL) {
+          TypeRecordDelete(enclosing_default);
+        }
         bool substitution_failed =
             parser->template_substitution_failed || default_type == NULL;
         parser->template_substitution_failed = saved_substitution_failed;
@@ -11414,7 +11929,8 @@ static Vector* CompleteTemplateArguments(TypeParser* parser,
       return NULL;
     }
     if (param->kind == kTemplateParameterNonType &&
-        !ConvertNonTypeArgumentToParameterType(parser, param, arg)) {
+        !ConvertNonTypeArgumentToParameterType(parser, param, arg,
+                                               completed)) {
       if (report_mismatch) {
         SyntaxError(parser->syntax,
                     "Template non-type argument is not compatible with parameter type");
@@ -12152,10 +12668,17 @@ static Vector* CompleteFunctionTemplateArgumentsUnsuspended(
     }
     parameters_for_completion = rebased_parameters;
   }
+  Struct* saved_substitution_target = parser->template_substitution_target;
+  if (parser->template_substitution_target == NULL &&
+      func->info.function.cxx_member_owner != NULL) {
+    parser->template_substitution_target =
+        func->info.function.cxx_member_owner;
+  }
   Vector* completed =
       CompleteTemplateArguments(parser, parameters_for_completion, args,
                                 "Function template instantiation is not supported yet",
                                 emit_error, ownership);
+  parser->template_substitution_target = saved_substitution_target;
   if (rebased_parameters != NULL) {
     VectorDeleteWithContents(rebased_parameters,
                              (VectorElementDestructor)TemplateParameterDelete,
@@ -12758,7 +13281,9 @@ static TypeRecord* InstantiateSimpleClassTemplateUnchecked(
   bool memoize = templ != NULL && TemplateMemoArgumentsConcrete(args) &&
                  !(parser->syntax != NULL &&
                    parser->syntax->defer_template_ids_naming_class_head &&
-                   parser->syntax->cxx_class_head != NULL);
+                   parser->syntax->cxx_class_head != NULL) &&
+                 !(g_force_instantiate_incomplete_class_args == 0 &&
+                   TypeTemplateArgumentsNameIncompleteClass(args));
   TemplateMemo key;
   TemplateMemoWatch watch;
   if (memoize) {
@@ -12868,6 +13393,37 @@ static TypeRecord* InstantiateSimpleClassTemplateUncached(
       (TypeTemplateArgumentsNameStruct(completed_args,
                                        parser->syntax->cxx_class_head) ||
        TypeTemplateArgumentsNameIncompleteClass(completed_args))) {
+    TypeRecord* deferred = TypeRecordCopy(templ->type);
+    deferred->template_origin = templ;
+    if (deferred->template_arguments != NULL) {
+      VectorDeleteWithContents(deferred->template_arguments,
+                               (VectorElementDestructor)TemplateArgumentDelete,
+                               /*free_element=*/false);
+    }
+    deferred->template_arguments = completed_args;
+    return deferred;
+  }
+  // `class Foo; PaddedEnd<Foo>* p;` and `static PaddedEnd<Self>*` inside
+  // Self's body name a specialization whose non-type arguments can depend on
+  // `sizeof(Foo)`.  Instantiating now would fold that sizeof as 0 (or as the
+  // members seen so far) and cache the wrong layout.  Keep the template-id
+  // deferred until the argument class is complete; materialization and member
+  // lookup force the instantiation when the complete type is required.
+  if (g_force_instantiate_incomplete_class_args == 0 &&
+      TypeTemplateArgumentsNameIncompleteClass(completed_args)) {
+    String existing_name;
+    StringInit(&existing_name, NULL);
+    AppendTemplateInstantiationName(&existing_name, templ, completed_args);
+    Symbol* already_instantiated =
+        FindTemplateInstantiationTag(parser, templ, &existing_name);
+    StringDestruct(&existing_name);
+    if (IsExistingClassTemplateInstance(already_instantiated)) {
+      *instance = already_instantiated;
+      VectorDeleteWithContents(completed_args,
+                               (VectorElementDestructor)TemplateArgumentDelete,
+                               /*free_element=*/false);
+      return ExistingClassTemplateInstanceType(already_instantiated);
+    }
     TypeRecord* deferred = TypeRecordCopy(templ->type);
     deferred->template_origin = templ;
     if (deferred->template_arguments != NULL) {
@@ -13329,7 +13885,9 @@ static TypeRecord* InstantiateSimpleClassTemplateUncached(
       StructMember* existing =
           MapFindPointerKey(&str->symbol_table, &instantiated->symbol->name);
       if (existing != NULL) {
-        AppendStructMemberOverload(parser, str, existing, instantiated);
+        if (!ReplaceHiddenUsingMember(parser, str, existing, instantiated)) {
+          AppendStructMemberOverload(parser, str, existing, instantiated);
+        }
       } else {
         AddStructMember(parser, str, instantiated);
       }
@@ -13664,8 +14222,10 @@ TypeRecord* TypeInstantiateClassTemplate(Syntax* syntax, Symbol* templ,
   TypeParserInit(&parser, syntax->lex, syntax, STO(implicit),
                  syntax->context);
   TypeParserCopySubstitutionFromSyntax(&parser, syntax);
+  g_force_instantiate_incomplete_class_args++;
   TypeRecord* type = InstantiateSimpleClassTemplateImpl(&parser, templ, args,
                                                         /*emit_constraint_error=*/true);
+  g_force_instantiate_incomplete_class_args--;
   TypeParserDestruct(&parser);
   return type;
 }
@@ -13678,8 +14238,10 @@ TypeRecord* TypeInstantiateClassTemplateQuiet(Syntax* syntax, Symbol* templ,
   TypeParserInit(&parser, syntax->lex, syntax, STO(implicit),
                  syntax->context);
   TypeParserCopySubstitutionFromSyntax(&parser, syntax);
+  g_force_instantiate_incomplete_class_args++;
   TypeRecord* type = InstantiateSimpleClassTemplateImpl(&parser, templ, args,
                                                         /*emit_constraint_error=*/false);
+  g_force_instantiate_incomplete_class_args--;
   TypeParserDestruct(&parser);
   return type;
 }
@@ -13704,6 +14266,14 @@ TypeRecord* TypeMaterializeClassTemplateSpecialization(Syntax* syntax,
     TypeRecordDelete(selected);
   }
   if (TypeIsPointer(type) || TypeIsReference(type)) {
+    // A pointer does not need the pointee complete.  Instantiating
+    // `PaddedEnd<Foo>` while `Foo` is still incomplete would cache a layout
+    // computed from `sizeof(Foo) == 0`.
+    if (type->next != NULL && type->next->template_arguments != NULL &&
+        TypeTemplateArgumentsNameIncompleteClass(
+            type->next->template_arguments)) {
+      return type;
+    }
     TypeRecord* next =
         TypeMaterializeClassTemplateSpecialization(syntax, type->next);
     if (next == type->next) {

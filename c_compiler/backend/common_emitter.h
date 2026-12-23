@@ -30,6 +30,17 @@ void EmitTlsBSSVariable(UninitializedStaticVariable* var, FILE* fp);
 void EmitTlsVariable(InitializedStaticVariable* var, FILE* fp);
 void EmitInitFiniArrayEntries(Vector* functions, bool is_fini, FILE* fp);
 void EmitFunctionSection(FILE* fp, const char* func_name);
+void EmitElfVisibility(FILE* fp, const char* name, const struct Symbol* symbol);
+void EmitElfSymver(FILE* fp, const char* name, const struct Symbol* symbol);
+int ElfSymbolVisibility(const struct Symbol* symbol);
+void EmitModuleVisibility(AsmModule* module, const char* name,
+                          const struct Symbol* symbol);
+void EmitModuleSymver(AsmModule* module, const char* name,
+                      const struct Symbol* symbol);
+void EmitEmittedFunctionSymvers(FILE* fp);
+void EmitEmittedFunctionSymversToModule(AsmModule* module);
+void EmitGnuAliases(FILE* fp);
+void EmitGnuAliasesToModule(AsmModule* module);
 void EmitFunctionSectionToModule(AsmModule* module, const char* func_name);
 
 // The recorded init or fini functions, in the order they have to run.  A

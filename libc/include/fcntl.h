@@ -9,6 +9,8 @@
 #ifndef fcntl_h
 #define fcntl_h
 
+#include <sys/types.h>
+
 
 #ifndef __SIZE_T
 #if defined(__LP64__)
@@ -212,6 +214,11 @@ typedef long fpos_t;
 #ifndef F_INPROGRESS
 #define F_INPROGRESS 16
 #endif
+#ifndef F_GETLK64
+#define F_GETLK64 F_GETLK
+#define F_SETLK64 F_SETLK
+#define F_SETLKW64 F_SETLKW
+#endif
 #endif /* __DAVECC_NATIVE_DARWIN__ */
 
 #define LOCK_SH 1
@@ -238,6 +245,14 @@ struct flock {
   off_t l_len;
   pid_t l_pid;
 };
+
+struct flock64 {
+  short l_type;
+  short l_whence;
+  off64_t l_start;
+  off64_t l_len;
+  pid_t l_pid;
+};
 #endif
 
 #ifdef __cplusplus
@@ -254,9 +269,13 @@ extern "C" {
 
 int open(const char* filename, int mode, ...);
 int openat(int dirfd, const char* filename, int mode, ...);
+int open64(const char* filename, int mode, ...);
+int openat64(int dirfd, const char* filename, int mode, ...);
+int creat64(const char* filename, unsigned short mode);
 int close(int fd);
 int fcntl(int fd, int cmd, ...);
 int posix_fadvise(int fd, off_t offset, off_t len, int advice);
+int posix_fadvise64(int fd, off_t offset, off_t len, int advice);
 int posix_fallocate(int fd, off_t offset, off_t len);
 
 #ifdef __cplusplus

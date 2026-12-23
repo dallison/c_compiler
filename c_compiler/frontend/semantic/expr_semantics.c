@@ -216,9 +216,15 @@ static ASTNode* AnalyzeExpressionPreDispatch(ASTNode* node,
     }
   }
   if (UnaryOperatorFunctionName(node->op) != NULL) {
-    ASTNode* overloaded = TryAnalyzeOverloadedUnaryOperator(unary_node);
-    if (overloaded != NULL) {
-      return overloaded;
+    // Implicit `&` for a member-call `this` pointer is builtin address-of.
+    // Re-analysis of a cloned call must not select a user `operator&`
+    // (`hb_array_t::operator&` returns `Type*`, not the object address).
+    if (node->op != AST_OP(address) ||
+        (node->flags & kASTBuiltinAddress) == 0) {
+      ASTNode* overloaded = TryAnalyzeOverloadedUnaryOperator(unary_node);
+      if (overloaded != NULL) {
+        return overloaded;
+      }
     }
   }
   return NULL;

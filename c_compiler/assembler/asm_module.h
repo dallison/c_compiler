@@ -87,6 +87,8 @@ typedef enum {
   kAsmModuleOpInstruction,
   kAsmModuleOpWords,
   kAsmModuleOpText,
+  kAsmModuleOpSymver,
+  kAsmModuleOpAlias,
 } AsmModuleOpKind;
 
 typedef struct {
@@ -110,6 +112,7 @@ typedef struct {
       bool defined;
       bool exported;
       bool common;
+      int visibility;
     } symbol;
     struct {
       const char* name;
@@ -157,6 +160,16 @@ typedef struct {
       String name;
       String value;
     } text;
+    struct {
+      const char* real;
+      const char* versioned;
+    } symver;
+    struct {
+      const char* name;
+      const char* target;
+      AssemblerSymbolBinding binding;
+      int visibility;
+    } alias;
   } u;
 } AsmModuleOp;
 
@@ -201,8 +214,14 @@ void AsmModuleSymbol(AsmModule* module, const char* name,
                      AssemblerSymbolType type, AssemblerSymbolBinding binding,
                      int32_t size, int32_t alignment, bool defined,
                      bool exported, bool common);
+void AsmModuleSymbolVisibility(AsmModule* module, const char* name,
+                               int visibility);
 void AsmModuleSymbolSize(AsmModule* module, const char* name,
                          const AsmExpr* value);
+void AsmModuleSymver(AsmModule* module, const char* real,
+                     const char* versioned);
+void AsmModuleAlias(AsmModule* module, const char* name, const char* target,
+                    AssemblerSymbolBinding binding, int visibility);
 void AsmModuleInteger(AsmModule* module, int width, const AsmExpr* value);
 void AsmModuleBytes(AsmModule* module, const void* bytes, size_t length);
 void AsmModuleString(AsmModule* module, const char* value, bool zero_terminate);

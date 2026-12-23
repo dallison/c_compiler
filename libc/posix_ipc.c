@@ -15,6 +15,7 @@
 #include <link.h>
 #include <ifaddrs.h>
 #include <net/if.h>
+#include <net/if_arp.h>
 #include <netdb.h>
 #include <sys/socket.h>
 #include <stdlib.h>
@@ -26,7 +27,9 @@
 #if !defined(__DAVECC_NATIVE_LINUX__) && !defined(__DAVECC_NATIVE_DARWIN__)
 
 #include <arpa/inet.h>
+#include <arpa/nameser.h>
 #include <netinet/in.h>
+#include <resolv.h>
 #include <syscall.h>
 #if defined(__DAVECC_DAVEOS__)
 #include <davecc_daveos_syscalls.h>
@@ -67,6 +70,10 @@ int ftruncate(int fd, off_t length) {
   int64_t wide = (int64_t)length;
   return Fail(syscall(SYS_FTRUNCATE, fd, &wide));
 #endif
+}
+
+int ftruncate64(int fd, off_t length) {
+  return ftruncate(fd, length);
 }
 
 int socket(int domain, int type, int protocol) {
@@ -385,6 +392,113 @@ static void MaskFromPrefix(unsigned char* out, unsigned prefix) {
     out[prefix / 8] = (unsigned char)(0xffu << (8 - (prefix % 8)));
   }
 }
+
+static int FindIf(const char* name, struct daveos_iflist* out) {
+  struct daveos_iflist info[32];
+  int n;
+  int i;
+  if (name == NULL || name[0] == '\0' || out == NULL) {
+    errno = EINVAL;
+    return -1;
+  }
+  n = IfList(info, 32);
+  if (n < 0) return -1;
+  if (n > 32) n = 32;
+  for (i = 0; i < n; i++) {
+    if (strcmp(info[i].name, name) == 0) {
+      *out = info[i];
+      return 0;
+    }
+  }
+  errno = ENODEV;
+  return -1;
+}
+
+static void FillV4(struct sockaddr* sa, unsigned host_addr) {
+  struct sockaddr_in* v4 = (struct sockaddr_in*)sa;
+  memset(sa, 0, sizeof(*sa));
+  v4->sin_family = AF_INET;
+  v4->sin_addr.s_addr = htonl(host_addr);
+}
+
+static int NetIoctl(unsigned long request, void* arg) {
+  if (arg == NULL) {
+    errno = EFAULT;
+    return -1;
+  }
+  if (request == SIOCGIFCONF) {
+    struct ifconf* ifc = (struct ifconf*)arg;
+    struct daveos_iflist info[32];
+    int n = IfList(info, 32);
+    int i;
+    int stored = 0;
+    if (n < 0) return -1;
+    if (n > 32) n = 32;
+    if (ifc->ifc_buf == NULL) {
+      ifc->ifc_len = n * (int)sizeof(struct ifreq);
+      return 0;
+    }
+    if (ifc->ifc_len < 0) {
+      errno = EINVAL;
+      return -1;
+    }
+    for (i = 0; i < n; i++) {
+      struct ifreq req;
+      if ((stored + 1) * (int)sizeof(struct ifreq) > ifc->ifc_len) {
+        break;
+      }
+      memset(&req, 0, sizeof(req));
+      memcpy(req.ifr_name, info[i].name, IFNAMSIZ);
+      req.ifr_name[IFNAMSIZ - 1] = '\0';
+      FillV4(&req.ifr_addr, info[i].addr);
+      memcpy(ifc->ifc_req + stored, &req, sizeof(req));
+      stored++;
+    }
+    ifc->ifc_len = stored * (int)sizeof(struct ifreq);
+    return 0;
+  }
+
+  {
+    struct ifreq* ifr = (struct ifreq*)arg;
+    struct daveos_iflist info;
+    ifr->ifr_name[IFNAMSIZ - 1] = '\0';
+    if (FindIf(ifr->ifr_name, &info) != 0) {
+      return -1;
+    }
+    if (request == SIOCGIFFLAGS) {
+      ifr->ifr_flags = (short)info.flags;
+      return 0;
+    }
+    if (request == SIOCGIFADDR) {
+      FillV4(&ifr->ifr_addr, info.addr);
+      return 0;
+    }
+    if (request == SIOCGIFNETMASK) {
+      FillV4(&ifr->ifr_netmask, info.netmask);
+      return 0;
+    }
+    if (request == SIOCGIFBRDADDR) {
+      unsigned bcast = info.addr | ~info.netmask;
+      FillV4(&ifr->ifr_broadaddr, bcast);
+      return 0;
+    }
+    if (request == SIOCGIFINDEX) {
+      ifr->ifr_ifindex = info.index;
+      return 0;
+    }
+    if (request == SIOCGIFMTU) {
+      ifr->ifr_mtu = (info.flags & IFF_LOOPBACK) != 0 ? 65536 : 1500;
+      return 0;
+    }
+    if (request == SIOCGIFHWADDR) {
+      memset(&ifr->ifr_hwaddr, 0, sizeof(ifr->ifr_hwaddr));
+      ifr->ifr_hwaddr.sa_family = ARPHRD_ETHER;
+      return 0;
+    }
+  }
+  errno = ENOTTY;
+  return -1;
+}
 #endif
 
 int getifaddrs(struct ifaddrs** list) {
@@ -641,6 +755,16 @@ int ioctl(int fd, unsigned long request, ...) {
     }
     return 0;
   }
+  if (request == SIOCGIFCONF || request == SIOCGIFFLAGS ||
+      request == SIOCGIFADDR || request == SIOCGIFBRDADDR ||
+      request == SIOCGIFNETMASK || request == SIOCGIFMTU ||
+      request == SIOCGIFHWADDR || request == SIOCGIFINDEX) {
+    va_list ap;
+    va_start(ap, request);
+    void* arg = va_arg(ap, void*);
+    va_end(ap);
+    return NetIoctl(request, arg);
+  }
   /* Any other request belongs to the device (the framebuffer, a driver's
    * own commands). The kernel answers it or says ENOTTY. */
   va_list ap;
@@ -669,6 +793,9 @@ uint16_t htons(uint16_t value) { return Swap16(value); }
 uint16_t ntohs(uint16_t value) { return Swap16(value); }
 uint32_t htonl(uint32_t value) { return Swap32(value); }
 uint32_t ntohl(uint32_t value) { return Swap32(value); }
+
+const struct in6_addr in6addr_any = IN6ADDR_ANY_INIT;
+const struct in6_addr in6addr_loopback = IN6ADDR_LOOPBACK_INIT;
 
 static int ParseV4(const char* text, unsigned char* out) {
   unsigned parts[4];
@@ -1193,6 +1320,10 @@ struct dirent* readdir(DIR* directory) {
   directory->entry.d_ino = 0;
   directory->entry.d_type = (unsigned char)entry.type;
   return &directory->entry;
+}
+
+struct dirent64* readdir64(DIR* directory) {
+  return (struct dirent64*)readdir(directory);
 }
 
 int closedir(DIR* directory) {
@@ -1994,7 +2125,7 @@ int getaddrinfo(const char* node, const char* service,
     protocol = hints->ai_protocol;
   }
   if ((flags & ~(AI_PASSIVE | AI_CANONNAME | AI_NUMERICHOST | AI_NUMERICSERV |
-                 AI_ADDRCONFIG)) != 0) {
+                 AI_ADDRCONFIG | AI_V4MAPPED | AI_ALL)) != 0) {
     return EAI_BADFLAGS;
   }
   if (family != AF_UNSPEC && family != AF_INET && family != AF_INET6) {
@@ -2016,7 +2147,8 @@ int getaddrinfo(const char* node, const char* service,
   prc = ParseService(service, numeric_serv, &port);
   if (prc != 0) return prc;
   want6 = family == AF_UNSPEC || family == AF_INET6;
-  want4 = family == AF_UNSPEC || family == AF_INET;
+  want4 = family == AF_UNSPEC || family == AF_INET ||
+          (family == AF_INET6 && (flags & AI_V4MAPPED) != 0);
   if (node == NULL || node[0] == '\0') {
     if ((flags & AI_PASSIVE) != 0) {
       have6 = want6;
@@ -2057,18 +2189,42 @@ int getaddrinfo(const char* node, const char* service,
     }
   }
   if (!have6 && !have4) return EAI_NONAME;
-  if (have6) {
-    if (AiPush(&head, &tail, AF_INET6, socktype, protocol, port, addr6, 16) ==
-        NULL) {
-      freeaddrinfo(head != NULL ? &head->ai : NULL);
-      return EAI_MEMORY;
+  if (family == AF_INET6 && (flags & AI_V4MAPPED) != 0) {
+    unsigned char mapped[16];
+    if (have6) {
+      if (AiPush(&head, &tail, AF_INET6, socktype, protocol, port, addr6, 16) ==
+          NULL) {
+        freeaddrinfo(head != NULL ? &head->ai : NULL);
+        return EAI_MEMORY;
+      }
     }
-  }
-  if (have4) {
-    if (AiPush(&head, &tail, AF_INET, socktype, protocol, port, addr4, 4) ==
-        NULL) {
-      freeaddrinfo(head != NULL ? &head->ai : NULL);
-      return EAI_MEMORY;
+    if (have4 && (!have6 || (flags & AI_ALL) != 0)) {
+      memset(mapped, 0, sizeof mapped);
+      mapped[10] = 0xff;
+      mapped[11] = 0xff;
+      if (addr4 != NULL) {
+        memcpy(mapped + 12, addr4, 4);
+      }
+      if (AiPush(&head, &tail, AF_INET6, socktype, protocol, port, mapped, 16) ==
+          NULL) {
+        freeaddrinfo(head != NULL ? &head->ai : NULL);
+        return EAI_MEMORY;
+      }
+    }
+  } else {
+    if (have6) {
+      if (AiPush(&head, &tail, AF_INET6, socktype, protocol, port, addr6, 16) ==
+          NULL) {
+        freeaddrinfo(head != NULL ? &head->ai : NULL);
+        return EAI_MEMORY;
+      }
+    }
+    if (have4) {
+      if (AiPush(&head, &tail, AF_INET, socktype, protocol, port, addr4, 4) ==
+          NULL) {
+        freeaddrinfo(head != NULL ? &head->ai : NULL);
+        return EAI_MEMORY;
+      }
     }
   }
   if ((flags & AI_CANONNAME) != 0 && node != NULL && head != NULL) {
@@ -2171,6 +2327,354 @@ int getnameinfo(const struct sockaddr* addr, socklen_t addrlen, char* host,
     memcpy(serv, tmp, (size_t)n + 1);
   }
   return 0;
+}
+
+int alphasort(const struct dirent** a, const struct dirent** b) {
+  return strcmp((*a)->d_name, (*b)->d_name);
+}
+
+int versionsort(const struct dirent** a, const struct dirent** b) {
+  return strverscmp((*a)->d_name, (*b)->d_name);
+}
+
+int scandir(const char* dir, struct dirent*** namelist,
+            int (*filter)(const struct dirent*),
+            int (*compar)(const struct dirent**, const struct dirent**)) {
+  if (dir == NULL || namelist == NULL) {
+    errno = EINVAL;
+    return -1;
+  }
+  DIR* directory = opendir(dir);
+  if (directory == NULL) {
+    return -1;
+  }
+  struct dirent** list = NULL;
+  size_t count = 0;
+  size_t capacity = 0;
+  struct dirent* entry;
+  while ((entry = readdir(directory)) != NULL) {
+    if (filter != NULL && !filter(entry)) {
+      continue;
+    }
+    if (count == capacity) {
+      size_t next = capacity == 0 ? 8 : capacity * 2;
+      struct dirent** grown = realloc(list, next * sizeof(*grown));
+      if (grown == NULL) {
+        for (size_t i = 0; i < count; i++) {
+          free(list[i]);
+        }
+        free(list);
+        closedir(directory);
+        errno = ENOMEM;
+        return -1;
+      }
+      list = grown;
+      capacity = next;
+    }
+    struct dirent* copy = malloc(sizeof(*copy));
+    if (copy == NULL) {
+      for (size_t i = 0; i < count; i++) {
+        free(list[i]);
+      }
+      free(list);
+      closedir(directory);
+      errno = ENOMEM;
+      return -1;
+    }
+    *copy = *entry;
+    list[count++] = copy;
+  }
+  closedir(directory);
+  if (compar != NULL && count > 1) {
+    qsort(list, count, sizeof(*list),
+          (int (*)(const void*, const void*))compar);
+  }
+  *namelist = list;
+  return (int)count;
+}
+
+struct __res_state _res;
+
+static void ResolverCopyName(char* dst, size_t cap, const char* src) {
+  size_t n = 0;
+  while (src[n] != '\0' && n + 1 < cap) {
+    dst[n] = src[n];
+    n++;
+  }
+  dst[n] = '\0';
+}
+
+int res_init(void) {
+  FILE* fp;
+  char line[256];
+  memset(&_res, 0, sizeof(_res));
+  _res.retrans = RES_TIMEOUT;
+  _res.retry = RES_DFLRETRY;
+  _res.options = RES_DEFAULT;
+  _res.ndots = 1;
+  _res.id = 1;
+  fp = fopen(_PATH_RESCONF, "r");
+  if (fp != NULL) {
+    while (fgets(line, (int)sizeof(line), fp) != NULL) {
+      char* p = line;
+      while (*p == ' ' || *p == '\t') p++;
+      if (strncmp(p, "nameserver", 10) == 0 && _res.nscount < MAXNS) {
+        struct in_addr addr;
+        p += 10;
+        while (*p == ' ' || *p == '\t') p++;
+        char* end = p;
+        while (*end != '\0' && *end != ' ' && *end != '\t' && *end != '\n' &&
+               *end != '\r') {
+          end++;
+        }
+        *end = '\0';
+        if (inet_pton(AF_INET, p, &addr) == 1) {
+          struct sockaddr_in* ns = &_res.nsaddr_list[_res.nscount++];
+          memset(ns, 0, sizeof(*ns));
+          ns->sin_family = AF_INET;
+          ns->sin_port = htons(NS_DEFAULTPORT);
+          ns->sin_addr = addr;
+        }
+      } else if ((strncmp(p, "domain", 6) == 0 || strncmp(p, "search", 6) == 0) &&
+                 _res.defdname[0] == '\0') {
+        p += 6;
+        while (*p == ' ' || *p == '\t') p++;
+        char* end = p;
+        while (*end != '\0' && *end != ' ' && *end != '\t' && *end != '\n' &&
+               *end != '\r') {
+          end++;
+        }
+        *end = '\0';
+        ResolverCopyName(_res.defdname, sizeof(_res.defdname), p);
+        _res.dnsrch[0] = _res.defdname;
+        _res.dnsrch[1] = NULL;
+      }
+    }
+    fclose(fp);
+  }
+  _res.options |= RES_INIT;
+  return 0;
+}
+
+int dn_skipname(const unsigned char* ptr, const unsigned char* eom) {
+  const unsigned char* p = ptr;
+  int guard = 0;
+  if (ptr == NULL || eom == NULL || ptr >= eom) return -1;
+  while (p < eom && guard < 128) {
+    unsigned n = *p;
+    if (n == 0) return (int)(p - ptr + 1);
+    if ((n & NS_CMPRSFLGS) == NS_CMPRSFLGS) {
+      if (p + 1 >= eom) return -1;
+      return (int)(p - ptr + 2);
+    }
+    if ((n & NS_CMPRSFLGS) != 0) return -1;
+    p += 1 + n;
+    guard++;
+  }
+  return -1;
+}
+
+int dn_expand(const unsigned char* msg, const unsigned char* eomorig,
+              const unsigned char* comp_dn, char* exp_dn, int length) {
+  const unsigned char* p = comp_dn;
+  int nwritten = 0;
+  int jumped = 0;
+  int consumed = 0;
+  int guard = 0;
+  if (msg == NULL || eomorig == NULL || comp_dn == NULL || exp_dn == NULL ||
+      length <= 0) {
+    errno = EINVAL;
+    return -1;
+  }
+  while (p < eomorig && guard < 128) {
+    unsigned n = *p;
+    if (n == 0) {
+      if (!jumped) consumed = (int)(p - comp_dn + 1);
+      if (nwritten == 0) {
+        exp_dn[0] = '\0';
+        return consumed > 0 ? consumed : 1;
+      }
+      exp_dn[nwritten - 1] = '\0';
+      return jumped ? consumed : (int)(p - comp_dn + 1);
+    }
+    if ((n & NS_CMPRSFLGS) == NS_CMPRSFLGS) {
+      int off;
+      if (p + 1 >= eomorig) break;
+      if (!jumped) consumed = (int)(p - comp_dn + 2);
+      off = (int)(((n & ~NS_CMPRSFLGS) << 8) | p[1]);
+      if (off < 0 || msg + off >= eomorig) break;
+      p = msg + off;
+      jumped = 1;
+      guard++;
+      continue;
+    }
+    if ((n & NS_CMPRSFLGS) != 0 || p + 1 + n > eomorig) break;
+    if (nwritten + (int)n + 1 > length) {
+      errno = EMSGSIZE;
+      return -1;
+    }
+    memcpy(exp_dn + nwritten, p + 1, n);
+    nwritten += (int)n;
+    exp_dn[nwritten++] = '.';
+    p += 1 + n;
+    guard++;
+  }
+  errno = EMSGSIZE;
+  return -1;
+}
+
+int dn_comp(const char* exp_dn, unsigned char* comp_dn, int length,
+            unsigned char** dnptrs, unsigned char** lastdnptr) {
+  const char* p = exp_dn;
+  int off = 0;
+  (void)dnptrs;
+  (void)lastdnptr;
+  if (exp_dn == NULL || comp_dn == NULL || length <= 0) {
+    errno = EINVAL;
+    return -1;
+  }
+  if (exp_dn[0] == '\0' || (exp_dn[0] == '.' && exp_dn[1] == '\0')) {
+    if (length < 1) return -1;
+    comp_dn[0] = 0;
+    return 1;
+  }
+  while (*p != '\0') {
+    const char* dot = p;
+    int lab;
+    while (*dot != '\0' && *dot != '.') dot++;
+    lab = (int)(dot - p);
+    if (lab <= 0 || lab > NS_MAXLABEL || off + 1 + lab >= length) {
+      errno = EMSGSIZE;
+      return -1;
+    }
+    comp_dn[off++] = (unsigned char)lab;
+    memcpy(comp_dn + off, p, (size_t)lab);
+    off += lab;
+    p = *dot == '.' ? dot + 1 : dot;
+  }
+  if (off + 1 > length) {
+    errno = EMSGSIZE;
+    return -1;
+  }
+  comp_dn[off++] = 0;
+  return off;
+}
+
+int res_mkquery(int op, const char* dname, int class_, int type,
+                const unsigned char* data, int datalen,
+                const unsigned char* newrr, unsigned char* buf, int buflen) {
+  int n;
+  (void)data;
+  (void)datalen;
+  (void)newrr;
+  if (dname == NULL || buf == NULL || buflen < NS_HFIXEDSZ + NS_QFIXEDSZ) {
+    errno = EINVAL;
+    return -1;
+  }
+  if ((_res.options & RES_INIT) == 0) res_init();
+  memset(buf, 0, (size_t)buflen);
+  _res.id++;
+  buf[0] = (unsigned char)(_res.id >> 8);
+  buf[1] = (unsigned char)_res.id;
+  buf[2] = (unsigned char)((op & 0x0f) << 3);
+  if ((_res.options & RES_RECURSE) != 0) buf[2] |= 0x01;
+  buf[5] = 1;
+  n = dn_comp(dname, buf + NS_HFIXEDSZ, buflen - NS_HFIXEDSZ - NS_QFIXEDSZ,
+              NULL, NULL);
+  if (n < 0) return -1;
+  buf[NS_HFIXEDSZ + n] = (unsigned char)(type >> 8);
+  buf[NS_HFIXEDSZ + n + 1] = (unsigned char)type;
+  buf[NS_HFIXEDSZ + n + 2] = (unsigned char)(class_ >> 8);
+  buf[NS_HFIXEDSZ + n + 3] = (unsigned char)class_;
+  return NS_HFIXEDSZ + n + NS_QFIXEDSZ;
+}
+
+int res_send(const unsigned char* msg, int msglen, unsigned char* answer,
+             int anslen) {
+  int i;
+  if (msg == NULL || answer == NULL || msglen <= 0 || anslen <= 0) {
+    errno = EINVAL;
+    return -1;
+  }
+  if ((_res.options & RES_INIT) == 0) res_init();
+  for (i = 0; i < _res.nscount; i++) {
+    int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    struct pollfd pfd;
+    int n;
+    int attempt;
+    if (fd < 0) return -1;
+    for (attempt = 0; attempt < _res.retry; attempt++) {
+      if (sendto(fd, msg, (size_t)msglen, 0,
+                 (struct sockaddr*)&_res.nsaddr_list[i],
+                 sizeof(_res.nsaddr_list[i])) != msglen) {
+        continue;
+      }
+      pfd.fd = fd;
+      pfd.events = POLLIN;
+      pfd.revents = 0;
+      if (poll(&pfd, 1, _res.retrans * 1000) <= 0) continue;
+      n = (int)recvfrom(fd, answer, (size_t)anslen, 0, NULL, NULL);
+      if (n > 0) {
+        close(fd);
+        return n;
+      }
+    }
+    close(fd);
+  }
+  errno = ETIMEDOUT;
+  return -1;
+}
+
+int res_query(const char* dname, int class_, int type, unsigned char* answer,
+              int anslen) {
+  unsigned char query[NS_PACKETSZ];
+  int qlen = res_mkquery(0, dname, class_, type, NULL, 0, NULL, query,
+                         (int)sizeof(query));
+  int n;
+  if (qlen < 0) return -1;
+  n = res_send(query, qlen, answer, anslen);
+  if (n < 0) {
+    h_errno = TRY_AGAIN;
+    return -1;
+  }
+  if (n < NS_HFIXEDSZ) {
+    h_errno = NO_RECOVERY;
+    return -1;
+  }
+  if ((answer[3] & 0x0f) == 3) {
+    h_errno = HOST_NOT_FOUND;
+    return -1;
+  }
+  if ((answer[3] & 0x0f) != 0) {
+    h_errno = NO_RECOVERY;
+    return -1;
+  }
+  return n;
+}
+
+int res_search(const char* dname, int class_, int type, unsigned char* answer,
+               int anslen) {
+  int n = res_query(dname, class_, type, answer, anslen);
+  int i;
+  if (n >= 0) return n;
+  if (dname == NULL || strchr(dname, '.') != NULL) return n;
+  if ((_res.options & RES_INIT) == 0) res_init();
+  for (i = 0; i < MAXDNSRCH && _res.dnsrch[i] != NULL; i++) {
+    char full[NS_MAXDNAME];
+    size_t a = strlen(dname);
+    size_t b = strlen(_res.dnsrch[i]);
+    if (a + 1 + b + 1 > sizeof(full)) continue;
+    memcpy(full, dname, a);
+    full[a] = '.';
+    memcpy(full + a + 1, _res.dnsrch[i], b + 1);
+    n = res_query(full, class_, type, answer, anslen);
+    if (n >= 0) return n;
+  }
+  return -1;
+}
+
+void res_close(void) {
+  _res._vcsock = -1;
 }
 
 #endif

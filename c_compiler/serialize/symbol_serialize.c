@@ -98,6 +98,7 @@ enum {
   kSym_is_name_independent = 59,
   kSym_name_independent_lookup_ambiguous = 60,
   kSym_template_template_parameter_kind = 61,
+  kSym_is_using_directive = 62,
 };
 
 static const WireFieldDesc kSymbolFields[] = {
@@ -167,6 +168,7 @@ static const WireFieldDesc kSymbolFields[] = {
      "name_independent_lookup_ambiguous"},
     {kSym_template_template_parameter_kind,
      "template_template_parameter_kind"},
+    {kSym_is_using_directive, "is_using_directive"},
 };
 
 //
@@ -706,6 +708,7 @@ static bool WriteSymbol(SerializeContext* ctx, WireBuffer* buf, void* obj) {
                  s->flags.is_name_independent);
   WriteBoolField(buf, kSym_name_independent_lookup_ambiguous,
                  s->flags.name_independent_lookup_ambiguous);
+  WriteBoolField(buf, kSym_is_using_directive, s->flags.is_using_directive);
   if (SymbolExtraOf(s)->template_template_parameters != NULL) {
     SerialWriteTemplateParameterVector(
         ctx, buf, kSym_template_template_parameters,
@@ -1080,6 +1083,10 @@ static bool ReadSymbol(DeserializeContext* ctx, WireBuffer* buf, void* obj) {
       case kSym_name_independent_lookup_ambiguous:
         WireReadBool(buf, &b);
         s->flags.name_independent_lookup_ambiguous = b;
+        break;
+      case kSym_is_using_directive:
+        WireReadBool(buf, &b);
+        s->flags.is_using_directive = b;
         break;
       case kSym_func_defn:
         s->value.func_defn =

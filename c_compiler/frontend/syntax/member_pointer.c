@@ -540,15 +540,39 @@ static TypeRecord* MemberPointerCharPointerType(void) {
   return NewPointerTo(kQualPlain, NewTypeRecordWithSize(kTypeChar, kQualPlain));
 }
 
+static bool MemberPointerAvoidTemporary(void) {
+  return compiler == NULL || compiler->current_function == NULL ||
+         compiler->decltype_operand != NULL ||
+         compiler->speculative_template_instantiation_depth > 0 ||
+         compiler->noexcept_operand_depth > 0 ||
+         compiler->syntax.parsing_sizeof_operand > 0;
+}
+
+static ASTNode* MemberPointerTakeObjectAddress(ASTNode* object,
+                                               SourceLocation location) {
+  if (object == NULL || object->type == NULL || TypeIsPointer(object->type)) {
+    return object;
+  }
+  if (object->value_category == kValueCategoryPrvalue &&
+      object->op != AST_OP(contents) &&
+      object->op != AST_OP(compound_literal) &&
+      !MemberPointerAvoidTemporary()) {
+    object = MaterializeTemporary(object, object->type);
+  }
+  return NewAnalyzedBuiltinAddressOf(object, location);
+}
+
 ASTNode* MemberPointerMaterializePrvalue(struct Syntax* syntax,
                                          SourceLocation location,
                                          ASTNode* member_ptr,
                                          TypeRecord* type) {
   (void)syntax;
-  if (member_ptr->value_category == kValueCategoryLvalue) {
+  if (member_ptr->value_category == kValueCategoryLvalue ||
+      member_ptr->op == AST_OP(contents) ||
+      MemberPointerAvoidTemporary()) {
     return member_ptr;
   }
-  Symbol* tmp = SyntaxNewTemporary(&compiler->syntax, type);
+  Symbol* tmp = SyntaxNewTemporary(&compiler->syntax, TypeRecordCopy(type));
   ASTNode* id = NewIdentifierASTNode(tmp, location);
   ASTNode* init =
       NewBinaryASTNode(AST_OP(assign), type, location, id, member_ptr);
@@ -564,11 +588,16 @@ static ASTNode* MemberPointerLoadField(ASTNode* member_ptr, TypeRecord* type,
       MemberPointerMaterializePrvalue(&compiler->syntax, location, member_ptr,
                                      type);
   if (!MemberPointerUsesPairLayout(type) && field_offset == 0) {
-    ASTNode* word = NewCastASTNode(MemberPointerWordType(), location, base);
-    return AnalyzeExpression(word);
+    if (TypeIsMemberPointer(type)) {
+      if (MemberPointerAvoidTemporary()) {
+        return NewIntConstantASTNode(0, MemberPointerWordType(), location);
+      }
+    } else {
+      ASTNode* word = NewCastASTNode(MemberPointerWordType(), location, base);
+      return AnalyzeExpression(word);
+    }
   }
-  ASTNode* addr = NewUnaryASTNode(AST_OP(address), NULL, location, base);
-  addr = AnalyzeExpression(addr);
+  ASTNode* addr = MemberPointerTakeObjectAddress(base, location);
   addr = NewCastASTNode(MemberPointerCharPointerType(), location, addr);
   addr = AnalyzeExpression(addr);
   ASTNode* offset =
@@ -729,11 +758,7 @@ ASTNode* MemberPointerApplyDataAccess(struct Syntax* syntax,
     receiver_type = receiver_type->next;
   }
 
-  ASTNode* object_addr = receiver;
-  if (!TypeIsPointer(receiver->type)) {
-    object_addr = NewUnaryASTNode(AST_OP(address), NULL, location, receiver);
-    object_addr = AnalyzeExpression(object_addr);
-  }
+  ASTNode* object_addr = MemberPointerTakeObjectAddress(receiver, location);
   object_addr = MemberPointerAdjustReceiverToOwner(
       object_addr, member_ptr->type, location);
 
@@ -843,11 +868,7 @@ static ASTNode* MemberPointerBuildVirtualCallee(ASTNode* receiver,
                                                 SourceLocation location) {
   ASTNode* receiver_clone = MemberPointerCloneReceiver(receiver);
   if (!receiver_is_pointer) {
-    TypeRecord* pointer_type = NewPointerTo(kQualPlain, receiver_clone->type);
-    ASTNode* address =
-        NewUnaryASTNode(AST_OP(address), pointer_type, location, receiver_clone);
-    address = AnalyzeExpression(address);
-    receiver_clone = address;
+    receiver_clone = MemberPointerTakeObjectAddress(receiver_clone, location);
   }
   ASTNode* vptr_name =
       NewStringConstantASTNode(NewString("__vptr"), NULL, location);
@@ -947,8 +968,34 @@ bool MemberPointerLowerRuntimeFunctionCall(VectorASTNode* call,
   // references into the deleted subtree.
   receiver = ASTNodeMove(receiver);
   member_ptr = ASTNodeMove(member_ptr);
-  member_ptr = MemberPointerMaterializePrvalue(&compiler->syntax, location,
-                                               member_ptr, member_ptr_type);
+
+  MemberPointerValue pm_value;
+  bool have_const =
+      MemberPointerTryEvaluateConstant(member_ptr, member_ptr_type, &pm_value);
+  bool const_is_virtual = false;
+  if (have_const) {
+    const_is_virtual =
+        MemberPointerIsVirtualFunctionEncoding(member_ptr_type, &pm_value);
+  }
+
+  ASTNode* member_ptr_seed = NULL;
+  ASTNode* member_ptr_for_ptr = NULL;
+  ASTNode* member_ptr_for_adj = NULL;
+  if (member_ptr->op == AST_OP(identifier) ||
+      MemberPointerAvoidTemporary()) {
+    member_ptr_for_ptr = member_ptr;
+    member_ptr_for_adj = MemberPointerCloneReceiver(member_ptr);
+  } else {
+    Symbol* tmp =
+        SyntaxNewTemporary(&compiler->syntax, TypeRecordCopy(member_ptr_type));
+    ASTNode* lhs = NewIdentifierASTNode(tmp, location);
+    lhs->flags |= kASTNeedAddress;
+    member_ptr_seed = AnalyzeExpression(
+        NewBinaryASTNode(AST_OP(assign), member_ptr_type, location, lhs,
+                         member_ptr));
+    member_ptr_for_ptr = AnalyzeExpression(NewIdentifierASTNode(tmp, location));
+    member_ptr_for_adj = AnalyzeExpression(NewIdentifierASTNode(tmp, location));
+  }
 
   ASTNode* object = receiver;
   if (receiver_is_pointer) {
@@ -958,40 +1005,32 @@ bool MemberPointerLowerRuntimeFunctionCall(VectorASTNode* call,
     receiver_is_pointer = false;
   }
 
-  ASTNode* object_addr = object;
-  if (!TypeIsPointer(object->type)) {
-    object_addr = NewUnaryASTNode(AST_OP(address), NULL, location, object);
-    object_addr = AnalyzeExpression(object_addr);
-  }
+  ASTNode* object_addr = MemberPointerTakeObjectAddress(object, location);
   object_addr = MemberPointerAdjustReceiverToOwner(
       object_addr, member_ptr_type, location);
 
   ASTNode* ptr_field =
-      MemberPointerBuildPtrFieldLoad(member_ptr, member_ptr_type, location);
+      MemberPointerBuildPtrFieldLoad(member_ptr_for_ptr, member_ptr_type, location);
   ASTNode* adj_field =
-      MemberPointerBuildAdjFieldLoad(member_ptr, member_ptr_type, location);
+      MemberPointerBuildAdjFieldLoad(member_ptr_for_adj, member_ptr_type, location);
 
   ASTNode* this_addr = object_addr;
   if (MemberPointerUsesPairLayout(member_ptr_type)) {
-    ASTNode* adj = adj_field;
+    ASTNode* adj = MemberPointerCloneReceiver(adj_field);
     if (MemberPointerTargetABI() == kMemberPointerABIArmEabi) {
       adj = NewBinaryASTNode(
           AST_OP(rshiftl), NewTypeRecordWithSize(kTypeInt, kQualPlain), location,
-          adj_field,
+          adj,
           NewIntConstantASTNode(1, NewTypeRecordWithSize(kTypeInt, kQualPlain),
                                 location));
       adj = AnalyzeExpression(adj);
     }
     this_addr = MemberPointerAddByteOffset(object_addr, adj, location);
   }
-
-  MemberPointerValue pm_value;
-  bool have_const =
-      MemberPointerTryEvaluateConstant(member_ptr, member_ptr_type, &pm_value);
-  bool const_is_virtual = false;
-  if (have_const) {
-    const_is_virtual =
-        MemberPointerIsVirtualFunctionEncoding(member_ptr_type, &pm_value);
+  if (member_ptr_seed != NULL) {
+    this_addr = AnalyzeExpression(
+        NewBinaryASTNode(AST_OP(comma), this_addr->type, location,
+                         member_ptr_seed, this_addr));
   }
 
   bool receiver_is_polymorphic = false;
@@ -1012,18 +1051,24 @@ bool MemberPointerLowerRuntimeFunctionCall(VectorASTNode* call,
     callee = MemberPointerBuildVirtualCallee(this_addr, /*receiver_is_pointer=*/true,
                                              ptr_field, fn_type, object,
                                              location);
+    ASTNodeDelete(adj_field);
   } else if (have_const && pm_value.fn_symbol != NULL) {
     callee = NewIdentifierASTNode(pm_value.fn_symbol, location);
     callee = AnalyzeExpression(callee);
+    ASTNodeDelete(ptr_field);
+    ASTNodeDelete(adj_field);
   } else if (have_const || !receiver_is_polymorphic) {
     callee = MemberPointerBuildNonvirtualCallee(ptr_field, fn_type, object,
                                                 location);
+    ASTNodeDelete(adj_field);
   } else {
     ASTNode* virtual_callee =
         MemberPointerBuildVirtualCallee(this_addr, /*receiver_is_pointer=*/true,
-                                        ptr_field, fn_type, object, location);
+                                        MemberPointerCloneReceiver(ptr_field),
+                                        fn_type, object, location);
     ASTNode* nonvirtual_callee =
-        MemberPointerBuildNonvirtualCallee(ptr_field, fn_type, object, location);
+        MemberPointerBuildNonvirtualCallee(MemberPointerCloneReceiver(ptr_field),
+                                           fn_type, object, location);
     ASTNode* one =
         NewIntConstantASTNode(1, NewTypeRecordWithSize(kTypeInt, kQualPlain),
                               location);
@@ -1032,10 +1077,12 @@ bool MemberPointerLowerRuntimeFunctionCall(VectorASTNode* call,
       is_virtual_flag = NewBinaryASTNode(
           AST_OP(and), NewTypeRecordWithSize(kTypeInt, kQualPlain), location,
           adj_field, one);
+      ASTNodeDelete(ptr_field);
     } else {
       is_virtual_flag = NewBinaryASTNode(
           AST_OP(and), NewTypeRecordWithSize(kTypeInt, kQualPlain), location,
           ptr_field, one);
+      ASTNodeDelete(adj_field);
     }
     is_virtual_flag = AnalyzeExpression(is_virtual_flag);
     ASTNode* colon = NewBinaryASTNode(AST_OP(colon), fn_type, location,
@@ -1175,6 +1222,7 @@ ASTNode* MemberPointerBuildConversion(ASTNode* expr, TypeRecord* from_type,
     stored_object = AnalyzeExpression(stored_object);
     ASTNode* addr =
         NewUnaryASTNode(AST_OP(address), NULL, location, stored_object);
+    addr->flags |= kASTBuiltinAddress;
     addr = AnalyzeExpression(addr);
     addr = NewCastASTNode(MemberPointerCharPointerType(), location, addr);
     addr = AnalyzeExpression(addr);

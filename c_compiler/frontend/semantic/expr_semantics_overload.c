@@ -82,7 +82,8 @@ static void RankNonTemplateFreeFunctionCandidates(Vector* candidates,
                                                   Symbol** best, int* best_score,
                                                   bool* ambiguous);
 static void ApplyFreeFunctionEqualScoreTie(Symbol* effective, Symbol** best,
-                                           bool* ambiguous);
+                                           bool* ambiguous,
+                                           VectorASTNode* call);
 static bool FunctionTemplateConversionSequencesTie(
     Symbol* left, Symbol* right, VectorASTNode* call);
 static void RankFunctionTemplateCandidates(Vector* candidates,
@@ -798,13 +799,19 @@ static int CompareEqualScoreConversionSequences(Symbol* left, Symbol* right,
     if (left_rank < 0 || right_rank < 0) {
       return 0;
     }
+    bool mixed_ref_same_category =
+        TypeIsReference(left_param->type) != TypeIsReference(right_param->type) &&
+        left_rank < 100 && right_rank < 100 &&
+        left_rank / 10 == right_rank / 10;
     int argument_preference =
-        left_rank < right_rank
-            ? 1
-            : (right_rank < left_rank
-                   ? -1
-                   : CompareDerivedPointerTargets(actual, left_param->type,
-                                                  right_param->type));
+        mixed_ref_same_category
+            ? 0
+            : (left_rank < right_rank
+                   ? 1
+                   : (right_rank < left_rank
+                          ? -1
+                          : CompareDerivedPointerTargets(
+                                actual, left_param->type, right_param->type)));
     if (argument_preference != 0 && preference != 0 &&
         argument_preference != preference) {
       return 0;
@@ -882,7 +889,19 @@ static void RankNonTemplateFreeFunctionCandidates(Vector* candidates,
  * [over.match.best] / [temp.func.order] template vs non-template and constraint
  * ordering.  May replace `*best` and clears or sets `*ambiguous`. */
 static void ApplyFreeFunctionEqualScoreTie(Symbol* effective, Symbol** best,
-                                           bool* ambiguous) {
+                                           bool* ambiguous,
+                                           VectorASTNode* call) {
+  if (call != NULL) {
+    int seq_order = CompareEqualScoreConversionSequences(effective, *best, call);
+    if (seq_order > 0) {
+      *best = effective;
+      *ambiguous = false;
+      return;
+    }
+    if (seq_order < 0) {
+      return;
+    }
+  }
   bool best_is_template =
       (*best)->type != NULL && TypeIsFunction((*best)->type) &&
       (*best)->type->info.function.template_origin != NULL;
@@ -1003,7 +1022,7 @@ static void RankFunctionTemplateCandidates(Vector* candidates,
     if (*best != NULL &&
         FunctionTemplateConversionSequencesTie(effective, *best, call)) {
       Symbol* previous_best = *best;
-      ApplyFreeFunctionEqualScoreTie(effective, best, ambiguous);
+      ApplyFreeFunctionEqualScoreTie(effective, best, ambiguous, call);
       if (*best != previous_best) {
         *best_score = score;
       }
@@ -1014,7 +1033,7 @@ static void RankFunctionTemplateCandidates(Vector* candidates,
       *best_score = score;
       *ambiguous = false;
     } else if (score == *best_score) {
-      ApplyFreeFunctionEqualScoreTie(effective, best, ambiguous);
+      ApplyFreeFunctionEqualScoreTie(effective, best, ambiguous, call);
     }
   }
 }
@@ -2455,13 +2474,19 @@ static int CompareEqualScoreMemberConversionSequences(
     if (left_rank < 0 || right_rank < 0) {
       return 0;
     }
+    bool mixed_ref_same_category =
+        TypeIsReference(left_param->type) != TypeIsReference(right_param->type) &&
+        left_rank < 100 && right_rank < 100 &&
+        left_rank / 10 == right_rank / 10;
     int argument_preference =
-        left_rank < right_rank
-            ? 1
-            : (right_rank < left_rank
-                   ? -1
-                   : CompareDerivedPointerTargets(actual, left_param->type,
-                                                  right_param->type));
+        mixed_ref_same_category
+            ? 0
+            : (left_rank < right_rank
+                   ? 1
+                   : (right_rank < left_rank
+                          ? -1
+                          : CompareDerivedPointerTargets(
+                                actual, left_param->type, right_param->type)));
     if (argument_preference != 0 && preference != 0 &&
         argument_preference != preference) {
       return 0;
@@ -2664,6 +2689,54 @@ static void ApplyMemberTemplateEqualScoreTie(StructMember* effective,
   }
 }
 
+static bool MemberTemplateConversionSequencesTie(
+    StructMember* left, StructMember* right, VectorASTNode* call) {
+  if (left == NULL || right == NULL ||
+      !SymbolIsTemplateFunction(left->symbol) ||
+      !SymbolIsTemplateFunction(right->symbol) ||
+      left->symbol->type == NULL || right->symbol->type == NULL ||
+      !TypeIsFunction(left->symbol->type) ||
+      !TypeIsFunction(right->symbol->type) || call == NULL ||
+      call->children == NULL ||
+      FunctionHasExplicitObjectParameter(left->symbol->type) ||
+      FunctionHasExplicitObjectParameter(right->symbol->type)) {
+    return false;
+  }
+  size_t left_first = left->is_static ? 0 : 1;
+  size_t right_first = right->is_static ? 0 : 1;
+  Vector* left_params = &left->symbol->type->info.function.prototype;
+  Vector* right_params = &right->symbol->type->info.function.prototype;
+  if (left_first > left_params->length || right_first > right_params->length ||
+      call->children->length > left_params->length - left_first ||
+      call->children->length > right_params->length - right_first) {
+    return false;
+  }
+  for (size_t i = 0; i < call->children->length; i++) {
+    ASTNode* actual = call->children->value.p[i];
+    Symbol* left_param = left_params->value.p[i + left_first];
+    Symbol* right_param = right_params->value.p[i + right_first];
+    if (actual == NULL || left_param == NULL || right_param == NULL ||
+        left_param->type == NULL || right_param->type == NULL) {
+      return false;
+    }
+    int left_rank = OverloadConversionRank(actual, left_param->type);
+    int right_rank = OverloadConversionRank(actual, right_param->type);
+    if (left_rank < 0 || right_rank < 0) {
+      return false;
+    }
+    bool left_reference = TypeIsReference(left_param->type);
+    bool right_reference = TypeIsReference(right_param->type);
+    if (left_reference != right_reference) {
+      if (left_rank / 10 != right_rank / 10) {
+        return false;
+      }
+    } else if (left_rank != right_rank) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /* Contract: scores member function templates when no exact non-template match
  * (score threshold > 5).  Appends wrapper StructMembers to `temporary_members`. */
 static void RankMemberTemplateCandidates(
@@ -2697,6 +2770,16 @@ static void RankMemberTemplateCandidates(
       if (receiver_const &&
           MemberOverloadCallScore(effective, node, member_access, false) >= 0) {
         *receiver_const_rejected = true;
+      }
+      continue;
+    }
+    if (*best != NULL &&
+        MemberTemplateConversionSequencesTie(effective, *best, node)) {
+      StructMember* previous_best = *best;
+      ApplyMemberTemplateEqualScoreTie(effective, best, ambiguous, *best_score,
+                                       *best_score, node, member_access);
+      if (*best != previous_best) {
+        *best_score = score;
       }
       continue;
     }
@@ -3090,12 +3173,19 @@ static void GatherOverloadedCallCandidates(IdentifierASTNode* id,
                                            bool* gathered_member_overloads,
                                            bool* has_adl_candidates) {
   *gathered_inline_overloads = false;
+  // Range-for `begin(__range)` / `end(__range)` is ADL-only even after the
+  // first analysis binds the callee.  A later reanalysis would otherwise
+  // treat that bound namespace-scope function as an ordinary call and pick
+  // up `using namespace` overloads.
+  bool adl_only_call = (node->base.flags & kASTADLOnlyCall) != 0;
   bool is_namespace_scope_function =
-      id->symbol != NULL && id->symbol->type != NULL &&
+      !adl_only_call && id->symbol != NULL && id->symbol->type != NULL &&
       TypeIsFunction(id->symbol->type) &&
       id->symbol->type->info.function.cxx_member_owner == NULL &&
       !id->symbol->flags.is_block_scope;
-  if (is_namespace_scope_function) {
+  if (adl_only_call) {
+    // Leave ordinary candidates empty; ADL supplies the overload set.
+  } else if (is_namespace_scope_function) {
     Namespace* lookup_ns =
         NamespaceParentForInlineTransparentLookup(id->symbol->namespace_);
     AddNamedFunctionCandidates(&id->symbol->name, lookup_ns, candidates);
@@ -3120,9 +3210,10 @@ static void GatherOverloadedCallCandidates(IdentifierASTNode* id,
       ordinary_first_formal->name.value != NULL &&
       strcmp(ordinary_first_formal->name.value, "this") == 0;
   bool ordinary_suppresses_adl =
-      !ordinary_is_function || ordinary_is_member_call ||
-      (ordinary->flags.is_block_scope &&
-       !ordinary->type->info.function.unknown_args);
+      !adl_only_call &&
+      (!ordinary_is_function || ordinary_is_member_call ||
+       (ordinary->flags.is_block_scope &&
+        !ordinary->type->info.function.unknown_args));
   bool allow_adl = CompilerIsCXX() &&
                    (node->left->flags & kASTQualifiedName) == 0 &&
                    !ordinary_suppresses_adl &&

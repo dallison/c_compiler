@@ -49,8 +49,9 @@ typedef int sig_atomic_t;
 #define SIGIO 29
 #define SIGPOLL SIGIO
 #define SIGPWR 30
-/* 31 is reserved for libc mq SIGEV_THREAD (MQ_NOTE_SIG) and 64 (SIGRTMAX) for
- * libc timer SIGEV_THREAD (TIMER_NOTE_SIG); neither is SIGSYS. */
+#define SIGSYS 31
+/* 31 is also used by libc mq SIGEV_THREAD (MQ_NOTE_SIG); 64 (SIGRTMAX) is
+ * libc timer SIGEV_THREAD (TIMER_NOTE_SIG). */
 #define SIGRTMIN 32
 #define SIGRTMAX 64
 #else
@@ -137,6 +138,8 @@ typedef struct {
   int si_status;
   void* si_addr;
   long si_value;
+  int si_fd;
+  long si_band;
 #else
   void* si_addr;
 #endif
@@ -145,6 +148,40 @@ typedef struct {
 #if defined(__DAVECC_DAVEOS__)
 #define CLD_EXITED 1
 #define CLD_KILLED 2
+#define CLD_DUMPED 3
+#define CLD_TRAPPED 4
+#define CLD_STOPPED 5
+#define CLD_CONTINUED 6
+#define ILL_ILLOPC 1
+#define ILL_ILLOPN 2
+#define ILL_ILLADR 3
+#define ILL_ILLTRP 4
+#define ILL_PRVOPC 5
+#define ILL_PRVREG 6
+#define ILL_COPROC 7
+#define ILL_BADSTK 8
+#define FPE_INTDIV 1
+#define FPE_INTOVF 2
+#define FPE_FLTDIV 3
+#define FPE_FLTOVF 4
+#define FPE_FLTUND 5
+#define FPE_FLTRES 6
+#define FPE_FLTINV 7
+#define FPE_FLTSUB 8
+#define SEGV_MAPERR 1
+#define SEGV_ACCERR 2
+#define SEGV_BNDERR 3
+#define BUS_ADRALN 1
+#define BUS_ADRERR 2
+#define BUS_OBJERR 3
+#define TRAP_BRKPT 1
+#define TRAP_TRACE 2
+#define POLL_IN 1
+#define POLL_OUT 2
+#define POLL_MSG 3
+#define POLL_ERR 4
+#define POLL_PRI 5
+#define POLL_HUP 6
 #endif
 
 struct sigaction {
@@ -207,6 +244,10 @@ unsigned alarm(unsigned seconds);
 #define SI_USER 0
 #define SI_QUEUE 2
 #define SI_TIMER 3
+#define SI_MESGQ -3
+#define SI_ASYNCIO -4
+#define SI_TKILL -6
+#define SI_KERNEL 0x80
 int pause(void);
 int sigsuspend(const sigset_t* mask);
 int sigpending(sigset_t* set);

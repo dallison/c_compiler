@@ -386,6 +386,7 @@ struct ConstraintExpr;
 #define kASTCoroutineFrameStore (1 << 10)  // Starter-only coroutine frame store.
 #define kASTQualifiedName (1 << 11)  // Identifier was written with :: qualification.
 #define kASTCompilerGeneratedGoto (1 << 12)  // Goto synthesized by lowering.
+#define kASTBuiltinAddress kASTCompilerGeneratedGoto  // On address nodes: implicit builtin &, not a user-written & that may call operator&.
 #define kASTPackExpansion (1 << 13)  // Expression is followed by `...`.
 #define kASTFoldExpression (1 << 14)  // C++ fold expression placeholder.
 #define kASTFoldPackOnLeft (1 << 15)  // Fold pack operand is the left child.
@@ -416,12 +417,14 @@ struct ConstraintExpr;
 #define kASTReferencesParameterPack (1ULL << 39)  // Parsed expression names a pack, even if semantic analysis consumes its template arguments.
 #define kASTCXXFunctionalConstruction (1ULL << 40)  // Identifier was parsed as a class type followed by a functional-construction argument list.
 #define kASTDeferredRangeContents (1ULL << 41)  // `*begin` in a dependent range-for before iterator auto deduction.
+#define kASTADLOnlyCall kASTDeferredRangeContents  // On range-for begin/end calls: [stmt.ranged] lookup stays ADL-only after the callee is bound.
 #define kASTDeletedFunctionDiagnosed (1ULL << 42)  // Deleted-use diagnostic already emitted for this expression.
 #define kASTNameIndependentLookupAmbiguous (1ULL << 43)  // Lookup saw multiple C++26 name-independent declarations.
 #define kASTExpansionLoopBreak (1ULL << 44)  // break targeting an enclosing expansion statement.
 #define kASTExpansionLoopContinue (1ULL << 45)  // continue targeting an enclosing expansion statement.
 #define kASTExpansionInitializer (1ULL << 46)  // Materialized expansion compound carrying a hidden initializer.
 #define kASTExpansionJumpsMarked (1ULL << 47)  // break/continue in body already marked for this expansion.
+#define kASTCalleeExpression kASTExpansionJumpsMarked  // On expression nodes: direct callee of a call expression.
 #define kASTConstexprExceptionDiagnosed (1ULL << 48)  // An uncaught constexpr exception diagnostic was emitted for this throw.
 #define kASTCXXNewExpression (1ULL << 49)  // Cast directly lowering a C++ new-expression.
 #define kASTCXXPlacementNew (1ULL << 50)  // New-expression selected the standard non-allocating placement form.

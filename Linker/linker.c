@@ -9,6 +9,7 @@
 #include "linker.h"
 #include "linker_script.h"
 #include "linker_arch.h"
+#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -115,6 +116,7 @@ void LinkerInitConfigLayout(Linker* linker,
 void LinkerInit(Linker* linker) {
   StringInit(&linker->output_filename, "a.out");
   StringInit(&linker->soname, "");
+  StringInit(&linker->version_script, "");
   VectorInit(&linker->files);
   VectorInit(&linker->architectures);
   HashTableInit(&linker->global_symbol_table, "global-symbol-table", 1009,
@@ -125,6 +127,9 @@ void LinkerInit(Linker* linker) {
   VectorInit(&linker->dynamic_libraries);
   VectorInit(&linker->needed_libraries);
   VectorInit(&linker->rpath);
+  linker->rpath_is_rpath = false;
+  linker->no_undefined = false;
+  linker->origin_flag = false;
   VectorInit(&linker->tls_abs_fixups);
   StringInit(&linker->interpreter, "/lib/ld.so");
   StringInit(&linker->entry_symbol, "_start");
@@ -196,6 +201,7 @@ void LinkerInitDynamic(Linker* linker) {
 void LinkerDestruct(Linker* linker) {
   StringDestruct(&linker->output_filename);
   StringDestruct(&linker->soname);
+  StringDestruct(&linker->version_script);
   StringDestruct(&linker->entry_symbol);
   VectorDestructWithContents(&linker->files, (VectorElementDestructor)ObjectFileDestruct, /*free_element=*/true);
   VectorDestructWithContents(&linker->architectures, NULL, /*free_element=*/true);
@@ -1042,15 +1048,28 @@ static bool CheckMachineType(Linker* linker, ObjectFile* file) {
 
 // Read a complete ELF file and add the symbol tables and relocations
 // to the linker's internal data.
+static void LinkerDropFailedObject(Linker* linker, ObjectFile* file,
+                                   ELFReaderFile* elf_file) {
+  if (linker->files.length > 0 &&
+      linker->files.value.p[linker->files.length - 1] == file) {
+    VectorDeleteElement(&linker->files, linker->files.length - 1);
+  }
+  ObjectFileDelete(file);
+  ELFReaderFileDelete(elf_file);
+  linker->num_errors++;
+}
+
 bool LinkerReadObjectFile(Linker* linker, String* filename) {
   ELFReaderFile* elf_file = NewELFReaderFile(filename);
   ObjectFile* file = NewObjectFile(elf_file, linker, filename->value);
   VectorAppend(&linker->files, file);
   bool ok = ELFReaderFileRead(elf_file, 0, 0);
   if (!ok) {
+    LinkerDropFailedObject(linker, file, elf_file);
     return false;
   }
   if (!CheckMachineType(linker, file)) {
+    LinkerDropFailedObject(linker, file, elf_file);
     return false;
   }
 
@@ -1066,12 +1085,12 @@ bool LinkerReadObjectFileFromArchive(Linker* linker, ARArchive* archive,
   
   bool ok = ELFReaderFileRead(elf_file, ar_file->size, ar_file->file_offset);
   if (!ok) {
-    ELFReaderFileDelete(elf_file);
+    LinkerDropFailedObject(linker, file, elf_file);
     return false;
   }
   
   if (!CheckMachineType(linker, file)) {
-    ELFReaderFileDelete(elf_file);
+    LinkerDropFailedObject(linker, file, elf_file);
     return false;
   }
 
@@ -1091,12 +1110,15 @@ void LinkerAddWholeStaticLibrary(Linker* linker, const char* name) {
   for (size_t i = 0; i < archive->files.length; i++) {
     ARFile* file = archive->files.value.p[i];
     if (strcmp(file->filename.value, "/") == 0 ||
-        strcmp(file->filename.value, "//") == 0) {
+        strcmp(file->filename.value, "//") == 0 ||
+        strcmp(file->filename.value, "__.SYMDEF") == 0 ||
+        strcmp(file->filename.value, "__.SYMDEF SORTED") == 0) {
       continue;
     }
     if (!LinkerReadObjectFileFromArchive(linker, archive, file)) {
       LinkerError(NULL, "Unable to read %s from whole archive %s",
                   file->filename.value, name);
+      linker->num_errors++;
     }
   }
 }
@@ -2319,6 +2341,7 @@ void LinkerLinkAllFiles(Linker* linker) {
     InventExceptionTableBounds(linker);
     InventARMExidxBounds(linker);
     LinkerInventArrayBoundsSymbols(linker);
+    LinkerApplyVersionScript(linker);
     DynamicLinkerCreateDynamicLinkerGroups(linker);
   } else if (static_got) {
     DynamicLinkerCreateStaticGOTGroups(linker);
@@ -2531,8 +2554,9 @@ void LinkerLinkAllFiles(Linker* linker) {
   LinkerApplyAllRelocations(linker);
   SortARMExidx(linker);
 
-  if (!linker->building_dso) {
+  if (!linker->building_dso || linker->no_undefined) {
     // Check if we have any undefined symbols and report errors if found.
+    // Shared libraries allow undefined symbols unless -z defs is set.
     LinkerCheckForUndefinedSymbols(linker);
   }
 }
@@ -2666,9 +2690,12 @@ static void AddSymbolListToOutput(void* entry, void* data) {
       ELFWriterSection* bss = ELFWriterFindSection(elf, ".bss");
       section_index = bss != NULL ? bss->index : 0;
     }
-    ELFWriterAddSymbol(elf, &sym->name, section_index,
-                       type, binding, sym->header->size,
-                       sym->address, &sym->index);
+    ELFSymbol* out = ELFWriterAddSymbol(elf, &sym->name, section_index, type,
+                                        binding, sym->header->size, sym->address,
+                                        &sym->index);
+    if (sym->header != NULL) {
+      out->other = sym->header->other;
+    }
   }
 }
 
@@ -3361,8 +3388,12 @@ static void AddRelocatableSymbol(ELFWriterFile* elf, LinkerSymbol* sym) {
     type = ELF_ST_TYPE(sym->header->info);
     binding = ELF_ST_BIND(sym->header->info);
   }
-  ELFWriterAddSymbol(elf, &sym->name, section_index, type, binding, sym->size,
-                     RelocatableSymbolValue(sym, section_index), &sym->index);
+  ELFSymbol* out =
+      ELFWriterAddSymbol(elf, &sym->name, section_index, type, binding, sym->size,
+                         RelocatableSymbolValue(sym, section_index), &sym->index);
+  if (sym->header != NULL) {
+    out->other = sym->header->other;
+  }
 }
 
 static void AddRelocatableSymbolList(void* entry, void* data) {
@@ -3535,5 +3566,292 @@ bool LinkerWriteOutput(Linker* linker, FILE* output) {
   // We're done with ELF file now.
   ELFWriterFileDestruct(&elf);
   return true;
+}
+
+static bool VersionPatternMatch(const char* pat, const char* name) {
+  while (*pat != '\0') {
+    if (*pat == '*') {
+      while (pat[1] == '*') {
+        pat++;
+      }
+      if (pat[1] == '\0') {
+        return true;
+      }
+      for (const char* n = name;; n++) {
+        if (VersionPatternMatch(pat + 1, n)) {
+          return true;
+        }
+        if (*n == '\0') {
+          return false;
+        }
+      }
+    }
+    if (*name == '\0') {
+      return false;
+    }
+    if (*pat != '?' && *pat != *name) {
+      return false;
+    }
+    pat++;
+    name++;
+  }
+  return *name == '\0';
+}
+
+static bool VersionPatternListMatch(Vector* patterns, const char* name) {
+  for (size_t i = 0; i < patterns->length; i++) {
+    const char* pat = patterns->value.p[i];
+    if (VersionPatternMatch(pat, name)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+static void VersionSkipSpace(const char** p) {
+  for (;;) {
+    while (isspace((unsigned char)**p)) {
+      (*p)++;
+    }
+    if ((*p)[0] == '/' && (*p)[1] == '*') {
+      *p += 2;
+      while (**p != '\0' && !((*p)[0] == '*' && (*p)[1] == '/')) {
+        (*p)++;
+      }
+      if (**p != '\0') {
+        *p += 2;
+      }
+      continue;
+    }
+    if (**p == '#') {
+      while (**p != '\0' && **p != '\n') {
+        (*p)++;
+      }
+      continue;
+    }
+    return;
+  }
+}
+
+static bool VersionReadPattern(const char** p, String* out) {
+  VersionSkipSpace(p);
+  if (**p == '\0' || **p == ';' || **p == '}' || **p == '{') {
+    return false;
+  }
+  StringClear(out);
+  if (**p == '"') {
+    (*p)++;
+    while (**p != '\0' && **p != '"') {
+      StringAppendChar(out, **p);
+      (*p)++;
+    }
+    if (**p == '"') {
+      (*p)++;
+    }
+    return out->length > 0;
+  }
+  while (**p != '\0' && !isspace((unsigned char)**p) && **p != ';' &&
+         **p != '}' && **p != '{' && **p != ':') {
+    StringAppendChar(out, **p);
+    (*p)++;
+  }
+  return out->length > 0;
+}
+
+static bool VersionPeekLabel(const char** p, const char* label) {
+  VersionSkipSpace(p);
+  const char* s = *p;
+  size_t n = strlen(label);
+  if (strncmp(s, label, n) != 0) {
+    return false;
+  }
+  s += n;
+  while (isspace((unsigned char)*s)) {
+    s++;
+  }
+  return *s == ':';
+}
+
+static void VersionReadPatterns(const char** p, Vector* patterns) {
+  String pat;
+  StringInit(&pat, NULL);
+  for (;;) {
+    VersionSkipSpace(p);
+    // GNU version scripts end each pattern with `;` and keep the current
+    // `global:` or `local:` list open until the next label or `}`.
+    if (**p == ';') {
+      (*p)++;
+      continue;
+    }
+    if (**p == '\0' || **p == '}') {
+      break;
+    }
+    if (VersionPeekLabel(p, "global") || VersionPeekLabel(p, "local")) {
+      break;
+    }
+    if (!VersionReadPattern(p, &pat)) {
+      break;
+    }
+    // `extern "C++"` introduces a nested pattern block.  The language tag is
+    // not a symbol pattern; the patterns inside the braces are.
+    if (strcmp(pat.value, "extern") == 0) {
+      VersionSkipSpace(p);
+      if (**p == '"') {
+        VersionReadPattern(p, &pat);
+      }
+      VersionSkipSpace(p);
+      if (**p == '{') {
+        (*p)++;
+        VersionReadPatterns(p, patterns);
+        VersionSkipSpace(p);
+        if (**p == '}') {
+          (*p)++;
+        }
+        VersionSkipSpace(p);
+        if (**p == ';') {
+          (*p)++;
+        }
+      }
+      continue;
+    }
+    VectorAppend(patterns, strdup(pat.value));
+  }
+  StringDestruct(&pat);
+}
+
+static void HideLocalVersionSymbols(void* entry, void* data) {
+  Vector* bucket = entry;
+  Vector** lists = data;
+  Vector* globals = lists[0];
+  Vector* locals = lists[1];
+  for (size_t i = 0; i < bucket->length; i++) {
+    LinkerSymbol* sym = bucket->value.p[i];
+    if (!sym->defined || sym->header == NULL || sym->name.length == 0) {
+      continue;
+    }
+    if (VersionPatternListMatch(globals, sym->name.value)) {
+      continue;
+    }
+    if (!VersionPatternListMatch(locals, sym->name.value)) {
+      continue;
+    }
+    sym->header->other = (uint8_t)((sym->header->other & ~3) | 2);
+  }
+}
+
+// GNU ld --version-script.  A defined symbol that matches a `global:` pattern
+// stays exported.  A defined symbol that matches only a `local:` pattern is
+// given hidden visibility and is left out of the dynamic symbol table.
+void LinkerApplyVersionScript(Linker* linker) {
+  if (linker->version_script.length == 0) {
+    return;
+  }
+  FILE* fp = fopen(linker->version_script.value, "r");
+  if (fp == NULL) {
+    LinkerError(NULL, "cannot open version script %s",
+                linker->version_script.value);
+    return;
+  }
+  String text;
+  StringInit(&text, NULL);
+  char buf[4096];
+  size_t n;
+  while ((n = fread(buf, 1, sizeof(buf), fp)) > 0) {
+    StringAppendSegment(&text, buf, n);
+  }
+  fclose(fp);
+
+  Vector globals = {0};
+  Vector locals = {0};
+  VectorInit(&globals);
+  VectorInit(&locals);
+  const char* p = text.value;
+  while (*p != '\0') {
+    VersionSkipSpace(&p);
+    if (*p == '\0') {
+      break;
+    }
+    if (*p == ';') {
+      p++;
+      continue;
+    }
+    if (*p == '{') {
+      p++;
+    } else {
+      String word;
+      StringInit(&word, NULL);
+      if (!VersionReadPattern(&p, &word)) {
+        StringDestruct(&word);
+        break;
+      }
+      StringDestruct(&word);
+      VersionSkipSpace(&p);
+      // Optional parent version name before the node body.
+      if (*p != '{' && *p != '\0') {
+        String parent;
+        StringInit(&parent, NULL);
+        VersionReadPattern(&p, &parent);
+        StringDestruct(&parent);
+        VersionSkipSpace(&p);
+      }
+      if (*p == '{') {
+        p++;
+      }
+    }
+    for (;;) {
+      VersionSkipSpace(&p);
+      if (*p == '\0' || *p == '}') {
+        if (*p == '}') {
+          p++;
+        }
+        VersionSkipSpace(&p);
+        // `} PARENT;` closes a version node.  PARENT can contain spaces when
+        // a preprocessor split a name such as ALSA_0.9.0rc4.
+        if (*p != '\0' && *p != ';' && *p != '{') {
+          while (*p != '\0' && *p != ';' && *p != '{') {
+            p++;
+          }
+          VersionSkipSpace(&p);
+        }
+        if (*p == ';') {
+          p++;
+        }
+        break;
+      }
+      String kind;
+      StringInit(&kind, NULL);
+      if (!VersionReadPattern(&p, &kind)) {
+        StringDestruct(&kind);
+        break;
+      }
+      VersionSkipSpace(&p);
+      if (*p == ':') {
+        p++;
+      }
+      if (strcmp(kind.value, "global") == 0) {
+        VersionReadPatterns(&p, &globals);
+      } else if (strcmp(kind.value, "local") == 0) {
+        VersionReadPatterns(&p, &locals);
+      } else {
+        VectorAppend(&globals, strdup(kind.value));
+        VersionReadPatterns(&p, &globals);
+      }
+      StringDestruct(&kind);
+    }
+  }
+
+  Vector* lists[2] = {&globals, &locals};
+  HashTableTraverse(&linker->global_symbol_table, HideLocalVersionSymbols,
+                    lists);
+
+  for (size_t i = 0; i < globals.length; i++) {
+    free(globals.value.p[i]);
+  }
+  for (size_t i = 0; i < locals.length; i++) {
+    free(locals.value.p[i]);
+  }
+  VectorDestruct(&globals);
+  VectorDestruct(&locals);
+  StringDestruct(&text);
 }
 

@@ -78,19 +78,33 @@ class type_info {
 class bad_cast : public exception {
  public:
   __DAVECC_TYPEINFO_CONSTEXPR bad_cast() __DAVECC_TYPEINFO_NOEXCEPT {}
+#if __cplusplus >= 202002L
   __DAVECC_TYPEINFO_CONSTEXPR const char* what() const
       __DAVECC_TYPEINFO_NOEXCEPT __DAVECC_TYPEINFO_OVERRIDE {
     return "std::bad_cast";
   }
+#else
+  const char* what() const __DAVECC_TYPEINFO_NOEXCEPT
+      __DAVECC_TYPEINFO_OVERRIDE {
+    return "std::bad_cast";
+  }
+#endif
 };
 
 class bad_typeid : public exception {
  public:
   __DAVECC_TYPEINFO_CONSTEXPR bad_typeid() __DAVECC_TYPEINFO_NOEXCEPT {}
+#if __cplusplus >= 202002L
   __DAVECC_TYPEINFO_CONSTEXPR const char* what() const
       __DAVECC_TYPEINFO_NOEXCEPT __DAVECC_TYPEINFO_OVERRIDE {
     return "std::bad_typeid";
   }
+#else
+  const char* what() const __DAVECC_TYPEINFO_NOEXCEPT
+      __DAVECC_TYPEINFO_OVERRIDE {
+    return "std::bad_typeid";
+  }
+#endif
 };
 
 }  // namespace std

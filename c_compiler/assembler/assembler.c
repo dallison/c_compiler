@@ -46,6 +46,7 @@ static AssemblerSymbol* DefineLabel(Assembler* assembler, String* spelling);
 
 DECLARE_DIRECTIVE_FUNC(globl);
 DECLARE_DIRECTIVE_FUNC(global);
+DECLARE_DIRECTIVE_FUNC(symver);
 DECLARE_DIRECTIVE_FUNC(type);
 DECLARE_DIRECTIVE_FUNC(size);
 DECLARE_DIRECTIVE_FUNC(align);
@@ -75,6 +76,9 @@ DECLARE_DIRECTIVE_FUNC(data);
 DECLARE_DIRECTIVE_FUNC(comm);
 DECLARE_DIRECTIVE_FUNC(local);
 DECLARE_DIRECTIVE_FUNC(weak);
+DECLARE_DIRECTIVE_FUNC(hidden);
+DECLARE_DIRECTIVE_FUNC(protected);
+DECLARE_DIRECTIVE_FUNC(internal);
 DECLARE_DIRECTIVE_FUNC(file);
 DECLARE_DIRECTIVE_FUNC(loc);
 DECLARE_DIRECTIVE_FUNC(option);
@@ -114,6 +118,7 @@ DECLARE_DIRECTIVE_FUNC(abort);
 static void InitializeDirectives(Map* directives) {
   DIRECTIVE(globl);
   DIRECTIVE(global);
+  DIRECTIVE(symver);
   DIRECTIVE(type);
   DIRECTIVE(size);
   DIRECTIVE(align);
@@ -143,6 +148,9 @@ static void InitializeDirectives(Map* directives) {
   DIRECTIVE(comm);
   DIRECTIVE(local);
   DIRECTIVE(weak);
+  DIRECTIVE(hidden);
+  DIRECTIVE(protected);
+  DIRECTIVE(internal);
   DIRECTIVE(file);
   DIRECTIVE(loc);
   DIRECTIVE(option);
@@ -939,12 +947,134 @@ static void HandleDirective_global(Assembler* assembler) {
   HandleDirective_globl(assembler);
 }
 
+static void DefineSymbolAlias(Assembler* assembler, const char* name,
+                              AssemblerSymbol* real) {
+  AssemblerSymbol* sym = AssemblerFindSymbol(assembler, name);
+  if (sym == NULL) {
+    sym = NewAssemblerSymbol(name, real->section, real->type, SYM_BIND(global),
+                             real->value);
+    AssemblerInsertSymbol(assembler, sym);
+  }
+  sym->defined = real->defined;
+  sym->defined_pass = assembler->object.pass;
+  sym->section = real->section;
+  sym->value = real->value;
+  sym->size = real->size;
+  sym->type = real->type;
+  sym->binding = SYM_BIND(global);
+  sym->exported = true;
+  sym->visibility = real->visibility;
+}
+
+// `.symver real, name@VER` and `.symver real, name@@VER`.
+// The default version (`@@`) also publishes the unversioned name.
+static void HandleDirective_symver(Assembler* assembler) {
+  if (!AssemblerLookingAtSymbol(assembler)) {
+    AssemblerError(assembler, "Symbol name expected in .symver");
+    return;
+  }
+  String real_name;
+  StringInit(&real_name, assembler->lex.spelling.value);
+  LexNextToken(&assembler->lex);
+  if (!LexMatch(&assembler->lex, TOK(comma))) {
+    AssemblerError(assembler, "Missing comma in .symver");
+    StringDestruct(&real_name);
+    return;
+  }
+  String versioned;
+  StringInit(&versioned, NULL);
+  bool default_version = false;
+  // The assembler lexes one line at a time.  After the last token,
+  // LexNextToken reports TOK(bad) and leaves the previous spelling in
+  // place, so the scan stops there.  `@` and `.` are identifier
+  // characters, so `name@@VER` is normally one token.
+  while (assembler->lex.current_token != TOK(eof) &&
+         assembler->lex.current_token != TOK(bad) &&
+         assembler->lex.current_token != TOK(semicolon)) {
+    String piece = {0};
+    LexCurrentTokenSpelling(&assembler->lex, &piece);
+    if (piece.length > 0) {
+      StringAppendString(&versioned, &piece);
+    } else if (assembler->lex.current_token == TOK(number)) {
+      StringAppendInt64(&versioned, assembler->lex.number);
+    }
+    StringDestruct(&piece);
+    if (strstr(versioned.value, "@@") != NULL) {
+      default_version = true;
+    }
+    LexNextToken(&assembler->lex);
+  }
+  AssemblerSymbol* real = AssemblerFindSymbol(assembler, real_name.value);
+  if (real == NULL || !real->defined) {
+    if (assembler->object.pass == 2) {
+      AssemblerError(assembler, "Undefined symbol %s in .symver",
+                     real_name.value);
+    }
+    StringDestruct(&real_name);
+    StringDestruct(&versioned);
+    return;
+  }
+  if (versioned.length == 0 || strchr(versioned.value, '@') == NULL) {
+    AssemblerError(assembler, "Invalid version name in .symver");
+  } else {
+    DefineSymbolAlias(assembler, versioned.value, real);
+    if (default_version) {
+      char* at = strchr(versioned.value, '@');
+      *at = '\0';
+      DefineSymbolAlias(assembler, versioned.value, real);
+    }
+  }
+  StringDestruct(&real_name);
+  StringDestruct(&versioned);
+}
+
 static void HandleDirective_local(Assembler* assembler) {
   SymbolDirective(assembler, SYM_BIND(local));
 }
 
 static void HandleDirective_weak(Assembler* assembler) {
   SymbolDirective(assembler, SYM_BIND(weak));
+}
+
+// `.hidden`, `.protected`, and `.internal` take a comma-separated symbol list
+// and set ELF visibility.  The symbol keeps its binding.
+static void VisibilityDirective(Assembler* assembler, int visibility) {
+  if (!AssemblerLookingAtSymbol(assembler)) {
+    AssemblerError(assembler, "Symbol name expected");
+    return;
+  }
+  for (;;) {
+    if (!AssemblerLookingAtSymbol(assembler)) {
+      AssemblerError(assembler, "Symbol name expected");
+      return;
+    }
+    AssemblerSymbol* sym =
+        AssemblerFindSymbol(assembler, assembler->lex.spelling.value);
+    if (sym == NULL) {
+      sym = NewAssemblerSymbol(assembler->lex.spelling.value,
+                               assembler->object.current_section, SYM_TYPE(none),
+                               SYM_BIND(local), 0);
+      AssemblerInsertSymbol(assembler, sym);
+    }
+    sym->visibility = visibility;
+    sym->exported = true;
+    LexNextToken(&assembler->lex);
+    if (!LexMatch(&assembler->lex, TOK(comma))) {
+      break;
+    }
+  }
+}
+
+static void HandleDirective_hidden(Assembler* assembler) {
+  VisibilityDirective(assembler, 2);
+}
+
+static void HandleDirective_protected(Assembler* assembler) {
+  VisibilityDirective(assembler, 3);
+}
+
+static void HandleDirective_internal(Assembler* assembler) {
+  VisibilityDirective(assembler, 1);
 }
 
 static void HandleDirective_comm(Assembler* assembler) {
@@ -1012,16 +1142,19 @@ static void HandleDirective_comm(Assembler* assembler) {
 }
 
 // GNU as writes symbol and section types as @function or, on ARM where @
-// starts a comment, %function.  The lexer keeps '@' inside the identifier
-// and returns '%' as its own token.
+// starts a comment, %function.  AArch64 also accepts #function.  The lexer
+// keeps '@' inside the identifier and returns '%' and '#' as their own tokens.
 static bool ReadGasTypeName(Assembler* assembler, char* buf, size_t buflen) {
   bool percent = LexMatch(&assembler->lex, TOK(percent));
+  bool hash = !percent && LexMatch(&assembler->lex, TOK(hash));
   if (!LexLookingAt(&assembler->lex, TOK(identifier))) {
     return false;
   }
   const char* spelling = assembler->lex.spelling.value;
   if (percent) {
     snprintf(buf, buflen, "%%%s", spelling);
+  } else if (hash) {
+    snprintf(buf, buflen, "#%s", spelling);
   } else {
     snprintf(buf, buflen, "%s", spelling);
   }
@@ -1033,7 +1166,8 @@ static bool GasTypeEquals(const char* token, const char* name) {
   if (strcmp(token, name) == 0) {
     return true;
   }
-  return (token[0] == '@' || token[0] == '%') && strcmp(token + 1, name) == 0;
+  return (token[0] == '@' || token[0] == '%' || token[0] == '#') &&
+         strcmp(token + 1, name) == 0;
 }
 
 static void HandleDirective_syntax(Assembler* assembler) {
@@ -1987,8 +2121,50 @@ static void AssignSymbol(Assembler* assembler, SymbolAssignKind kind) {
     return;
   }
 
-  int64_t value = AssemblerEvaluateExpression(assembler);
+  AssemblerSymbol* target = NULL;
+  int64_t addend = 0;
+  if (!AssemblerEvaluateRelocatableExpression(assembler, &target, &addend)) {
+    if (assembler->object.pass == ASM_OBJECT_FINAL_PASS) {
+      AssemblerError(assembler, "Invalid expression");
+    }
+    StringDestruct(&name);
+    return;
+  }
   AssemblerSymbol* sym = AssemblerFindSymbol(assembler, name.value);
+  if (target != NULL) {
+    // `.set alias, target` names the same address as `target`.  A later
+    // pass fills in the value once the target label is defined.
+    if (sym != NULL && sym->defined && !sym->is_constant && sym->is_label) {
+      if (assembler->object.pass == 1) {
+        AssemblerError(assembler, "symbol `%s' is already defined", name.value);
+      }
+      StringDestruct(&name);
+      return;
+    }
+    if (sym == NULL) {
+      if (assembler->object.pass != 1) {
+        StringDestruct(&name);
+        return;
+      }
+      sym = NewAssemblerSymbol(name.value, target->section, target->type,
+                               SYM_BIND(local), target->value + addend);
+      AssemblerInsertSymbol(assembler, sym);
+    }
+    if (target->defined) {
+      sym->defined = true;
+      sym->defined_pass = assembler->object.pass;
+      sym->is_constant = false;
+      sym->section = target->section;
+      sym->value = target->value + addend;
+      sym->size = target->size;
+      if (target->type != SYM_TYPE(none)) {
+        sym->type = target->type;
+      }
+    }
+    StringDestruct(&name);
+    return;
+  }
+  int64_t value = addend;
   if (sym != NULL && sym->defined && !sym->is_constant) {
     if (assembler->object.pass == 1) {
       AssemblerError(assembler, "symbol `%s' is already defined", name.value);

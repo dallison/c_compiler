@@ -131,6 +131,8 @@ void AddImplicitCXXDestructorIfNeeded(TypeParser* parser, Struct* str,
                                       Symbol* tag);
 void AddImplicitCXXDeductionGuides(Struct* str, Symbol* tag);
 
+bool ReplaceHiddenUsingMember(TypeParser* parser, Struct* str,
+                              StructMember* first, StructMember* member);
 void ApplyCXXMemberUsingDeclarations(TypeParser* parser, Struct* owner,
                                      Struct* template_struct, Vector* args);
 struct CXXConstructorInitList* FindTemplateConstructorInitializers(Symbol* symbol);

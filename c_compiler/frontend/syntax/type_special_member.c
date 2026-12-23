@@ -3941,9 +3941,17 @@ void CXXFixupSpecialMemberTrivialityAfterLayout(Struct* str) {
       }
       TypeRecord* func = member->symbol->type;
       if (func->info.function.is_constructor ||
-          func->info.function.is_destructor ||
           func->info.function.cxx_special_member_kind !=
               kCXXSpecialMemberNone) {
+        // Constructors and assignment of a polymorphic class write the vptr,
+        // so they are non-trivial.  A non-virtual destructor can still be
+        // trivial: HotSpot's Relocation is polymorphic and depends on that.
+        if (func->info.function.is_destructor) {
+          if (func->info.function.is_virtual) {
+            func->info.function.is_trivial_special_member = false;
+          }
+          continue;
+        }
         func->info.function.is_trivial_special_member = false;
       }
     }

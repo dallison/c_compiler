@@ -184,7 +184,8 @@ Vector* TypeSpecializationTemplateArguments(TypeRecord* type);
 // True when a type argument in `args` (looking through pointers, references,
 // packs and nested specializations) names `str`.
 bool TypeTemplateArgumentsNameStruct(Vector* args, struct Struct* str);
-// True when a type argument in `args` directly names a forward-declared class.
+// True when a type argument in `args` names a class that is still incomplete:
+// only forward-declared, or whose body is currently being parsed.
 bool TypeTemplateArgumentsNameIncompleteClass(Vector* args);
 // The class-template primary (looking through pointers and references) that
 // `function` returns with concrete arguments, because the specialization was

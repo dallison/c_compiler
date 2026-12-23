@@ -12,6 +12,8 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "dstring.h"
+
 #include "concepts.h"
 #include "constexpr.h"
 #include "expr_evaluator.h"
@@ -36,6 +38,47 @@
 #include "reflection_semantics.h"
 #include "syntax_internal.h"
 
+// Concatenates adjacent string literals in an attribute argument, matching
+// the C rule that `"foo" "@@" "VER"` is one string.  GNU `symver` uses that
+// form after macro expansion of `#name "@@" #version`.
+static bool ConcatenateAdjacentStringLiterals(const char* start, const char* end,
+                                              String* out) {
+  const char* p = start;
+  int literals = 0;
+  StringInit(out, "\"");
+  while (p < end) {
+    while (p < end && isspace((unsigned char)*p)) {
+      p++;
+    }
+    if (p >= end) {
+      break;
+    }
+    if (*p != '"') {
+      StringDestruct(out);
+      return false;
+    }
+    p++;
+    literals++;
+    while (p < end && *p != '"') {
+      if (*p == '\\' && p + 1 < end) {
+        StringAppendChar(out, *p++);
+      }
+      StringAppendChar(out, *p++);
+    }
+    if (p >= end || *p != '"') {
+      StringDestruct(out);
+      return false;
+    }
+    p++;
+  }
+  if (literals < 2) {
+    StringDestruct(out);
+    return false;
+  }
+  StringAppendChar(out, '"');
+  return true;
+}
+
 // Appends the [start,end) text (trimmed of surrounding whitespace) to the
 // attribute's argument list.  Empty arguments are ignored, so "foo()" yields
 // no arguments.
@@ -48,7 +91,13 @@ static void AttributeAppendArg(Attribute* attr, const char* start,
     end--;
   }
   if (end > start) {
-    AttributeAddArg(attr, start, (size_t)(end - start));
+    String concatenated;
+    if (ConcatenateAdjacentStringLiterals(start, end, &concatenated)) {
+      AttributeAddArg(attr, concatenated.value, concatenated.length);
+      StringDestruct(&concatenated);
+    } else {
+      AttributeAddArg(attr, start, (size_t)(end - start));
+    }
   }
 }
 
@@ -129,7 +178,7 @@ static bool IsKnownAttribute(const char* name) {
     "packed", "aligned", "format", "deprecated", "unused",
     "warn_unused_result", "noreturn", "noinline", "always_inline",
     "constructor", "destructor", "init_priority", "meta_intrinsic",
-    "indeterminate",
+    "indeterminate", "symver",
     // Accepted but not modelled (parsed cleanly, no effect).
     "stdcall", "cdecl", "fastcall", "thiscall", "regparm", "ms_abi",
     "sysv_abi", "may_alias", "gnu_inline", "nothrow", "leaf", "cold", "hot",
@@ -160,7 +209,7 @@ bool SyntaxAttributeIsSupported(const char* name) {
       "deprecated",      "unused",           "warn_unused_result",
       "noreturn",        "noinline",         "always_inline",
       "constructor",     "destructor",        "init_priority",
-      "indeterminate",
+      "indeterminate",   "symver",
       "vector_size",     "ext_vector_type",
   };
   for (size_t i = 0; i < sizeof(supported) / sizeof(supported[0]); i++) {

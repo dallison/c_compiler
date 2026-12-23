@@ -1380,6 +1380,8 @@ static void PrintInstruction(AARCH64Emitter* emitter, TargetInstruction* inst,
       } else {
         fprintf(fp, "\t.global %s\n",
                 TargetSymbolName(sym->symbol, symbuf, sizeof(symbuf)));
+        EmitElfVisibility(fp, TargetSymbolName(sym->symbol, symbuf, sizeof(symbuf)),
+                          sym->symbol);
       }
       return;
     }
@@ -4246,6 +4248,7 @@ void AARCH64PrintFunction(AARCH64Emitter* emitter, FILE* fp) {
     fprintf(fp, "\t.weak %s\n", func_name);
   } else if (emitter->g->base.is_global) {
     fprintf(fp, "\t.global %s\n", func_name);
+    EmitElfVisibility(fp, func_name, emitter->g->base.function_symbol);
   } else {
     fprintf(fp, "\t.local  %s\n", func_name);
   }
@@ -4288,6 +4291,7 @@ void AARCH64PrintFunction(AARCH64Emitter* emitter, FILE* fp) {
   fprintf(fp, ".func_end_%s:\n", func_name);
   fprintf(fp, "\t.size %s, .func_end_%s-%s\n\n", func_name, func_name,
           func_name);
+  EmitElfSymver(fp, func_name, emitter->g->base.function_symbol);
   AARCH64PrintEHMetadata(emitter, fp, func_name);
 }
 
@@ -4300,6 +4304,9 @@ void AARCH64EmitFunctionToModule(AARCH64Emitter* emitter, AsmModule* module) {
                       : emitter->g->base.is_global ? SYM_BIND(global)
                                                    : SYM_BIND(local),
                   0, 4, false, true, false);
+  if (emitter->g->base.is_global || emitter->g->base.is_weak) {
+    EmitModuleVisibility(module, function, emitter->g->base.function_symbol);
+  }
   AsmModuleLabel(module, function);
   String label_stem = {0};
   AsmModuleFunctionLabelStem(module, function, &label_stem);
@@ -4344,6 +4351,7 @@ void AARCH64EmitFunctionToModule(AARCH64Emitter* emitter, AsmModule* module) {
   AsmModuleSymbolSize(module, function, &size);
   AsmExprDestruct(&size);
   StringDestruct(&end);
+  EmitModuleSymver(module, function, emitter->g->base.function_symbol);
 
   AARCH64EmitEHMetadata(emitter, module, function, label_stem.value);
   StringDestruct(&label_stem);
