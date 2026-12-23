@@ -96,10 +96,16 @@
 // so the name carries the meaning instead.
 #define WASM32_WASI_MODULE "wasi_snapshot_preview1"
 #define WASM32_WASI_PREFIX "__wasi_"
+#define WASM32_DAVEOS_MODULE "daveos"
+#define WASM32_DAVEOS_PREFIX "__daveos_"
 
 // The field name the host knows a symbol by, or NULL if the symbol is an
 // ordinary one that the link has to find a definition for.
 const char* Wasm32WasiFieldName(const char* name);
+const char* Wasm32DaveosFieldName(const char* name);
+// Module and field for a host import, or NULL if |name| is not one.
+const char* Wasm32HostImportModule(const char* name);
+const char* Wasm32HostImportField(const char* name);
 
 // Addresses only the linker knows, which it supplies to whatever names them.
 // The heap is what is left of linear memory once the static data and the

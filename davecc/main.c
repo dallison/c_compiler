@@ -802,7 +802,7 @@ static bool WriteDepfile(const char* target, const char* source) {
   const Vector* deps = PreprocessorIncludeDependencies();
   for (size_t i = 0; i < deps->length; i++) {
     fputs(" \\\n  ", fp);
-    DepfileWritePath(fp, (const char*)deps->value.p[i]);
+    DepfileWritePath(fp, PreprocessorIncludeDependencyPath(i));
   }
   fputs("\n", fp);
   bool ok = fclose(fp) == 0;

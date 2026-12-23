@@ -1,0 +1,112 @@
+//
+//  graphics
+//  C++ drawing surface with MOS-style cursor moves, shapes, text, and
+//  double buffering.  Origin is the top-left pixel; y grows downward.
+//
+
+#ifndef __davecc_graphics__
+#define __davecc_graphics__
+
+#include <cstdint>
+#include <string_view>
+
+namespace graphics {
+
+struct Color {
+  uint8_t r = 0;
+  uint8_t g = 0;
+  uint8_t b = 0;
+
+  static constexpr Color rgb(uint8_t red, uint8_t green, uint8_t blue) {
+    return Color{red, green, blue};
+  }
+
+  constexpr uint32_t xrgb() const {
+    return (static_cast<uint32_t>(r) << 16) | (static_cast<uint32_t>(g) << 8) |
+           static_cast<uint32_t>(b);
+  }
+
+  static constexpr Color from_xrgb(uint32_t pixel) {
+    return Color{static_cast<uint8_t>((pixel >> 16) & 0xffu),
+                 static_cast<uint8_t>((pixel >> 8) & 0xffu),
+                 static_cast<uint8_t>(pixel & 0xffu)};
+  }
+};
+
+inline constexpr Color kBlack = Color::rgb(0, 0, 0);
+inline constexpr Color kWhite = Color::rgb(255, 255, 255);
+inline constexpr Color kRed = Color::rgb(255, 0, 0);
+inline constexpr Color kGreen = Color::rgb(0, 255, 0);
+inline constexpr Color kBlue = Color::rgb(0, 0, 255);
+inline constexpr Color kYellow = Color::rgb(255, 255, 0);
+inline constexpr Color kCyan = Color::rgb(0, 255, 255);
+inline constexpr Color kMagenta = Color::rgb(255, 0, 255);
+
+// A rectangular XRGB8888 drawing surface.  Drawing writes the back buffer.
+// swap_buffers() exchanges front and back so a presenter can show a finished
+// frame while the next one is drawn.
+class Canvas {
+ public:
+  Canvas() = default;
+  Canvas(int width, int height);
+  ~Canvas();
+
+  Canvas(const Canvas&) = delete;
+  Canvas& operator=(const Canvas&) = delete;
+  Canvas(Canvas&& other) noexcept;
+  Canvas& operator=(Canvas&& other) noexcept;
+
+  [[nodiscard]] bool ok() const { return back_ != nullptr && width_ > 0 && height_ > 0; }
+  [[nodiscard]] int width() const { return width_; }
+  [[nodiscard]] int height() const { return height_; }
+
+  void set_color(Color color) { color_ = color; }
+  [[nodiscard]] Color color() const { return color_; }
+
+  void clear(Color color);
+  void clear() { clear(kBlack); }
+
+  void move_to(int x, int y);
+  void line_to(int x, int y);
+  [[nodiscard]] int cursor_x() const { return cursor_x_; }
+  [[nodiscard]] int cursor_y() const { return cursor_y_; }
+
+  void draw_point(int x, int y);
+  void draw_point() { draw_point(cursor_x_, cursor_y_); }
+  void draw_line(int x0, int y0, int x1, int y1);
+  void draw_rect(int x, int y, int w, int h);
+  void fill_rect(int x, int y, int w, int h);
+  void draw_triangle(int x0, int y0, int x1, int y1, int x2, int y2);
+  void fill_triangle(int x0, int y0, int x1, int y1, int x2, int y2);
+
+  // 8x8 glyphs.  scale 1 is one screen pixel per font pixel.
+  void draw_text(int x, int y, std::string_view text, int scale = 1);
+  void draw_text(std::string_view text, int scale = 1);
+
+  void swap_buffers();
+  // Copy the front buffer into an XRGB8888 destination.  |dst_stride| is in
+  // bytes.  A zero stride means tightly packed rows.
+  void blit_front(uint32_t* dst, int dst_stride_bytes = 0) const;
+
+  [[nodiscard]] uint32_t* back_pixels() { return back_; }
+  [[nodiscard]] const uint32_t* back_pixels() const { return back_; }
+  [[nodiscard]] uint32_t* front_pixels() { return front_; }
+  [[nodiscard]] const uint32_t* front_pixels() const { return front_; }
+
+ private:
+  void release();
+  void plot(int x, int y);
+  void swap_move(Canvas& other) noexcept;
+
+  int width_ = 0;
+  int height_ = 0;
+  uint32_t* front_ = nullptr;
+  uint32_t* back_ = nullptr;
+  Color color_ = kWhite;
+  int cursor_x_ = 0;
+  int cursor_y_ = 0;
+};
+
+}  // namespace graphics
+
+#endif

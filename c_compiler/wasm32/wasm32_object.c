@@ -325,13 +325,38 @@ Wasm32Reloc* Wasm32NewReloc(uint8_t type, uint32_t offset, uint32_t index,
   return reloc;
 }
 
-const char* Wasm32WasiFieldName(const char* name) {
-  size_t prefix = sizeof(WASM32_WASI_PREFIX) - 1;
-  if (name == NULL || strncmp(name, WASM32_WASI_PREFIX, prefix) != 0 ||
-      name[prefix] == '\0') {
+static const char* HostFieldName(const char* name, const char* prefix) {
+  size_t n = strlen(prefix);
+  if (name == NULL || strncmp(name, prefix, n) != 0 || name[n] == '\0') {
     return NULL;
   }
-  return name + prefix;
+  return name + n;
+}
+
+const char* Wasm32WasiFieldName(const char* name) {
+  return HostFieldName(name, WASM32_WASI_PREFIX);
+}
+
+const char* Wasm32DaveosFieldName(const char* name) {
+  return HostFieldName(name, WASM32_DAVEOS_PREFIX);
+}
+
+const char* Wasm32HostImportModule(const char* name) {
+  if (Wasm32WasiFieldName(name) != NULL) {
+    return WASM32_WASI_MODULE;
+  }
+  if (Wasm32DaveosFieldName(name) != NULL) {
+    return WASM32_DAVEOS_MODULE;
+  }
+  return NULL;
+}
+
+const char* Wasm32HostImportField(const char* name) {
+  const char* field = Wasm32WasiFieldName(name);
+  if (field != NULL) {
+    return field;
+  }
+  return Wasm32DaveosFieldName(name);
 }
 
 static bool RelocHasAddend(uint8_t type) {
@@ -366,9 +391,9 @@ static void WriteImports(Wasm32ObjectFile* object, Buffer* section) {
 
   for (size_t i = 0; i < object->imported_functions.length; i++) {
     Wasm32Symbol* symbol = object->imported_functions.value.p[i];
-    const char* field = Wasm32WasiFieldName(symbol->name);
-    WasmWriteName(section,
-                  field == NULL ? WASM32_IMPORT_MODULE : WASM32_WASI_MODULE);
+    const char* field = Wasm32HostImportField(symbol->name);
+    const char* module = Wasm32HostImportModule(symbol->name);
+    WasmWriteName(section, module == NULL ? WASM32_IMPORT_MODULE : module);
     WasmWriteName(section, field == NULL ? symbol->name : field);
     BufferAppendByte(section, WASM_EXTERN_FUNC);
     WasmWriteULEB128(section, symbol->type_index);
@@ -737,6 +762,13 @@ static void ReadImportSection(WasmCursor* file, WasmSectionRange* range,
         strcmp(module, WASM32_WASI_MODULE) == 0) {
       char* name = malloc(sizeof(WASM32_WASI_PREFIX) + strlen(field));
       strcpy(name, WASM32_WASI_PREFIX);
+      strcat(name, field);
+      free(field);
+      field = name;
+    } else if (module != NULL && field != NULL &&
+               strcmp(module, WASM32_DAVEOS_MODULE) == 0) {
+      char* name = malloc(sizeof(WASM32_DAVEOS_PREFIX) + strlen(field));
+      strcpy(name, WASM32_DAVEOS_PREFIX);
       strcat(name, field);
       free(field);
       field = name;

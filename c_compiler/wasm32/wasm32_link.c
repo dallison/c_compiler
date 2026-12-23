@@ -431,7 +431,7 @@ static void BindSymbols(Wasm32Linker* linker) {
       symbol->definition = definition;
       if (definition == NULL || !IsDefined(definition)) {
         if (symbol->kind == WASM_SYMBOL_FUNCTION &&
-            Wasm32WasiFieldName(symbol->name) != NULL) {
+            Wasm32HostImportField(symbol->name) != NULL) {
           symbol->definition = ImportForHostCall(linker, symbol);
           continue;
         }
@@ -858,8 +858,8 @@ static bool WriteModule(Wasm32Linker* linker, Vector* type_maps) {
     WasmWriteULEB128(&section, linker->imports.length);
     for (size_t i = 0; i < linker->imports.length; i++) {
       Wasm32Symbol* symbol = linker->imports.value.p[i];
-      WasmWriteName(&section, WASM32_WASI_MODULE);
-      WasmWriteName(&section, Wasm32WasiFieldName(symbol->name));
+      WasmWriteName(&section, Wasm32HostImportModule(symbol->name));
+      WasmWriteName(&section, Wasm32HostImportField(symbol->name));
       BufferAppendByte(&section, WASM_EXTERN_FUNC);
       WasmWriteULEB128(&section, MergedTypeIndex(linker, type_maps, symbol));
     }

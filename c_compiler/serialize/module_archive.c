@@ -44,6 +44,7 @@ enum {
   kMacro_is_function_like = 3,
   kMacro_varargs = 4,
   kMacro_arg = 5,
+  kMacro_va_args_name = 6,
 };
 
 // Maps each serializable pool kind to its archive member name.  The string pool
@@ -135,6 +136,9 @@ static void WriteHeaderMacros(WireBuffer* buf, Vector* macros) {
                    macro->replacement_text.length);
     WireWriteBool(&record, kMacro_is_function_like, macro->is_function_like);
     WireWriteBool(&record, kMacro_varargs, macro->varargs);
+    if (macro->va_args_name.length > 0) {
+      WriteStringField(&record, kMacro_va_args_name, macro->va_args_name.value);
+    }
     for (size_t j = 0; j < macro->args.length; j++) {
       String* arg = (String*)VectorGet(&macro->args, j);
       WriteStringField(&record, kMacro_arg, arg->value);
@@ -325,6 +329,8 @@ static Macro* ReadHeaderMacro(const void* data, size_t len) {
   VectorInit(&args);
   bool is_function_like = false;
   bool varargs = false;
+  String va_args_name;
+  StringInit(&va_args_name, "");
   while (!WireBufferEof(&in) && !WireBufferHasError(&in)) {
     int field;
     WireType wt;
@@ -344,6 +350,9 @@ static Macro* ReadHeaderMacro(const void* data, size_t len) {
       case kMacro_varargs:
         WireReadBool(&in, &varargs);
         break;
+      case kMacro_va_args_name:
+        ReadStringFieldInto(&in, &va_args_name);
+        break;
       case kMacro_arg: {
         String* arg = NewString("");
         ReadStringFieldInto(&in, arg);
@@ -359,6 +368,9 @@ static Macro* ReadHeaderMacro(const void* data, size_t len) {
   if (!WireBufferHasError(&in) && name.length > 0) {
     macro = NewMacro(name.value, is_function_like, varargs, &args,
                      &replacement, SOURCE_LOCATION_MISSING);
+    if (macro != NULL) {
+      StringSetString(&macro->va_args_name, &va_args_name);
+    }
   }
   if (macro == NULL) {
     for (size_t i = 0; i < args.length; i++) {
@@ -369,6 +381,7 @@ static Macro* ReadHeaderMacro(const void* data, size_t len) {
   VectorDestruct(&args);
   StringDestruct(&name);
   StringDestruct(&replacement);
+  StringDestruct(&va_args_name);
   return macro;
 }
 

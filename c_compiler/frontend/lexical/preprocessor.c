@@ -55,6 +55,7 @@ Macro* NewMacro(const char* name, bool is_function_like, bool varargs,
   macro->is_function_like = is_function_like;
   macro->undefined = false;
   macro->varargs = varargs;
+  StringInit(&macro->va_args_name, "");
   macro->enabled = true;
   macro->location = location;
   macro->replacement_location = location;
@@ -62,9 +63,20 @@ Macro* NewMacro(const char* name, bool is_function_like, bool varargs,
 }
 
 
+static bool MacroNamesVaArgs(const Macro* macro, const String* spelling) {
+  if (macro == NULL || !macro->varargs || spelling == NULL) {
+    return false;
+  }
+  if (macro->va_args_name.length > 0) {
+    return StringEqual(spelling, macro->va_args_name.value);
+  }
+  return StringEqual(spelling, "__VA_ARGS__");
+}
+
 void MacroDestruct(Macro* macro) {
   StringDestruct(&macro->name);
   StringDestruct(&macro->replacement_text);
+  StringDestruct(&macro->va_args_name);
   // The args vector owns the heap-allocated formal-argument name strings (see
   // NewMacro/CopyMacro), so free them along with the vector backing.
   VectorDestructWithContents(&macro->args,
@@ -1019,34 +1031,65 @@ static bool IncludePathListContains(Vector* paths, const char* path) {
 }
 
 // Header dependencies of the translation unit being compiled (see
-// PreprocessorRecordIncludeDependency).  Each entry is a malloc'd string.
+// PreprocessorRecordIncludeDependency).  Each entry is a malloc'd
+// IncludeDependency.
+typedef struct {
+  char* path;
+  bool system;
+} IncludeDependency;
+
 static Vector g_include_dependencies = {0};
 
 void PreprocessorResetIncludeDependencies(void) {
   for (size_t i = 0; i < g_include_dependencies.length; i++) {
-    free(g_include_dependencies.value.p[i]);
+    IncludeDependency* dep = g_include_dependencies.value.p[i];
+    free(dep->path);
+    free(dep);
   }
   VectorDestruct(&g_include_dependencies);
   VectorInit(&g_include_dependencies);
 }
 
-void PreprocessorRecordIncludeDependency(const char* path) {
+void PreprocessorRecordIncludeDependency(const char* path, bool system) {
   for (size_t i = 0; i < g_include_dependencies.length; i++) {
-    if (strcmp((const char*)g_include_dependencies.value.p[i], path) == 0) {
+    IncludeDependency* dep = g_include_dependencies.value.p[i];
+    if (strcmp(dep->path, path) == 0) {
       return;
     }
   }
-  size_t n = strlen(path);
-  char* copy = malloc(n + 1);
-  if (copy == NULL) {
+  IncludeDependency* dep = malloc(sizeof(IncludeDependency));
+  if (dep == NULL) {
     return;
   }
-  memcpy(copy, path, n + 1);
-  VectorAppend(&g_include_dependencies, copy);
+  size_t n = strlen(path);
+  dep->path = malloc(n + 1);
+  if (dep->path == NULL) {
+    free(dep);
+    return;
+  }
+  memcpy(dep->path, path, n + 1);
+  dep->system = system;
+  VectorAppend(&g_include_dependencies, dep);
 }
 
 const Vector* PreprocessorIncludeDependencies(void) {
   return &g_include_dependencies;
+}
+
+const char* PreprocessorIncludeDependencyPath(size_t index) {
+  if (index >= g_include_dependencies.length) {
+    return NULL;
+  }
+  IncludeDependency* dep = g_include_dependencies.value.p[index];
+  return dep->path;
+}
+
+bool PreprocessorIncludeDependencyIsSystem(size_t index) {
+  if (index >= g_include_dependencies.length) {
+    return false;
+  }
+  IncludeDependency* dep = g_include_dependencies.value.p[index];
+  return dep->system;
 }
 
 void PreprocessorAddUserIncludePath(Preprocessor* p, const char* path) {
@@ -1112,6 +1155,7 @@ static void CopyMacro(BinaryTreeNode* node, int depth, void* data) {
                   replacement,
                   macro->location);
   copy->replacement_location = macro->replacement_location;
+  StringSetString(&copy->va_args_name, (String*)&macro->va_args_name);
   HashTableInsert(to_table, copy);
   VectorDestruct(&args);
   StringDelete(replacement);
@@ -1173,6 +1217,8 @@ void PreprocessorUndefineMacro(Preprocessor* p, String* macro_name) {
 static bool MacroDefinitionsEqual(const Macro* left, const Macro* right) {
   if (left->is_function_like != right->is_function_like ||
       left->varargs != right->varargs ||
+      !StringEqualString((String*)&left->va_args_name,
+                         (String*)&right->va_args_name) ||
       left->args.length != right->args.length ||
       !StringEqualString((String*)&left->replacement_text,
                          (String*)&right->replacement_text)) {
@@ -1232,6 +1278,7 @@ bool PreprocessorImportMacro(Preprocessor* p, const Macro* macro,
     existing->undefined = false;
     existing->is_function_like = macro->is_function_like;
     existing->varargs = macro->varargs;
+    StringSetString(&existing->va_args_name, (String*)&macro->va_args_name);
     StringSetString(&existing->replacement_text,
                     (String*)&macro->replacement_text);
     VectorDestructWithContents(&existing->args,
@@ -1252,6 +1299,7 @@ bool PreprocessorImportMacro(Preprocessor* p, const Macro* macro,
     Macro* copy =
         NewMacro(macro->name.value, macro->is_function_like, macro->varargs,
                  &args, (String*)&macro->replacement_text, macro->location);
+    StringSetString(&copy->va_args_name, (String*)&macro->va_args_name);
     // `copy` owns the argument strings; only the temporary vector backing
     // remains here.
     VectorDestruct(&args);
@@ -2838,12 +2886,14 @@ static COMPILER_UNUSED size_t ReadString(String* line, size_t pos, String* resul
 
 // Checks if the given macro has the same composition as the arguments.
 static bool MacroEqual(Macro* macro, bool is_function_like, Vector* args,
-                       bool varargs, String* replacement_text) {
+                       bool varargs, String* va_args_name,
+                       String* replacement_text) {
   if (macro->undefined) {
     return true;
   }
   if (macro->is_function_like != is_function_like ||
-      macro->varargs != varargs) {
+      macro->varargs != varargs ||
+      !StringEqualString(&macro->va_args_name, va_args_name)) {
     return false;
   }
 
@@ -2942,7 +2992,7 @@ static FILE* OpenIncludeBesideCurrentFile(Preprocessor* p, String* filename,
   }
   FILE* fp = NULL;
   if (ProbeIncludeCandidate(p, path, &fp) != kIncludeCandidateMissing) {
-    PreprocessorRecordIncludeDependency(path);
+    PreprocessorRecordIncludeDependency(path, false);
     StringSet(filename, path);
     *guarded = fp == NULL;
   }
@@ -2953,7 +3003,7 @@ static FILE* OpenIncludeBesideCurrentFile(Preprocessor* p, String* filename,
 // Like OpenIncludeBesideCurrentFile, but searches the directories of `path`
 // from index `*start`, setting `*start` to the index where the file is found.
 static FILE* FindFileInPath(Preprocessor* p, Vector* path, String* filename,
-                            size_t* start, bool* guarded) {
+                            size_t* start, bool* guarded, bool system) {
   char* candidate = NULL;
   size_t capacity = 0;
   FILE* fp = NULL;
@@ -2972,7 +3022,7 @@ static FILE* FindFileInPath(Preprocessor* p, Vector* path, String* filename,
     candidate[dir->length] = '/';
     memcpy(candidate + dir->length + 1, filename->value, filename->length + 1);
     if (ProbeIncludeCandidate(p, candidate, &fp) != kIncludeCandidateMissing) {
-      PreprocessorRecordIncludeDependency(candidate);
+      PreprocessorRecordIncludeDependency(candidate, system);
       StringSet(filename, candidate);
       *start = i;
       *guarded = fp == NULL;
@@ -2990,7 +3040,8 @@ static size_t ReadMacroFormalArguments(Preprocessor* p,
                                        size_t pos,
                                        String* macro_name,
                                        Vector* args,
-                                       bool* varargs) {
+                                       bool* varargs,
+                                       String* va_args_name) {
   pos++;  // Skip open paren.
   pos = SkipSpacesAndComments(p, pos, line, NULL);
   
@@ -3020,6 +3071,18 @@ static size_t ReadMacroFormalArguments(Preprocessor* p,
       }
     }
     
+    // GNU named variadic parameter: `args...` collects the remaining
+    // arguments under that name, the same way `...` uses `__VA_ARGS__`.
+    size_t after_name = SkipSpacesAndComments(p, pos, line, NULL);
+    if (line->value[after_name] == '.' && line->value[after_name + 1] == '.' &&
+        line->value[after_name + 2] == '.') {
+      *varargs = true;
+      StringSet(va_args_name, arg.value);
+      StringDestruct(&arg);
+      pos = after_name + 3;
+      break;
+    }
+
     // Add argument to the set of known arguments.  NewString copies the name,
     // so the temporary read above is no longer needed.
     VectorAppend(args, NewString(arg.value));
@@ -3137,6 +3200,8 @@ static void Define(Preprocessor* p, String* line, size_t pos) {
   String replacement_text;  // Value of macro.
   bool function_like_macro = false;
   bool varargs = false;
+  String va_args_name;
+  StringInit(&va_args_name, "");
 
   // Arguments for function-like macro."
   Vector args = {0};
@@ -3145,7 +3210,8 @@ static void Define(Preprocessor* p, String* line, size_t pos) {
   if (line->value[pos] == '(') {
     // Function like macro, collect the arguments.
     function_like_macro = true;
-    pos = ReadMacroFormalArguments(p, line, pos, &macro_name, &args, &varargs);
+    pos = ReadMacroFormalArguments(p, line, pos, &macro_name, &args, &varargs,
+                                   &va_args_name);
   }
 
   // Skip any spaces or comments before the replacement text.
@@ -3177,6 +3243,7 @@ static void Define(Preprocessor* p, String* line, size_t pos) {
     macro->replacement_location =
         NewSourceLocation(p->lex->source, p->lex->source->lineno, pos,
                           replacement_end > pos ? replacement_end : name_end);
+    StringSetString(&macro->va_args_name, &va_args_name);
     bool macro_inserted = HashTableInsert(&p->macros, macro);
     assert(macro_inserted);
     (void)macro_inserted;
@@ -3184,7 +3251,7 @@ static void Define(Preprocessor* p, String* line, size_t pos) {
     // vector backing (the strings are now owned by the macro).
     VectorDestruct(&args);
   } else {
-    if (!MacroEqual(macro, function_like_macro, &args, varargs,
+    if (!MacroEqual(macro, function_like_macro, &args, varargs, &va_args_name,
                     &replacement_text)) {
       const char* filename;
       int lineno;
@@ -3198,6 +3265,7 @@ static void Define(Preprocessor* p, String* line, size_t pos) {
     macro->undefined = false;
     macro->is_function_like = function_like_macro;
     macro->varargs = varargs;
+    StringSetString(&macro->va_args_name, &va_args_name);
     // #undef + #define must replace formals too: Abseil redefines
     // ABSL_INTERNAL_X_VAL(id) as ABSL_INTERNAL_X_VAL(e) with a different
     // replacement that stringifies `#e`.
@@ -3224,6 +3292,7 @@ static void Define(Preprocessor* p, String* line, size_t pos) {
 
   // We're done with these strings, clean up.
   StringDestruct(&macro_name);
+  StringDestruct(&va_args_name);
   StringDestruct(&raw_replacement_text);
   StringDestruct(&replacement_text);
 }
@@ -3430,18 +3499,18 @@ static void DoInclude(Preprocessor* p, String* line, size_t pos,
     }
     if (fp == NULL && !guarded) {
       fp = FindFileInPath(p, &p->user_include_paths, &filename, &path_index,
-                          &guarded);
+                          &guarded, false);
     }
   } else {
     // `#include <file>` searches `-I` directories before the system paths.
     fp = FindFileInPath(p, &p->user_include_paths, &filename, &path_index,
-                        &guarded);
+                        &guarded, false);
   }
   if (fp == NULL && !guarded) {
     // Not found in user include paths or this was a system include
     // (#include <...>).  Search system include paths.
     fp = FindFileInPath(p, &p->system_include_paths, &filename, &path_index,
-                        &guarded);
+                        &guarded, true);
     found_in_system_path = fp != NULL;
   }
   if (guarded) {
@@ -4485,6 +4554,7 @@ static Macro* SnapshotMacro(Macro* m, const char* name) {
   Macro* c = NewMacro(name, fn, va, args, rep, loc);
   if (m != NULL) {
     c->replacement_location = m->replacement_location;
+    StringSetString(&c->va_args_name, &m->va_args_name);
   }
   c->undefined = (m == NULL) ? true : m->undefined;
   StringDestruct(&empty);
@@ -4523,6 +4593,7 @@ static void PopMacro(Preprocessor* p, const char* name) {
     StringSet(&cur->replacement_text, snap->replacement_text.value);
     cur->is_function_like = snap->is_function_like;
     cur->varargs = snap->varargs;
+    StringSetString(&cur->va_args_name, &snap->va_args_name);
     cur->undefined = snap->undefined;
     cur->location = snap->location;
     for (size_t i = 0; i < cur->args.length; i++) {
@@ -5047,17 +5118,17 @@ bool PreprocessorHasInclude(Preprocessor* p, String* filename,
     fp = OpenIncludeBesideCurrentFile(p, filename, &guarded);
     if (fp == NULL && !guarded) {
       fp = FindFileInPath(p, &p->user_include_paths, filename, &path_index,
-                          &guarded);
+                          &guarded, false);
     }
   } else {
     fp = FindFileInPath(p, &p->user_include_paths, filename, &path_index,
-                        &guarded);
+                        &guarded, false);
   }
   if (fp == NULL && !guarded) {
     // Not found in user include paths or this was a system include
     // (#include <...>).  Search system include paths.
     fp = FindFileInPath(p, &p->system_include_paths, filename, &path_index,
-                        &guarded);
+                        &guarded, true);
   }
   if (fp != NULL) {
     fclose(fp);
@@ -5074,13 +5145,13 @@ bool PreprocessorHasIncludeNext(Preprocessor* p, String* filename,
     // Not a system include (#include "...") so search user include
     // paths.
     fp = FindFileInPath(p, &p->user_include_paths, filename, &path_index,
-                        &guarded);
+                        &guarded, false);
   }
   if (fp == NULL && !guarded) {
     // Not found in user include paths or this was a system include
     // (#include <...>).  Search system include paths.
     fp = FindFileInPath(p, &p->system_include_paths, filename, &path_index,
-                        &guarded);
+                        &guarded, true);
   }
   if (fp != NULL) {
     fclose(fp);
@@ -5391,7 +5462,29 @@ static void Paste(TokenIterator* ti) {
   // result of pasting with a placemarker is just the other operand (which may
   // itself be a placemarker).  In every case we simply erase the ## token and
   // leave any placemarker(s) for RemovePlacemarkers to clean up afterwards.
-  if (prev == PPTOK(placemarker) || next == PPTOK(placemarker)) {
+  // NextToken does not skip whitespace, and a substituted empty argument is
+  // a placemarker that may be separated from ## by a space.
+  TokenIterator next_operand = *ti;
+  MoveToNextToken(&next_operand);
+  SkipSpaceTokens(&next_operand);
+  PreprocessingToken next_significant = CurrentToken(&next_operand);
+  if (prev == PPTOK(placemarker) || next == PPTOK(placemarker) ||
+      next_significant == PPTOK(placemarker)) {
+    // GNU extension: when the right operand of ## is a macro parameter whose
+    // argument is empty, a comma immediately before the ## is deleted.
+    // `, ## __VA_ARGS__` and `, ## args` rely on this.
+    if (next_significant == PPTOK(placemarker) && prev == PPTOK(comma) &&
+        ti->prev < ti->input->length) {
+      size_t comma_index = ti->prev;
+      size_t hash_end = ti->next;
+      String empty = {0};
+      SpliceTokenExpansions(ti->input, comma_index, hash_end, &empty, NULL,
+                            NULL);
+      StringErase(ti->input, comma_index, hash_end - comma_index);
+      ti->curr = comma_index;
+      ti->next = FindNextTokenIndex(ti);
+      return;
+    }
     EraseCurrentToken(ti);
     return;
   }
@@ -5461,6 +5554,50 @@ static void Paste(TokenIterator* ti) {
 }
 
 
+
+// Index of the previous non-space, non-comment token, or SIZE_MAX if none.
+static size_t FindPrevSignificantIndex(String* tokens, size_t curr) {
+  TokenIterator walk;
+  TokenIteratorInit(&walk, NULL, tokens);
+  size_t prev_sig = (size_t)-1;
+  while (walk.curr < curr && CurrentToken(&walk) != PPTOK(end)) {
+    PreprocessingToken tok = CurrentToken(&walk);
+    if (tok != PPTOK(space) && tok != PPTOK(comment)) {
+      prev_sig = walk.curr;
+    }
+    MoveToNextToken(&walk);
+  }
+  return prev_sig;
+}
+
+// GNU `, ## __VA_ARGS__` / `, ## args`: when the variable argument is not
+// empty, the comma stays an argument separator and ## is discarded rather
+// than pasted onto the first token of that argument.
+static void DropGnuCommaVaHashhash(TokenIterator* ti) {
+  size_t hash_index = FindPrevSignificantIndex(ti->input, ti->curr);
+  if (hash_index == (size_t)-1 ||
+      (PreprocessingToken)ti->input->value[hash_index] != PPTOK(hashhash)) {
+    return;
+  }
+  size_t comma_index = FindPrevSignificantIndex(ti->input, hash_index);
+  if (comma_index == (size_t)-1 ||
+      (PreprocessingToken)ti->input->value[comma_index] != PPTOK(comma)) {
+    return;
+  }
+  size_t va_index = ti->curr;
+  TokenIterator hash;
+  TokenIteratorInit(&hash, ti->p, ti->input);
+  hash.curr = hash_index;
+  hash.next = FindNextTokenIndex(&hash);
+  size_t hash_len = hash.next - hash.curr;
+  EraseCurrentToken(&hash);
+  ti->curr = va_index - hash_len;
+  ti->prev = FindPrevSignificantIndex(ti->input, ti->curr);
+  if (ti->prev == (size_t)-1) {
+    ti->prev = 0;
+  }
+  ti->next = FindNextTokenIndex(ti);
+}
 
 static void PasteTokens(Preprocessor* p, String* tokens) {
   TokenIterator ti;
@@ -5679,7 +5816,7 @@ static void ProcessFunctionLikeReplacementText(Preprocessor* p,
       case PPTOK(identifier): {
         String possible_arg;
         GetCurrentTokenSpelling(&rep_ti, &possible_arg);
-        if (StringEqual(&possible_arg, "__VA_ARGS__")) {
+        if (MacroNamesVaArgs(macro, &possible_arg)) {
           if (macro->varargs) {
             if (va_args->tokens.length == 0) {
               String placemarker = {0};
@@ -5690,6 +5827,7 @@ static void ProcessFunctionLikeReplacementText(Preprocessor* p,
                        NextToken(&rep_ti) == PPTOK(hashhash)) {
               ReplaceCurrentTokenWithExpansions(&rep_ti, &va_args->tokens,
                                                 &va_args->expansions);
+              DropGnuCommaVaHashhash(&rep_ti);
             } else {
               ExpandedMacroArgument* expanded = ExpandMacroArgumentOnce(
                   p, &expanded_args, va_args, expansion);
@@ -5750,7 +5888,7 @@ static void ProcessFunctionLikeReplacementText(Preprocessor* p,
           if (CurrentToken(&peek) == PPTOK(identifier)) {
             String name;
             GetCurrentTokenSpelling(&peek, &name);
-            names_param = (StringEqual(&name, "__VA_ARGS__") && macro->varargs) ||
+            names_param = MacroNamesVaArgs(macro, &name) ||
                           FindMacroArg(args, &name) != NULL;
             StringDestruct(&name);
           }
@@ -5764,7 +5902,7 @@ static void ProcessFunctionLikeReplacementText(Preprocessor* p,
         GetCurrentTokenSpelling(&rep_ti, &possible_arg);
 
         CollectedMacroArg* actual =
-            StringEqual(&possible_arg, "__VA_ARGS__") && macro->varargs
+            MacroNamesVaArgs(macro, &possible_arg)
                 ? va_args
                 : FindMacroArg(args, &possible_arg);
         if (actual == NULL) {

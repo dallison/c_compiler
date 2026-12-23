@@ -26,6 +26,8 @@ typedef struct Macro {
   bool is_function_like;    // Is the macro a function-like macro?
   bool undefined;           // If the user says #undef, this is true.
   bool varargs;             // Variable args.
+  // GNU named variadic parameter (`args...`).  Empty means `__VA_ARGS__`.
+  String va_args_name;
   bool enabled;             // Macro is enabled.
   SourceLocation location;  // Where the macro name was defined.
   SourceLocation replacement_location;  // Replacement list in the #define.
@@ -78,8 +80,10 @@ void PreprocessorAddUserIncludePath(Preprocessor* p, const char* path);
 // first-seen order, for the translation unit being compiled.  The caller
 // resets the list before each translation unit.
 void PreprocessorResetIncludeDependencies(void);
-void PreprocessorRecordIncludeDependency(const char* path);
+void PreprocessorRecordIncludeDependency(const char* path, bool system);
 const Vector* PreprocessorIncludeDependencies(void);
+const char* PreprocessorIncludeDependencyPath(size_t index);
+bool PreprocessorIncludeDependencyIsSystem(size_t index);
 void PreprocessorAddSystemIncludePath(Preprocessor* p, const char* path);
 void PreprocessorInsertSystemIncludePath(Preprocessor* p, int index,
                                          const char* path);

@@ -83,6 +83,7 @@ filegroup(
         "libc/include/functional",
         "libc/include/future",
         "libc/include/generator",
+        "libc/include/graphics",
         "libc/include/hazard_pointer",
         "libc/include/hive",
         "libc/include/iomanip",
