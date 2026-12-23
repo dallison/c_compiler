@@ -11,8 +11,8 @@
 #include <string.h>
 
 void* memmove(void* dest, const void* src, size_t n) {
-  char* p = dest;
-  const char* s = src;
+  unsigned char* p = dest;
+  const unsigned char* s = src;
   uintptr_t destination_address;
   uintptr_t source_address;
   if (n == 0 || dest == src) {
@@ -22,9 +22,24 @@ void* memmove(void* dest, const void* src, size_t n) {
   source_address = (uintptr_t)src;
   if (destination_address > source_address &&
       destination_address - source_address < n) {
-    // Dest is inside src buffer, copy from end.
+    const size_t align = sizeof(unsigned long);
     p += n;
     s += n;
+    while (n > 0 && ((((uintptr_t)p) | ((uintptr_t)s)) & (align - 1u)) != 0) {
+      *--p = *--s;
+      n--;
+    }
+    if (n >= align &&
+        ((((uintptr_t)p) | ((uintptr_t)s)) & (align - 1u)) == 0) {
+      unsigned long* dw = (unsigned long*)p;
+      const unsigned long* sw = (const unsigned long*)s;
+      while (n >= align) {
+        *--dw = *--sw;
+        n -= align;
+      }
+      p = (unsigned char*)dw;
+      s = (const unsigned char*)sw;
+    }
     while (n != 0) {
       --n;
       *--p = *--s;
@@ -34,4 +49,3 @@ void* memmove(void* dest, const void* src, size_t n) {
   }
   return dest;
 }
-
