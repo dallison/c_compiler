@@ -257,6 +257,7 @@ DECLARE_INST_FUNC(fcvtzs);
 DECLARE_INST_FUNC(fcvtzu);
 DECLARE_INST_FUNC(fcvt);     // Copy from int reg (no conversion)
 DECLARE_INST_FUNC(fmov);
+DECLARE_INST_FUNC(dup);
 DECLARE_INST_FUNC(fcmp);
 DECLARE_INST_FUNC(scvtf);
 DECLARE_INST_FUNC(ucvtf);
@@ -528,6 +529,7 @@ static void InitializeInstructions(Map* instructions) {
   INST(fcvtzu);
   INST(fcvt);     // Copy from int reg (no conversion)
   INST(fmov);
+  INST(dup);
   INST(fcmp);
   INST(scvtf);
   INST(ucvtf);
@@ -644,6 +646,63 @@ static Register GetRegister(AARCH64Assembler* assembler) {
     return reg;
   }
   char prefix = toupper(ASM.lex.spelling.value[0]);
+  if (prefix == 'V') {
+    // Vector register: v0, v0.16b, v0.s.  The element size is stored in
+    // `size` (0=b, 1=h, 2=s, 3=d) when an arrangement or element suffix
+    // is present.
+    reg.kind = kQ;
+    reg.fp_or_simd = true;
+    reg.size = -1;
+    int i = 1;
+    if (i >= ASM.lex.spelling.length || !isdigit(ASM.lex.spelling.value[i])) {
+      AssemblerError(&ASM, "Invalid register name %s", ASM.lex.spelling.value);
+      LexNextToken(&ASM.lex);
+      return reg;
+    }
+    while (i < ASM.lex.spelling.length && isdigit(ASM.lex.spelling.value[i])) {
+      reg.num = reg.num * 10 + ASM.lex.spelling.value[i] - '0';
+      i++;
+    }
+    if (i < ASM.lex.spelling.length && ASM.lex.spelling.value[i] == '.') {
+      const char* arr = ASM.lex.spelling.value + i + 1;
+      char elem = arr[0];
+      if (elem >= '0' && elem <= '9') {
+        reg.lanes = 0;
+        while (*arr >= '0' && *arr <= '9') {
+          reg.lanes = reg.lanes * 10 + (*arr - '0');
+          arr++;
+        }
+        elem = arr[0];
+      }
+      switch (elem) {
+        case 'b':
+        case 'B':
+          reg.size = 0;
+          break;
+        case 'h':
+        case 'H':
+          reg.size = 1;
+          break;
+        case 's':
+        case 'S':
+          reg.size = 2;
+          break;
+        case 'd':
+        case 'D':
+          reg.size = 3;
+          break;
+        default:
+          AssemblerError(&ASM, "Invalid vector arrangement %s",
+                         ASM.lex.spelling.value);
+          break;
+      }
+    }
+    if (reg.num < 0 || reg.num > 31) {
+      AssemblerError(&ASM, "Invalid register name %s", ASM.lex.spelling.value);
+    }
+    LexNextToken(&ASM.lex);
+    return reg;
+  }
   switch (prefix) {
     case 'W':
       reg.kind = kW;
@@ -4019,6 +4078,39 @@ static void Assemble_fmov(AARCH64Assembler* assembler) {
   AssemblerEmitWord(
       &ASM, ASMO.current_section,
       0x1e204000 | ((rd.kind == kD) << 22) | (rn.num << 5) | rd.num);
+}
+
+// DUP (general): duplicate a GPR element across a vector.
+// Form: dup Vd.T, Rn
+static void Assemble_dup(AARCH64Assembler* assembler) {
+  Register rd = GetRegister(assembler);
+  if (!NeedComma(assembler)) {
+    return;
+  }
+  Register rn = GetRegister(assembler);
+  if (!rd.fp_or_simd || rd.kind != kQ || rd.size < 0 || rd.lanes <= 0) {
+    AssemblerError(&ASM, "DUP destination must be a vector with an arrangement");
+    return;
+  }
+  int elem_bytes = 1 << rd.size;
+  int width = rd.lanes * elem_bytes;
+  if (width != 8 && width != 16) {
+    AssemblerError(&ASM, "DUP arrangement must be 64 or 128 bits");
+    return;
+  }
+  if (rd.size == 3 && rn.kind != kX) {
+    AssemblerError(&ASM, "DUP source must be an X register");
+    return;
+  }
+  if (rd.size != 3 && rn.kind != kW) {
+    AssemblerError(&ASM, "DUP source must be a W register");
+    return;
+  }
+  int qbit = width == 16 ? 1 : 0;
+  int imm5 = 1 << rd.size;
+  AssemblerEmitWord(
+      &ASM, ASMO.current_section,
+      0x0e000c00 | (qbit << 30) | (imm5 << 16) | (rn.num << 5) | rd.num);
 }
 
 static void Assemble_fcmp(AARCH64Assembler* assembler) {

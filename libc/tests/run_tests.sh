@@ -166,6 +166,11 @@ if [ "$do_runtime" -eq 1 ] && { [ "$target" = "x86_64" ] || [ "$target" = "aarch
         "$davecc" "${rt_cflags[@]}" "$src" -o "$obj"
         thread_libc_objs+=("$obj")
       done
+      if [ "$target" = "aarch64" ]; then
+        memset_obj="$work/thread_libc_memset_neon.o"
+        "$davecc" "${rt_cflags[@]}" "aarch64 support/memset.s" -o "$memset_obj"
+        thread_libc_objs+=("$memset_obj")
+      fi
     fi
     if [ -n "${LIBC_ARCHIVE:-}" ] && [ -f "$LIBC_ARCHIVE" ]; then
       "$davecc" "${link_cflags[@]}" "$thread_obj" "$threads_obj" "$cxx_tls_obj" \

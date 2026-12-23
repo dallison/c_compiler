@@ -9,6 +9,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#if defined(__aarch64__)
+/* The NEON implementation lives in aarch64 support/memset.s. */
+#else
 void *memset(void *s, int c, size_t n) {
   unsigned char *p = s;
   const unsigned char byte = (unsigned char)c;
@@ -35,3 +38,4 @@ void *memset(void *s, int c, size_t n) {
   }
   return s;
 }
+#endif

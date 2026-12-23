@@ -10,6 +10,9 @@
 #include <stdint.h>
 #include <string.h>
 
+#if defined(__aarch64__)
+/* The NEON implementation lives in aarch64 support/memmove.s. */
+#else
 void* memmove(void* dest, const void* src, size_t n) {
   unsigned char* p = dest;
   const unsigned char* s = src;
@@ -49,3 +52,4 @@ void* memmove(void* dest, const void* src, size_t n) {
   }
   return dest;
 }
+#endif

@@ -2655,6 +2655,9 @@ runtime_srcs=(
   "aarch64 support/longjmp.s"
   "aarch64 support/setjmp.s"
   "aarch64 support/syscall.s"
+  "aarch64 support/memcpy.s"
+  "aarch64 support/memmove.s"
+  "aarch64 support/memset.s"
 )
 
 for src in "$${runtime_srcs[@]}"; do
@@ -2871,6 +2874,9 @@ runtime_srcs=(
   "aarch64 support/setjmp.s"
   "aarch64 support/daveos_syscall.s"
   "aarch64 support/ucontext.s"
+  "aarch64 support/memcpy.s"
+  "aarch64 support/memmove.s"
+  "aarch64 support/memset.s"
 )
 
 for src in "$${runtime_srcs[@]}"; do
@@ -3471,6 +3477,9 @@ linux_libc_archive(
         "aarch64 support/eh_transfer.s",
         "aarch64 support/longjmp.s",
         "aarch64 support/setjmp.s",
+        "aarch64 support/memcpy.s",
+        "aarch64 support/memmove.s",
+        "aarch64 support/memset.s",
     ],
     output = "libcaarch64_linux.a",
     libc_srcs = LIBC_SRCS,
@@ -3488,6 +3497,9 @@ linux_dynamic_runtime(
         "aarch64 support/eh_transfer.s",
         "aarch64 support/longjmp.s",
         "aarch64 support/setjmp.s",
+        "aarch64 support/memcpy.s",
+        "aarch64 support/memmove.s",
+        "aarch64 support/memset.s",
     ],
     dso_sources = [
         src
@@ -4103,6 +4115,9 @@ guest_libc_shared(
         "aarch64 support/longjmp.s",
         "aarch64 support/setjmp.s",
         "aarch64 support/syscall.s",
+        "aarch64 support/memcpy.s",
+        "aarch64 support/memmove.s",
+        "aarch64 support/memset.s",
     ],
     libc_srcs = LIBC_SRCS,
     libc_cxx_srcs = LIBC_CXX_SRCS,
@@ -4307,6 +4322,9 @@ guest_libc_shared(
         "aarch64 support/setjmp.s",
         "aarch64 support/daveos_syscall.s",
         "aarch64 support/ucontext.s",
+        "aarch64 support/memcpy.s",
+        "aarch64 support/memmove.s",
+        "aarch64 support/memset.s",
     ],
     libc_srcs = LIBC_SRCS,
     libc_cxx_srcs = LIBC_CXX_SRCS,

@@ -27,6 +27,7 @@ typedef struct {
   bool fp_or_simd;
   bool is_sp;
   int size;
+  int lanes;
 } AARCH64AsmRegister;
 
 typedef enum {

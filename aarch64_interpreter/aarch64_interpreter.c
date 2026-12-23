@@ -1678,6 +1678,37 @@ static bool ExecuteInstruction(AARCH64Interpreter* interpreter, uint32_t insn,
     case 0x0e20fc00u:
       return ExecuteAdvancedSIMD(interpreter, insn);
   }
+  // DUP (general): duplicate a GPR element across a SIMD register.
+  if ((insn & 0xbfe0fc00u) == 0x0e000c00u) {
+    int rd = insn & 0x1f;
+    int rn = (insn >> 5) & 0x1f;
+    int imm5 = (insn >> 16) & 0x1f;
+    int q = (insn >> 30) & 1;
+    int size;
+    if ((imm5 & 1) != 0) {
+      size = 0;
+    } else if ((imm5 & 2) != 0) {
+      size = 1;
+    } else if ((imm5 & 4) != 0) {
+      size = 2;
+    } else if ((imm5 & 8) != 0) {
+      size = 3;
+    } else {
+      return false;
+    }
+    int elem_bytes = 1 << size;
+    int width = q ? 16 : 8;
+    uint64_t src = ReadX(interpreter, rn);
+    uint8_t lane[8];
+    uint8_t out[16];
+    memset(out, 0, sizeof(out));
+    memcpy(lane, &src, (size_t)elem_bytes);
+    for (int offset = 0; offset < width; offset += elem_bytes) {
+      memcpy(out + offset, lane, (size_t)elem_bytes);
+    }
+    memcpy(interpreter->v[rd], out, 16);
+    return true;
+  }
   if ((insn & 0x5F000000) == 0x1E000000) {
     return ExecuteFP(interpreter, insn);
   }
