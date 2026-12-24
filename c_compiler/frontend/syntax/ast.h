@@ -909,6 +909,8 @@ typedef struct {
 
 ASTNode* NewCompoundStatementASTNode(Vector* statements,
                                      SourceLocation location);
+// Restore parent links and child indices after a bulk edit of `statements`.
+void CompoundASTNodeRelinkStatements(CompoundStatementASTNode* node);
 // Gives `node` a debug-info address range bounded by two new PC labels.
 void CompoundStatementAddDebugRange(CompoundStatementASTNode* node,
                                     SourceLocation begin, SourceLocation end);

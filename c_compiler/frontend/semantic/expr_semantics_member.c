@@ -428,8 +428,7 @@ ASTNode* FoldStaticDataMemberReference(BinaryASTNode* node) {
    * them (`field->CPPTYPE_ENUM` in a function template body); the caller then
    * takes the returned constant. */
   if (node->right == NULL || node->right->op != AST_OP(structmember) ||
-      node->left == NULL || node->left->op != AST_OP(identifier) ||
-      node->base.type == NULL ||
+      node->left == NULL || node->base.type == NULL ||
       (node->base.flags & (kASTNeedAddress | kASTIsDeclaration)) != 0 ||
       (node->base.parent != NULL &&
        node->base.parent->op == AST_OP(address))) {
@@ -439,6 +438,23 @@ ASTNode* FoldStaticDataMemberReference(BinaryASTNode* node) {
   if (member == NULL || !member->is_static || member->is_member_function ||
       member->symbol == NULL || !member->symbol->flags.value_set ||
       !TypeIsIntConstant(node->base.type)) {
+    return &node->base;
+  }
+  // Class-scope enumerators participate in lookup as static members but
+  // have no storage. For `next().header.Flag`, sequence the discarded
+  // receiver before the enum prvalue instead of emitting a member load.
+  if (node->left->op != AST_OP(identifier)) {
+    Symbol* symbol = member->symbol;
+    if (!TypeIsEnum(symbol->type) ||
+        EnumFindConstant(symbol->type->info.enum_info, &symbol->name) == NULL) {
+      return &node->base;
+    }
+    ASTNode* value = NewIntConstantASTNode(symbol->value.ivalue, symbol->type,
+                                          node->base.location);
+    value->flags |= kASTAnalyzed;
+    ASTNodeReplaceChild(&node->base, 1, value, true);
+    node->base.op = AST_OP(comma);
+    node->base.value_category = kValueCategoryPrvalue;
     return &node->base;
   }
   ASTNode* const_node = NewIntConstantASTNode(

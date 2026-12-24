@@ -12,6 +12,7 @@ struct ASTNode;
 struct Syntax;
 
 bool TypeContainsTemplateParameterSlow(TypeRecord* type);
+bool TypeQualifiedValueScopeIsDependent(TypeRecord* type);
 static inline bool TypeContainsTemplateParameter(TypeRecord* type) {
   if (type == NULL) {
     return false;

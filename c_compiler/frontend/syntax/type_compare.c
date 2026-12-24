@@ -59,6 +59,25 @@ bool SymbolIsValueDependentConstant(Symbol* symbol) {
           (owner->is_template || owner->defining_template_scope_count > 0));
 }
 
+// A failed qualified lookup keeps the member name on the scope type for
+// diagnostics. That suffix normally requests another substitution, but it
+// does not make Box<int> dependent in decltype(Box<int>::missing).
+bool TypeQualifiedValueScopeIsDependent(TypeRecord* type) {
+  if (type == NULL || type->template_origin == NULL ||
+      TypeDependentOf(type)->dependent_member_name == NULL ||
+      !TypeIsCompleteClass(type) || type->info.struct_info->is_template ||
+      type->info.struct_info->being_defined ||
+      type->info.struct_info->instantiation_in_progress) {
+    return TypeContainsTemplateParameter(type);
+  }
+  TypeRecord scope = TypeRecordValue(type);
+  TypeDependentInfo info = *TypeDependentOf(type);
+  info.dependent_member_name = NULL;
+  scope.dependent = &info;
+  scope.template_parameter_summary = kTypeTemplateParameterSummaryUnknown;
+  return TypeContainsTemplateParameter(&scope);
+}
+
 static bool DependentExpressionNodeContainsParameter(ASTNode* node,
                                                      void* data) {
   (void)data;
@@ -90,7 +109,9 @@ static bool DependentExpressionNodeContainsParameter(ASTNode* node,
          SymbolDependentValueTemplateParameterIndex(id->symbol) >= 0 ||
          SymbolIsValueDependentConstant(id->symbol) ||
          (!function_template &&
-          TypeContainsTemplateParameter(id->symbol->type)) ||
+          ((node->flags & kASTDependentQualifiedName) != 0
+               ? TypeQualifiedValueScopeIsDependent(id->symbol->type)
+               : TypeContainsTemplateParameter(id->symbol->type))) ||
          MemberFunctionOverloadsNameClassParameter(id->symbol) ||
          TemplateArgumentVectorContainsTemplateParameter(
              id->template_arguments);

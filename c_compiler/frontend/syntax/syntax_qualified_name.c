@@ -1809,11 +1809,14 @@ Symbol* SyntaxFindQualifiedTag(Syntax* syntax,
     if (owner != NULL && owner->type != NULL &&
         TypeIsStructOrUnion(owner->type) &&
         owner->type->info.struct_info != NULL) {
-      StructMember* member =
-          FindStructMember(owner->type->info.struct_info, &last);
-      if (member != NULL && member->symbol != NULL &&
-          StorageIs(member->symbol->storage, STO(typedef)) &&
-          member->symbol->type != NULL) {
+      Struct* lookup_class = NULL;
+      StructMember* member = FindStructMemberWithAccess(
+          owner->type->info.struct_info, &last, NULL, &lookup_class);
+      if (member != NULL && !StructMemberIsNestedType(member) &&
+          lookup_class != NULL) {
+        member = FindOwnNestedTypeMember(lookup_class, &last);
+      }
+      if (StructMemberIsNestedType(member) && member->symbol->type != NULL) {
         TypeRecord* nested = member->symbol->type;
         if (TypeIsStructOrUnion(nested) && nested->info.struct_info != NULL &&
             nested->info.struct_info->tag_symbol != NULL) {

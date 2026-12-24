@@ -244,6 +244,23 @@ bool StructMemberIsNestedType(StructMember* member) {
          StorageIs(member->symbol->storage, STO(typedef));
 }
 
+StructMember* FindOwnNestedTypeMember(Struct* str, String* name) {
+  StructMember* member = FindOwnStructMember(str, name);
+  if (member == NULL || StructMemberIsNestedType(member)) {
+    return member;
+  }
+  // Ordinary lookup prefers a value (including an unscoped enumerator).
+  // The nested tag remains accessible with an elaborated type specifier.
+  for (size_t i = 0; i < str->members.length; i++) {
+    member = str->members.value.p[i];
+    if (StructMemberIsNestedType(member) &&
+        StringEqual(&member->symbol->name, name->value)) {
+      return member;
+    }
+  }
+  return NULL;
+}
+
 bool StructHasMemberFunction(Struct* str) {
   if (str == NULL) {
     return false;
@@ -335,7 +352,7 @@ static void AddCXXNestedTypeMember(TypeParser* parser, Struct* owner,
   }
   // Only a *direct* member of this class collides.  A base class's nested type
   // of the same name is lawfully hidden by this one, so do not walk bases here.
-  StructMember* existing = FindOwnStructMember(owner, &tag->name);
+  StructMember* existing = FindOwnNestedTypeMember(owner, &tag->name);
   if (existing != NULL) {
     // Completing a previously forward-declared nested type -- `class X;`
     // followed by `class X { ... };` -- reaches here twice for the same tag,
@@ -1705,6 +1722,15 @@ void StructInsertMemberIntoTables(Struct* str, StructMember* member) {
   if (str == NULL || member == NULL || member->symbol == NULL) {
     return;
   }
+  // Keep the non-type declaration visible regardless of declaration order
+  // or whether we are rebuilding a template specialization's tables.
+  if (StructMemberIsNestedType(member)) {
+    StructMember* visible =
+        MapFindPointerKey(&str->symbol_table, &member->symbol->name);
+    if (visible != NULL && !StructMemberIsNestedType(visible)) {
+      return;
+    }
+  }
   MapKeyValue kv;
   kv.key.p = &member->symbol->name;
   kv.value.p = member;
@@ -3000,17 +3026,15 @@ void FinalizePendingInlineConstructorPreambles(TypeParser* parser,
     }
     (void)owner;
     TypeRecord* func = pending->symbol->type;
-    if (func->info.function.body == NULL ||
-        func->info.function.body->op != AST_OP(compound)) {
+    CompoundStatementASTNode* body = FunctionTryBodyCompound(func);
+    if (body == NULL || body->statements == NULL) {
       continue;
     }
-    Vector* statements = FunctionTryBodyStatements(func);
-    if (statements == NULL) {
-      continue;
-    }
-    SyntaxInsertCXXConstructorPreamble(parser->syntax, func, statements,
+    SyntaxInsertCXXConstructorPreamble(parser->syntax, func, body->statements,
                                        pending->initializers,
                                        pending->symbol->location);
+    // The deferred preamble shifts the statement indices used by goto checks.
+    CompoundASTNodeRelinkStatements(body);
     SyntaxCXXConstructorInitListDestruct(pending->initializers);
     free(pending->initializers);
     pending->initializers = NULL;

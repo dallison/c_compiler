@@ -4342,6 +4342,9 @@ static void EnsureFunctionTemplateInstantiationQueued(TypeParser* parser,
       symbol->type->info.function.body == NULL) {
     return;
   }
+  if (DeferFunctionBodyForIncompleteArguments(symbol)) {
+    return;
+  }
   // A body cloned only to deduce the return type was analyzed speculatively,
   // so the calls in it never queued their callees.  Clone it again.  The old
   // body is left alone: deduction may still refer to its nodes.
@@ -4699,7 +4702,8 @@ static Symbol* InstantiateSimpleFunctionTemplateUnchecked(
        symbol->type->info.function.is_consteval);
   if (template_definition->type->info.function.body != NULL &&
       (compiler->speculative_template_instantiation_depth == 0 ||
-       deduction_only_body)) {
+       deduction_only_body) &&
+      !DeferFunctionBodyForIncompleteArguments(symbol)) {
     FunctionInstantiationInProgress in_progress;
     PushFunctionInstantiationInProgress(&in_progress, symbol);
     Vector* body_args =

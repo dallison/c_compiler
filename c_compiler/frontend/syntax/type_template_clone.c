@@ -1814,6 +1814,20 @@ typedef struct {
   bool multiple_packs;
 } TemplateArgumentPackExpressionSearch;
 
+// Explicit arguments sit on the identifier or on the member name, which
+// can still be a string before member lookup.
+static Vector* ExplicitTemplateArgumentsOf(ASTNode* node) {
+  if (node->op == AST_OP(identifier)) {
+    return ((IdentifierASTNode*)node)->template_arguments;
+  }
+  if (node->op == AST_OP(structmember)) {
+    return ((StructMemberASTNode*)node)->template_arguments;
+  }
+  return node->op == AST_OP(string)
+             ? ((ConstantASTNode*)node)->template_arguments
+             : NULL;
+}
+
 static bool FindTemplateArgumentPackExpression(ASTNode* node, void* data,
                                                int child_id,
                                                VisitorMode mode) {
@@ -1821,16 +1835,7 @@ static bool FindTemplateArgumentPackExpression(ASTNode* node, void* data,
   if (mode != kVisitPreChildren || node == NULL) {
     return true;
   }
-  // Explicit template arguments sit on an identifier, or on the member node
-  // of an accessed member template (`this->template Check<T>()...`).
-  Vector* template_arguments = NULL;
-  if (node->op == AST_OP(identifier)) {
-    template_arguments = ((IdentifierASTNode*)node)->template_arguments;
-  } else if (node->op == AST_OP(structmember)) {
-    template_arguments = ((StructMemberASTNode*)node)->template_arguments;
-  } else if (node->op == AST_OP(string)) {
-    template_arguments = ((ConstantASTNode*)node)->template_arguments;
-  }
+  Vector* template_arguments = ExplicitTemplateArgumentsOf(node);
   TemplateArgumentPackExpressionSearch* search = data;
   for (size_t i = 0; template_arguments != NULL &&
                      i < template_arguments->length; i++) {
@@ -5247,11 +5252,17 @@ static StructMember* FindClonedNestedClassMember(
 
 static Symbol* FindClonedNestedClassMemberSymbol(
     TemplateFunctionBodyClone* clone, Symbol* source) {
-  if (source == NULL || source->type == NULL || !TypeIsFunction(source->type)) {
+  if (source == NULL || source->type == NULL) {
     return NULL;
   }
-  StructMember* concrete = FindClonedNestedClassMember(
-      clone, source->type->info.function.cxx_member_owner, source, NULL);
+  // `Item::flag` in an enclosing class template can already name the
+  // pattern's static member. Its value belongs to the instantiated Item,
+  // even when its declared type (e.g. bool) is non-dependent.
+  Struct* owner = TypeIsFunction(source->type)
+                      ? source->type->info.function.cxx_member_owner
+                      : SymbolExtraOf(source)->static_data_member_class;
+  StructMember* concrete =
+      FindClonedNestedClassMember(clone, owner, source, NULL);
   return concrete != NULL ? concrete->symbol : NULL;
 }
 
@@ -8152,6 +8163,15 @@ static ASTNode* CloneIdentifierInTemplateBody(
   if (rewritten != NULL) {
     return rewritten;
   }
+  // In EnableIf<Trait<K>>() the alias pattern's Cond::value belongs to
+  // EnableIf, not to the enclosing class. Only the written arguments above
+  // use the caller's parameter indices. Construction expands the alias with
+  // those arguments once K has been deduced.
+  if (id->template_arguments != NULL && id->symbol != NULL &&
+      id->symbol->type == node->type &&
+      SymbolExtraOf(id->symbol)->alias_template != NULL) {
+    return node;
+  }
   rewritten = RemapClonedIdentifierSymbol(clone, id, node);
   if (rewritten != NULL) {
     return rewritten;
@@ -10839,6 +10859,19 @@ static bool ResolveClonedAutoDecltypeVisitor(ASTNode* node, void* data,
     return true;
   }
   TemplateFunctionBodyClone* clone = data;
+  // An explicit argument such as f<decltype(local.field)>() is stored on
+  // the callee, not in its expression type. Retry it once the local's auto
+  // initializer has supplied the receiver type.
+  Vector* arguments = ExplicitTemplateArgumentsOf(node);
+  for (size_t i = 0; arguments != NULL && i < arguments->length; i++) {
+    TemplateArgument* arg = arguments->value.p[i];
+    if (arg != NULL && arg->kind == kTemplateParameterType &&
+        TypeHasDependentDecltype(arg->type)) {
+      arg = TemplateArgumentVectorMutableAt(arguments, i);
+      InstallResolvedAutoDecltype(clone, &arg->type);
+      node->flags &= ~kASTAnalyzed;
+    }
+  }
   if (node->op == AST_OP(vardecl)) {
     VariableDeclarationASTNode* decl = (VariableDeclarationASTNode*)node;
     if (decl->symbol != NULL && decl->symbol->type != NULL &&
@@ -11848,8 +11881,8 @@ void SyntaxInsertClonedTemplateConstructorPreamble(TypeParser* parser,
   }
   MapDestruct(&preamble_clone.symbol_map);
   MapDestructWithContents(&preamble_clone.pack_symbol_map, DeleteMappedVector);
-  Vector* statements = FunctionTryBodyStatements(symbol->type);
-  if (statements == NULL) {
+  CompoundStatementASTNode* body = FunctionTryBodyCompound(symbol->type);
+  if (body == NULL || body->statements == NULL) {
     SyntaxCXXConstructorInitListDestruct(initializers);
     free(initializers);
     if (combined_args != NULL) {
@@ -11859,6 +11892,7 @@ void SyntaxInsertClonedTemplateConstructorPreamble(TypeParser* parser,
     }
     return;
   }
+  Vector* statements = body->statements;
   size_t first_new_statement = statements->length;
   Struct* saved_access_context = compiler->current_class_access_context;
   compiler->current_class_access_context =
@@ -11870,6 +11904,8 @@ void SyntaxInsertClonedTemplateConstructorPreamble(TypeParser* parser,
       parser, from_func, source_owner, symbol->type, statements,
       statements->length - first_new_statement, args,
       combined_args != NULL);
+  // Substitution replaces preamble nodes; the original statements moved too.
+  CompoundASTNodeRelinkStatements(body);
   compiler->current_class_access_context = saved_access_context;
   SyntaxCXXConstructorInitListDestruct(initializers);
   free(initializers);
@@ -12410,18 +12446,49 @@ static void RememberMemberBodyBlockedOnIncompleteClass(Symbol* symbol) {
 // (a pimpl `Ptr<Impl>`) never will be, so its members are not held back.
 static bool g_incomplete_class_wait_over;
 
-static bool MemberBodyBlockedOnIncompleteClass(Symbol* symbol) {
+// A member function template's own argument list excludes the enclosing
+// class arguments. Handle<Fwd>::apply<Visitor> can still need Fwd's members.
+static bool MemberOwnerHasIncompleteArguments(TypeRecord* function) {
+  Struct* owner = function->info.function.cxx_member_owner;
+  return owner != NULL && owner->tag_symbol != NULL &&
+         owner->tag_symbol->type != NULL &&
+         TypeTemplateArgumentsNameIncompleteClass(
+             owner->tag_symbol->type->template_arguments);
+}
+
+// A function template can deduce a forward-declared class from a reference
+// argument even when its enclosing class is not a template. Keep the signature
+// for overload resolution, but defer dependent member lookup unless return
+// type deduction or constant evaluation may need the body immediately.
+bool DeferFunctionBodyForIncompleteArguments(Symbol* symbol) {
+  TypeRecord* type = symbol->type;
+  if (g_incomplete_class_wait_over ||
+      type->info.function.template_origin == NULL ||
+      symbol->flags.is_template || symbol->flags.is_explicit_specialization ||
+      type->info.function.body != NULL ||
+      (!TypeTemplateArgumentsNameIncompleteClass(type->template_arguments) &&
+       !MemberOwnerHasIncompleteArguments(type)) ||
+      TypeFunctionReturnContainsAuto(type) || type->info.function.is_constexpr ||
+      type->info.function.is_consteval) {
+    return false;
+  }
+  // Signature probes must not queue a definition for an unused candidate.
+  if (compiler->speculative_template_instantiation_depth == 0) {
+    RememberMemberBodyBlockedOnIncompleteClass(symbol);
+  }
+  return true;
+}
+
+static bool DeferMemberBodyForIncompleteClass(Symbol* symbol) {
   if (g_incomplete_class_wait_over || symbol == NULL || symbol->type == NULL ||
       !TypeIsFunction(symbol->type)) {
     return false;
   }
-  Struct* owner = symbol->type->info.function.cxx_member_owner;
-  if (owner == NULL || owner->tag_symbol == NULL ||
-      owner->tag_symbol->type == NULL) {
-    return false;
+  if (MemberOwnerHasIncompleteArguments(symbol->type)) {
+    RememberMemberBodyBlockedOnIncompleteClass(symbol);
+    return true;
   }
-  return TypeTemplateArgumentsNameIncompleteClass(
-      owner->tag_symbol->type->template_arguments);
+  return DeferFunctionBodyForIncompleteArguments(symbol);
 }
 
 bool TypeRetryMemberBodiesAfterIncompleteClasses(Syntax* syntax) {
@@ -12436,8 +12503,7 @@ bool TypeRetryMemberBodiesAfterIncompleteClasses(Syntax* syntax) {
     bool instantiated = false;
     for (size_t i = 0; i < batch.length; i++) {
       Symbol* symbol = batch.value.p[i];
-      if (MemberBodyBlockedOnIncompleteClass(symbol)) {
-        RememberMemberBodyBlockedOnIncompleteClass(symbol);
+      if (DeferMemberBodyForIncompleteClass(symbol)) {
         continue;
       }
       instantiated = true;
@@ -12467,8 +12533,7 @@ void TypeEnsureTemplateMemberFunctionDefinition(Syntax* syntax, Symbol* symbol) 
   // specialization's vtable while `Entry` is still forward-declared.
   // Instantiating the body now cannot see `Entry::internal_default_instance`.
   // The end of the translation unit retries once the class is defined.
-  if (MemberBodyBlockedOnIncompleteClass(symbol)) {
-    RememberMemberBodyBlockedOnIncompleteClass(symbol);
+  if (DeferMemberBodyForIncompleteClass(symbol)) {
     return;
   }
   // A declaration-only explicit specialization is supplied by another

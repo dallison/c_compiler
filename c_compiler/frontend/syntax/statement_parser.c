@@ -2494,7 +2494,7 @@ void SyntaxWrapFunctionTryBlock(TypeRecord* func, Vector* catches) {
   }
 }
 
-Vector* FunctionTryBodyStatements(TypeRecord* func) {
+CompoundStatementASTNode* FunctionTryBodyCompound(TypeRecord* func) {
   if (func == NULL || func->info.function.body == NULL ||
       func->info.function.body->op != AST_OP(compound)) {
     return NULL;
@@ -2507,11 +2507,11 @@ Vector* FunctionTryBodyStatements(TypeRecord* func) {
     if (first != NULL && first->op == AST_OP(try)) {
       ASTNode* inner = ((TryASTNode*)first)->try_stmt;
       if (inner != NULL && inner->op == AST_OP(compound)) {
-        return ((CompoundStatementASTNode*)inner)->statements;
+        return (CompoundStatementASTNode*)inner;
       }
     }
   }
-  return body->statements;
+  return body;
 }
 
 // Table of statement parsers.

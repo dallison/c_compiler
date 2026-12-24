@@ -1172,6 +1172,25 @@ static Symbol* FindCurrentClassNestedType(TypeParser* parser, String* name) {
   return NULL;
 }
 
+// In `struct D : Base<int> { Base& f(); }`, ordinary symbol lookup can
+// find the namespace template. Its bare name instead denotes the inherited
+// specialization. Keep the base's type, including its template arguments.
+static TypeRecord* InheritedTemplateType(TypeParser* parser, Symbol* symbol,
+                                         String* name, Vector* args) {
+  if (args != NULL || !symbol->flags.is_template ||
+      symbol->flags.is_template_parameter || !TypeIsStructOrUnion(symbol->type)) {
+    return NULL;
+  }
+  for (Struct* owner = CurrentClassBeingParsed(parser); owner != NULL;
+       owner = StructScopeParent(owner)) {
+    TypeRecord* base = FindInheritedInjectedClassType(owner, name);
+    if (base != NULL && !TypeContainsTemplateParameter(base)) {
+      return base;
+    }
+  }
+  return NULL;
+}
+
 static bool StructIsWithinClassTemplatePattern(Struct* str);
 static bool ClassTemplateIdIsConcrete(TypeParser* parser, Symbol* symbol,
                                       Vector* args);
@@ -3288,7 +3307,11 @@ static void ParseTypeSpecifier(TypeParser* parser, bool allow_typedef,
           if (symbol->flags.is_template && LexLookingAt(lex, TOK(less))) {
             args = SyntaxParseTemplateArgumentList(parser->syntax, TC(decl));
           }
-          if (symbol->flags.is_template &&
+          TypeRecord* inherited =
+              InheritedTemplateType(parser, symbol, &typedef_name, args);
+          if (inherited != NULL) {
+            type_record = TypeRecordCopy(inherited);
+          } else if (symbol->flags.is_template &&
               !symbol->flags.is_template_template_parameter && args != NULL &&
               !TypeIsStructOrUnion(symbol->type) &&
               !CXXAliasTemplatePatternNamesClassTemplate(symbol) &&
@@ -3428,7 +3451,11 @@ static void ParseTypeSpecifier(TypeParser* parser, bool allow_typedef,
           if (LexLookingAt(lex, TOK(less))) {
             args = SyntaxParseTemplateArgumentList(parser->syntax, TC(decl));
           }
-          if (ClassTemplateIdIsConcrete(parser, symbol, args)) {
+          TypeRecord* inherited =
+              InheritedTemplateType(parser, symbol, &typedef_name, args);
+          if (inherited != NULL) {
+            type_record = TypeRecordCopy(inherited);
+          } else if (ClassTemplateIdIsConcrete(parser, symbol, args)) {
             type_record = InstantiateSimpleClassTemplate(parser, symbol, args);
           } else {
             type_record = TypeRecordCopy(symbol->type);

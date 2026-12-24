@@ -1185,6 +1185,9 @@ static ASTNode* NewLambdaCaptureInitializer(LambdaCapture* capture,
                        : NewIdentifierASTNode(capture->captured, location);
   if (capture->by_reference) {
     value = NewUnaryASTNode(AST_OP(address), NULL, location, value);
+    // Reference binding needs the captured object's own address, even if
+    // the class overloads unary operator&.
+    value->flags |= kASTBuiltinAddress;
   } else if (capture->field != NULL &&
              TypeIsStructOrUnion(capture->field->type) &&
              (!capture->is_init_capture ||
@@ -1550,8 +1553,13 @@ ASTNode* ParseCXXLambdaExpression(Syntax* syntax,
       if (capture->is_pack_expansion) {
         continue;
       }
-      if (TypeContainsTemplateParameter(capture->captured->type) ||
-          TypeContainsAuto(capture->captured->type)) {
+      // The injected class name in `this` can point straight at the
+      // class pattern without spelling any template parameters. Resolve
+      // member types and their overloaded operators on the specialization.
+      TypeRecord* type = capture->captured->type;
+      if (TypeContainsTemplateParameter(type) || TypeContainsAuto(type) ||
+          (SymbolIsCXXThis(capture->captured) && TypeIsPointer(type) &&
+           TypeLayoutDependsOnTemplate(type->next))) {
         defer_dependent_capture = true;
         break;
       }

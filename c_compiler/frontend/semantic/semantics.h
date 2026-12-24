@@ -65,6 +65,10 @@ void SemanticConvertToNewType(ASTNode* from, TypeRecord* to,
 // reference type; -1 when there is none or the choice is ambiguous.
 int SemanticConversionFunctionRank(ASTNode* from, TypeRecord* to);
 
+// Select an implicit conversion function against a built-in operator's
+// parameter type, leaving its actual result type for the operator to check.
+bool SemanticConvertCXXBuiltinOperand(ASTNode* from, TypeRecord* parameter);
+
 // Applies the unique non-explicit conversion function from a class-valued
 // switch condition to an integral or enumeration type.
 bool SemanticConvertCXXSwitchCondition(ASTNode* from);

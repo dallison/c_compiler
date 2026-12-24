@@ -117,6 +117,7 @@ static void ApplyMemberTemplateEqualScoreTie(StructMember* effective,
                                              int best_score,
                                              VectorASTNode* node,
                                              BinaryASTNode* member_access);
+static bool CallActualsAreConcrete(VectorASTNode* node);
 static StructMember* DiagnoseFailedMemberOverload(
     StructMember* first, VectorASTNode* node, BinaryASTNode* member_access,
     Vector* explicit_args, bool receiver_const_rejected,
@@ -2933,6 +2934,16 @@ static StructMember* DiagnoseFailedMemberOverload(
       break;
     }
   }
+  // A lone member template can fail signature substitution too. Let the
+  // surrounding decltype see that failure, not a call to the unsubstituted
+  // primary with an unknown return type.
+  bool failed_template = first->symbol->flags.is_template &&
+                         temporary_members->length == 0 &&
+                         CallActualsAreConcrete(node) &&
+                         !TemplateArgumentVectorContainsTemplateParameter(
+                             explicit_args) &&
+                         member_access->left != NULL &&
+                         !TypeContainsTemplateParameter(member_access->left->type);
   if (constraint_rejected != NULL) {
     if (ConceptsFunctionTemplateHasAssociatedConstraint(
             constraint_rejected->symbol)) {
@@ -2962,7 +2973,7 @@ static StructMember* DiagnoseFailedMemberOverload(
     EmitMemberCandidateNotes(first, node, member_access, explicit_args,
                              /*ambiguous=*/false, -1);
     ((ASTNode*)node)->flags |= kASTOverloadDiagnosed;
-  } else if (first->overload_next != NULL ||
+  } else if (first->overload_next != NULL || failed_template ||
              first->symbol->type->info.function.is_constructor) {
     String function_name;
     StringInit(&function_name, NULL);

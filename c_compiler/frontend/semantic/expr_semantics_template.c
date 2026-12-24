@@ -1497,7 +1497,7 @@ static ASTNode* AnalyzeIdentifierHandleDependentQualifiedName(
   if ((node->base.flags & kASTDependentQualifiedName) != 0 &&
       node->symbol != NULL && node->symbol->type != NULL &&
       TypeDependentOf(node->symbol->type)->dependent_member_name != NULL) {
-    if (TypeContainsTemplateParameter(node->symbol->type)) {
+    if (TypeQualifiedValueScopeIsDependent(node->symbol->type)) {
       // The placeholder type is the dependent scope (`allocator_traits<A>`),
       // not the member (`::value`).  A constexpr bool cannot convert from that
       // class; keep an unknown value type until instantiation resolves it.

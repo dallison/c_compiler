@@ -3758,17 +3758,16 @@ ASTNode* NewCompoundStatementASTNode(Vector* statements,
   ASTNodeInit(&node->base, AST_OP(compound), NULL, location,
               &compound_stmt_vtbl);
   node->statements = statements;
-  for (size_t i = 0; i < node->statements->length; i++) {
-    ASTNode* stmt = (ASTNode*)node->statements->value.p[i];
-    if (stmt == NULL) {
-      continue;
-    }
-    stmt->parent = (ASTNode*)node;
-    stmt->child_id = (int)i;
-  }
+  CompoundASTNodeRelinkStatements(node);
   node->low_pc = NULL;
   node->high_pc = NULL;
   return (ASTNode*)node;
+}
+
+void CompoundASTNodeRelinkStatements(CompoundStatementASTNode* node) {
+  for (size_t i = 0; i < node->statements->length; i++) {
+    SetParent(node->statements->value.p[i], &node->base, (int)i);
+  }
 }
 
 void CompoundASTNodeInsertStatement(CompoundStatementASTNode* node,

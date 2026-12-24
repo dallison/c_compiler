@@ -2345,10 +2345,18 @@ bool CXXTypeTraitIsTriviallyAssignable(Syntax* syntax, Vector* type_args) {
       CXXTypeTraitMaterializeType(syntax, (TypeRecord*)type_args->value.p[0]);
   TypeRecord* rhs =
       CXXTypeTraitMaterializeType(syntax, (TypeRecord*)type_args->value.p[1]);
-  CXXSpecialMemberKind kind = TypeTraitAssignmentSpecialMemberKind(lhs, rhs);
-  bool result = kind != kCXXSpecialMemberNone &&
-                lhs != NULL && lhs->next != NULL &&
-                CXXTypeSpecialMemberIsTrivial(lhs->next, kind);
+  // A valid built-in assignment is trivial unless converting the source
+  // requires a user-defined conversion. Scalars have no special members.
+  TypeRecord* source = rhs != NULL && TypeIsReference(rhs) ? rhs->next : rhs;
+  bool result = lhs != NULL && lhs->declarator == kDeclReference &&
+                lhs->next != NULL && !TypeIsConst(lhs->next) &&
+                TypeIsScalar(lhs->next) && source != NULL &&
+                !TypeIsStructOrUnion(source);
+  if (!result) {
+    CXXSpecialMemberKind kind = TypeTraitAssignmentSpecialMemberKind(lhs, rhs);
+    result = kind != kCXXSpecialMemberNone &&
+             CXXTypeSpecialMemberIsTrivial(lhs->next, kind);
+  }
   TypeRecordDelete(lhs);
   TypeRecordDelete(rhs);
   SyntaxCloseScope(syntax);

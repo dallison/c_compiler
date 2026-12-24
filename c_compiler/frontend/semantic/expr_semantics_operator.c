@@ -2114,6 +2114,17 @@ ASTNode* AnalyzePlusOperator(BinaryASTNode* node) {
   return &node->base;
 }
 
+static TypeRecord* NewPointerDifferenceType(void) {
+  Type kind = kTypeLong;
+  if (compiler->pointer_size == compiler->int_size) {
+    kind = kTypeInt;
+  } else if (compiler->pointer_size == compiler->long_long_size &&
+             compiler->pointer_size != compiler->long_size) {
+    kind = kTypeLongLong;
+  }
+  return NewTypeRecordWithSize(kind, kQualPlain);
+}
+
 // Like binary plus, a binary minus can subtract integers from pointers,
 // but not the other way around.  It can also subtract two pointers.
 // Contract: Overload attempt, pointer diff, or numeric conversions; may return
@@ -2194,17 +2205,7 @@ ASTNode* AnalyzeMinusOperator(BinaryASTNode* node) {
                                              node->right->location);
         ASTNodeReplaceChild(parent, node->base.child_id, scale, false);
 
-        // The result of subtracting two pointers is ptrdiff_t: long on
-        // LP64, int on ILP32 (where size_t is unsigned int).
-        Type ptrdiff_kind = kTypeLong;
-        if (compiler->pointer_size == compiler->int_size) {
-          ptrdiff_kind = kTypeInt;
-        } else if (compiler->pointer_size == compiler->long_long_size &&
-                   compiler->pointer_size != compiler->long_size) {
-          ptrdiff_kind = kTypeLongLong;
-        }
-        ASTNodeSetType(scale,
-                       NewTypeRecordWithSize(ptrdiff_kind, kQualPlain));
+        ASTNodeSetType(scale, NewPointerDifferenceType());
         return scale;
       }
     } else {
@@ -3707,18 +3708,13 @@ static void AnalyzeAssignmentExpressionPhaseCompoundAssignmentOps(
     case AST_OP(andeq):
     case AST_OP(oreq):
     case AST_OP(exoreq):
-      if (!TypeIsIntegral(node->left->type) ||
-          !TypeIsIntegral(node->right->type)) {
-        SemanticError((ASTNode*)node, "Integer type expected");
-      } else {
-        NormalConversion(node->right, node->left->type);
-      }
-      ASTNodeSetType((ASTNode*)node, node->left->type);
-      break;
-
-    // For right shift we need to use either arithmetic or logical
-    // shift depending on the type.
     case AST_OP(rshifteq):
+      // Check the conversion function's actual result before converting to
+      // the destination. An implicit operator double() is not integral.
+      if (CompilerIsCXX() && TypeIsIntegral(node->left->type) &&
+          TypeIsStructOrUnion(node->right->type)) {
+        SemanticConvertCXXBuiltinOperand(node->right, node->left->type);
+      }
       if (!TypeIsIntegral(node->left->type) ||
           !TypeIsIntegral(node->right->type)) {
         SemanticError((ASTNode*)node, "Integer type expected");
@@ -3726,10 +3722,9 @@ static void AnalyzeAssignmentExpressionPhaseCompoundAssignmentOps(
         NormalConversion(node->right, node->left->type);
       }
       ASTNodeSetType((ASTNode*)node, node->left->type);
-      if (TypeIsUnsigned(node->base.type)) {
-        node->base.op = AST_OP(rshifteql);
-      } else {
-        node->base.op = AST_OP(rshifteqa);
+      if (node->base.op == AST_OP(rshifteq)) {
+        node->base.op = TypeIsUnsigned(node->base.type) ? AST_OP(rshifteql)
+                                                        : AST_OP(rshifteqa);
       }
       break;
 
@@ -3849,6 +3844,23 @@ ASTNode* AnalyzeArraySubscript(BinaryASTNode* node) {
     }
     StringDestruct(&name);
   }
+  // [over.built] Both T*[ptrdiff_t] and ptrdiff_t[T*] are candidates.
+  // Resolve a class index after operator[] lookup, before normalizing the
+  // operand order. The conversion call replaces the corresponding child.
+  if (CompilerIsCXX() && node->left != NULL && node->right != NULL) {
+    ASTNode* index = NULL;
+    if (TypeIsPointerOrArray(node->left->type)) {
+      index = node->right;
+    } else if (TypeIsPointerOrArray(node->right->type)) {
+      index = node->left;
+    }
+    if (index != NULL && TypeIsStructOrUnion(index->type) &&
+        !TypeContainsTemplateParameter(index->type)) {
+      TypeRecord* parameter = TypeRecordAdopt(NewPointerDifferenceType());
+      SemanticConvertCXXBuiltinOperand(index, parameter);
+      TypeRecordDelete(parameter);
+    }
+  }
   // `0[array]` is the same lvalue as `array[0]`.
   if (node->left != NULL && node->right != NULL &&
       TypeIsIntegral(node->left->type) &&
@@ -3860,7 +3872,8 @@ ASTNode* AnalyzeArraySubscript(BinaryASTNode* node) {
     node->left->child_id = 0;
     node->right->child_id = 1;
   }
-  if (node->right != NULL && !TypeIsIntegral(node->right->type)) {
+  if (node->right != NULL &&
+      (!TypeIsIntegral(node->right->type) || TypeIsScopedEnum(node->right->type))) {
     SemanticError(node->right, "Subscripts must be integral types");
   }
   if (node->left != NULL && !TypeIsPointerOrArray(node->left->type) &&

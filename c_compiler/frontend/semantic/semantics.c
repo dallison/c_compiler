@@ -2220,10 +2220,15 @@ static TypeRecord* UniqueClassScalarConversionTarget(ASTNode* from) {
   CollectConversionOperators(from->type->info.struct_info, &candidates);
   TypeRecord* target = NULL;
   bool ambiguous = false;
+  bool has_template = false;
   for (size_t i = 0; i < candidates.length && !ambiguous; i++) {
     StructMember* member = candidates.value.p[i];
     if (member == NULL || member->symbol == NULL ||
-        member->symbol->type == NULL || member->symbol->flags.is_template) {
+        member->symbol->type == NULL) {
+      continue;
+    }
+    if (member->symbol->flags.is_template) {
+      has_template = true;
       continue;
     }
     TypeRecord* function = member->symbol->type;
@@ -2255,6 +2260,25 @@ static TypeRecord* UniqueClassScalarConversionTarget(ASTNode* from) {
         TypeRecordOverlayQualifiers(&result_overlay, result, kQualPlain));
   }
   VectorDestruct(&candidates);
+  // A conversion template such as `operator T*()` has no concrete result
+  // to collect above. For a built-in pointer comparison the other operand
+  // supplies the target for deduction, even when probing whether a nonviable
+  // member comparison can fall back to the built-in operator.
+  if (target == NULL && has_template && from->parent != NULL) {
+    ASTOpcode op = from->parent->op;
+    if (op == AST_OP(equal) || op == AST_OP(noteq) || op == AST_OP(less) ||
+        op == AST_OP(lesseq) || op == AST_OP(greater) ||
+        op == AST_OP(greatereq) || op == AST_OP(spaceship)) {
+      BinaryASTNode* comparison = (BinaryASTNode*)from->parent;
+      ASTNode* peer = comparison->left == from ? comparison->right
+                                               : comparison->left;
+      if (peer != NULL && TypeIsPointer(peer->type) &&
+          !TypeContainsTemplateParameter(peer->type) &&
+          SemanticConversionFunctionRank(from, peer->type) >= 0) {
+        return peer->type;
+      }
+    }
+  }
   return ambiguous ? NULL : target;
 }
 
@@ -2434,7 +2458,8 @@ int SemanticConversionFunctionRank(ASTNode* from, TypeRecord* to) {
 }
 
 static bool TryConvertWithConversionOperator(ASTNode* from, TypeRecord* to,
-                                             ConversionContext ctx) {
+                                             ConversionContext ctx,
+                                             bool apply_trailing_conversion) {
   if (!CompilerIsCXX() || from == NULL || from->type == NULL ||
       !TypeIsStructOrUnion(from->type) ||
       ConversionOperatorDisallowedForTarget(from->type, to)) {
@@ -2481,6 +2506,9 @@ static bool TryConvertWithConversionOperator(ASTNode* from, TypeRecord* to,
   call = AnalyzeExpression(call);
   if (parent != NULL) {
     ASTNodeReplaceChild(parent, child_id, call, false);
+    if (!apply_trailing_conversion) {
+      return true;
+    }
     // The selected operator may yield a type that only reaches `to` through a
     // trailing standard conversion (e.g. `operator long` used where an `int`
     // is wanted, or `operator int` in a contextual-bool position).  Apply it
@@ -2518,6 +2546,13 @@ static bool TryConvertWithConversionOperator(ASTNode* from, TypeRecord* to,
     }
   }
   return true;
+}
+
+bool SemanticConvertCXXBuiltinOperand(ASTNode* from, TypeRecord* parameter) {
+  // [over.match.oper] The second standard conversion sequence is used
+  // for ranking but not applied to an operand of a built-in candidate.
+  return TryConvertWithConversionOperator(from, parameter, kConvertNormal,
+                                          /*apply_trailing_conversion=*/false);
 }
 
 void SemanticConvertType(ASTNode* from, TypeRecord* to, ConversionContext ctx) {
@@ -2685,7 +2720,8 @@ void SemanticConvertType(ASTNode* from, TypeRecord* to, ConversionContext ctx) {
   // back to the reinterpret when no conversion operator applies, which keeps the
   // existing behavior for derived-to-base value conversions and for distinct
   // re-instantiations of the same class template.
-  if (TryConvertWithConversionOperator(from, to, ctx)) {
+  if (TryConvertWithConversionOperator(from, to, ctx,
+                                       /*apply_trailing_conversion=*/true)) {
     return;
   }
 

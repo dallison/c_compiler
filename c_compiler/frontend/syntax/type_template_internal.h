@@ -185,6 +185,7 @@ struct ASTNode* CloneDependentDecltypeNode(struct ASTNode* node, void* data);
 struct ASTNode* CloneTemplateFunctionBodyNode(struct ASTNode* node, void* data);
 struct ASTNode* CloneTemplateFunctionBody(TypeParser* parser, TypeRecord* from,
                                           TypeRecord* to, Vector* args);
+bool DeferFunctionBodyForIncompleteArguments(Symbol* symbol);
 void QueueTemplateMemberFunctionDefinitionImpl(Symbol* symbol,
                                              Symbol* template_definition,
                                              TypeParser* parser, Vector* args,

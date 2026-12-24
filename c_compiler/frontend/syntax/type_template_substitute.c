@@ -1115,6 +1115,19 @@ static bool StructIsCurrentTemplateSelf(Struct* str, Struct* source,
          str;
 }
 
+// In Outer<T>::Inner, f<Outer>() names the enclosing specialization even
+// when the active substitution maps only Inner. Match the primary by
+// identity, so another specialization of Outer stays distinct.
+static Struct* EnclosingTemplateSelfTarget(Struct* str, Struct* target) {
+  for (Struct* owner = target != NULL ? target->lexical_parent : NULL;
+       owner != NULL; owner = owner->lexical_parent) {
+    if (owner != str && StructIsCurrentTemplateSelf(str, NULL, owner)) {
+      return owner;
+    }
+  }
+  return NULL;
+}
+
 /* The pattern class and its nested classes are rewritten to the instantiation.
  * Any other concrete class (`Descriptor`, `string`) can be shared. */
 static bool StructIsSubstitutionPattern(TypeParser* parser, Struct* str) {
@@ -1128,12 +1141,14 @@ static bool StructIsSubstitutionPattern(TypeParser* parser, Struct* str) {
       return true;
     }
   }
-  if (StructIsCurrentTemplateSelf(str, source,
-                                  parser->template_substitution_target)) {
+  Struct* target = parser->template_substitution_target;
+  if (StructIsCurrentTemplateSelf(str, source, target) ||
+      EnclosingTemplateSelfTarget(str, target) != NULL) {
     return true;
   }
-  return StructIsCurrentTemplateSelf(
-      str, enclosing, parser->enclosing_template_substitution_target);
+  target = parser->enclosing_template_substitution_target;
+  return StructIsCurrentTemplateSelf(str, enclosing, target) ||
+         EnclosingTemplateSelfTarget(str, target) != NULL;
 }
 
 static bool TypeMentionsSubstitutionPatternDepth(TypeParser* parser,
@@ -1199,9 +1214,14 @@ static TypeRecord* SubstituteTemplateSelfReference(TypeRecord* type,
                                                    Struct* source,
                                                    Struct* target) {
   if (target == NULL || type->declarator != kDeclPrimitive ||
-      !TypeIsStructOrUnion(type) || type->template_arguments != NULL ||
-      !StructIsCurrentTemplateSelf(type->info.struct_info, source, target)) {
+      !TypeIsStructOrUnion(type) || type->template_arguments != NULL) {
     return NULL;
+  }
+  if (!StructIsCurrentTemplateSelf(type->info.struct_info, source, target)) {
+    target = EnclosingTemplateSelfTarget(type->info.struct_info, target);
+    if (target == NULL) {
+      return NULL;
+    }
   }
   // A lookup key borrowing `type`'s fields; interning copies it on a miss.
   // `type` may be a short record, so copy only the header.
@@ -1662,8 +1682,12 @@ static TypeRecord* SubstituteMemberAliasTemplateId(
   // template-id whose local parameter indices were not visible on the
   // outer dependent-member type (for example allocator_traits'
   // rebind_alloc<T>).  Resolve that newly exposed layer while the
-  // combined enclosing/member argument list is still available.
-  if (member_type != NULL && TypeContainsTemplateParameter(member_type)) {
+  // combined enclosing/member argument list is still available. Only retry
+  // with concrete arguments: in Alias<List<U>, Base = void>, the U left
+  // after substitution belongs to the caller. Reapplying the alias arguments
+  // would bind it to Base if their parameter indices coincide.
+  if (member_type != NULL && TypeContainsTemplateParameter(member_type) &&
+      !TemplateArgumentVectorContainsTemplateParameter(combined_args)) {
     TemplateIdSubstitutionInfo exposed =
         TemplateIdInfoForSubstitution(member_type);
     if (exposed.origin != NULL && exposed.args != NULL) {

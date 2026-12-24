@@ -27,9 +27,9 @@ Vector* SyntaxParseCatchHandlers(Syntax* syntax, TokenClass followers);
 // destructor handlers rethrow when control reaches their end.
 void SyntaxWrapFunctionTryBlock(TypeRecord* func, Vector* catches);
 
-// Statements that should receive a constructor preamble. A function-try-block
+// Compound that should receive a constructor preamble. A function-try-block
 // keeps that preamble inside the try, so a constructor exception is caught.
-Vector* FunctionTryBodyStatements(TypeRecord* func);
+CompoundStatementASTNode* FunctionTryBodyCompound(TypeRecord* func);
 
 // Replaces a deferred range-for begin-expr / end-expr (AST_OP(range_begin) /
 // AST_OP(range_end), emitted for a loop whose range type was dependent at parse
