@@ -18,6 +18,7 @@
 
 extern void __davecc_program_init(void);
 extern void __davecc_environ_init(char** environment);
+extern void __davecc_set_program_invocation(char** argv);
 
 // glibc 2.34+ passes init == NULL and runs .init_array from the program
 // initializer, and fini/rtld_fini are handled by exit().  Only main, argc,
@@ -32,6 +33,7 @@ int __libc_start_main(int (*main_fn)(int, char**, char**), int argc,
   // envp follows argv[argc] (NULL).
   char** envp = argv + argc + 1;
   __davecc_environ_init(envp);
+  __davecc_set_program_invocation(argv);
   __davecc_program_init();
   exit(main_fn(argc, argv, envp));
 }
