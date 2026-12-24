@@ -10,6 +10,10 @@
 #include <fcntl.h>
 #include <stdlib.h>
 
+#if !defined(__6502__)
+extern ssize_t __davecc_stdio_write(FILE* stream, const void* buf, size_t n);
+#endif
+
 extern void Break();
 extern void (*__davecc_stdio_fini_hook)(void);
 void __davecc_stdio_fini(void);
@@ -22,7 +26,11 @@ int fputc(int c, FILE* stream) {
     char ch = c;
     ssize_t remaining = 1;
     while (remaining > 0) {
+#if defined(__6502__)
       ssize_t n = write(stream->fd, &ch, 1);
+#else
+      ssize_t n = __davecc_stdio_write(stream, &ch, 1);
+#endif
       if (n < 0) {
         return EOF;
       }

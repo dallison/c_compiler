@@ -10,6 +10,10 @@
 #include <unistd.h>
 
 #if !defined(__6502__)
+extern long __davecc_stdio_seek(FILE* stream, long offset, int whence);
+#endif
+
+#if !defined(__6502__)
 static long LogicalPos(FILE* stream) {
   return stream->fd_pos - (stream->rlimit - stream->rindex) -
          stream->unget_index;
@@ -33,7 +37,7 @@ int fseek(FILE *stream, long int offset, int whence) {
       return 0;
     }
     if (target != stream->fd_pos) {
-      long e = lseek(stream->fd, target, SEEK_SET);
+      long e = __davecc_stdio_seek(stream, target, SEEK_SET);
       if (e == -1) {
         return -1;
       }
@@ -50,7 +54,11 @@ int fseek(FILE *stream, long int offset, int whence) {
   if (whence == SEEK_CUR) {
     offset -= (stream->rlimit - stream->rindex) + stream->unget_index;
   }
+#if defined(__6502__)
   long e = lseek(stream->fd, offset, whence);
+#else
+  long e = __davecc_stdio_seek(stream, offset, whence);
+#endif
   if (e == -1) {
     return -1;
   }
@@ -74,7 +82,11 @@ long int ftell(FILE *stream) {
     return LogicalPos(stream);
   }
 #endif
+#if defined(__6502__)
   long position = lseek(stream->fd, 0, SEEK_CUR);
+#else
+  long position = __davecc_stdio_seek(stream, 0, SEEK_CUR);
+#endif
   if (position == -1) {
     return -1;
   }

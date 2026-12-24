@@ -276,6 +276,7 @@ long daveos_clone(unsigned long flags, void* child_stack, int* parent_tid,
 #define DAVEOS_TIOCGPGRP 0x540F
 #define DAVEOS_TIOCSPGRP 0x5410
 #define DAVEOS_TIOCGWINSZ 0x5413
+#define DAVEOS_TIOCGSID 0x5429
 #define DAVEOS_TIOCSWINSZ 0x5414
 /* Master fd: nonzero claims keyboard job-control. Zero releases it. */
 #define DAVEOS_TIOCFOCUS 0x5422

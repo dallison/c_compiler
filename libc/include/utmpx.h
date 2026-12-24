@@ -42,6 +42,9 @@ extern "C" {
 void setutxent(void);
 void endutxent(void);
 struct utmpx* getutxent(void);
+int utmpxname(const char* file);
+struct utmpx* pututxline(const struct utmpx* ut);
+void updwtmpx(const char* file, const struct utmpx* ut);
 
 #ifdef __cplusplus
 }

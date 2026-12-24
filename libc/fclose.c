@@ -11,6 +11,10 @@
 #include <stdlib.h>
 
 extern void __davecc_memstream_detach(FILE* stream);
+#if !defined(__6502__)
+extern int __davecc_cookie_is(FILE* stream);
+extern int __davecc_stdio_close(FILE* stream);
+#endif
 
 int fclose(FILE* fp) {
   if (fp == NULL) {
@@ -21,7 +25,14 @@ int fclose(FILE* fp) {
   if (e == EOF) {
     return EOF;
   }
+#if !defined(__6502__)
+  int cookie = __davecc_cookie_is(fp);
+#endif
+#if defined(__6502__)
   e = close(fp->fd);
+#else
+  e = __davecc_stdio_close(fp);
+#endif
   if (e == -1) {
     return EOF;
   }
@@ -45,8 +56,14 @@ int fclose(FILE* fp) {
   }
   // For all except standard streams the FILE is allocated on the
   // heap.  Free it.
+#if !defined(__6502__)
+  if (fp->fd > 2 || cookie) {
+    free(fp);
+  }
+#else
   if (fp->fd > 2) {
     free(fp);
   }
+#endif
   return 0;
 }

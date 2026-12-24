@@ -19,6 +19,7 @@ struct winsize {
 #define TIOCGPGRP 0x540F
 #define TIOCSPGRP 0x5410
 #define TIOCGWINSZ 0x5413
+#define TIOCGSID 0x5429
 #define TIOCSWINSZ 0x5414
 /* DaveOS: the focused terminal's pty master. Nonzero claims it. */
 #define TIOCFOCUS 0x5422

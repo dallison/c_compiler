@@ -10,6 +10,10 @@
 #include <fcntl.h>
 #include <stdlib.h>
 
+#if !defined(__6502__)
+extern ssize_t __davecc_stdio_read(FILE* stream, void* buf, size_t n);
+#endif
+
 static void SetErrorOrEof(FILE* stream, ssize_t n) {
   if (n < 0) {
     stream->error_flag = 1;
@@ -32,7 +36,11 @@ int getc(FILE* stream) {
     }
     // NON-buffered, call read directly
     char rbuf[1];
+#if defined(__6502__)
     ssize_t n = read(stream->fd, rbuf, 1);
+#else
+    ssize_t n = __davecc_stdio_read(stream, rbuf, 1);
+#endif
     if (n <= 0) {
       SetErrorOrEof(stream, n);
       return EOF;
@@ -62,7 +70,12 @@ int getc(FILE* stream) {
     /* One read. A terminal or pipe often returns a short count; reading
      * again to fill BUFSIZ would block until thousands more bytes arrive.
      * Inlined: a nested call would load the stream from the wrong frame slot. */
+#if defined(__6502__)
     ssize_t nread = read(stream->fd, stream->buf, (size_t)stream->bufsize);
+#else
+    ssize_t nread =
+        __davecc_stdio_read(stream, stream->buf, (size_t)stream->bufsize);
+#endif
     if (nread < 1) {
       SetErrorOrEof(stream, nread);
     } else {
@@ -77,7 +90,11 @@ int getc(FILE* stream) {
     char* p = stream->buf + stream->rlimit;
     ssize_t nread_buf[1];
     for (;;) {
+#if defined(__6502__)
       nread_buf[0] = read(stream->fd, p, 1);
+#else
+      nread_buf[0] = __davecc_stdio_read(stream, p, 1);
+#endif
       if (nread_buf[0] <= 0) {
         if (stream->rlimit == stream->rindex) {
           SetErrorOrEof(stream, nread_buf[0]);

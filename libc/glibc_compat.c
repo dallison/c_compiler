@@ -436,11 +436,17 @@ ssize_t copy_file_range(int fd_in, off_t* off_in, int fd_out, off_t* off_out,
   return nwritten;
 }
 
+extern void (*error_print_progname)(void);
+
 void error(int status, int errnum, const char* format, ...) {
   va_list ap;
   const char* name = program_invocation_name != NULL ? program_invocation_name
                                                      : "program";
-  (void)fprintf(stderr, "%s: ", name);
+  if (error_print_progname != NULL) {
+    error_print_progname();
+  } else {
+    (void)fprintf(stderr, "%s: ", name);
+  }
   va_start(ap, format);
   (void)vfprintf(stderr, format, ap);
   va_end(ap);

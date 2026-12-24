@@ -13,14 +13,18 @@ typedef int key_t;
 #define IPC_SET 1
 #define IPC_STAT 2
 
+/* glibc aarch64 ipc_perm is 48 bytes. */
 struct ipc_perm {
   key_t key;
   uid_t uid;
   gid_t gid;
   uid_t cuid;
   gid_t cgid;
-  unsigned short mode;
-  unsigned short seq;
+  unsigned int mode;
+  unsigned short __seq;
+  unsigned short __pad1;
+  unsigned long __unused1;
+  unsigned long __unused2;
 };
 
 #ifdef __cplusplus

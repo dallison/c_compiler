@@ -26,6 +26,8 @@ struct shmid_ds {
   pid_t shm_cpid;
   pid_t shm_lpid;
   shmatt_t shm_nattch;
+  unsigned long __unused4;
+  unsigned long __unused5;
 };
 
 #ifdef __cplusplus

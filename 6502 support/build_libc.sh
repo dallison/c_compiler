@@ -93,6 +93,7 @@ libc_srcs=(
   "libc/fclose.c"
   "libc/fflush.c"
   "libc/memstream.c"
+  "libc/cookie_io.c"
   "libc/fgetc.c"
   "libc/fgets.c"
   "libc/fopen.c"

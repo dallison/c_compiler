@@ -42,6 +42,8 @@
 #include <sys/times.h>
 #include <sys/sysinfo.h>
 #include <sys/ipc.h>
+#include <sys/msg.h>
+#include <sys/sem.h>
 #include <sys/shm.h>
 #include <time.h>
 #include <unistd.h>
@@ -2510,50 +2512,6 @@ struct utmpx* getutxent(void) {
   return NULL;
 }
 
-enum { kSysvShmMax = 64 };
-
-struct SysvShmSeg {
-  int used;
-  int id;
-  key_t key;
-  size_t size;
-  void* addr;
-  int nattch;
-  int removed;
-  struct ipc_perm perm;
-};
-
-static struct SysvShmSeg sysv_shm[kSysvShmMax];
-static unsigned int sysv_shm_lock;
-static int sysv_shm_next_id = 1;
-
-static void SysvShmLock(void) {
-  for (;;) {
-    unsigned int expected = 0;
-    if (__atomic_compare_exchange_n(&sysv_shm_lock, &expected, 1, 0, 2, 0)) {
-      return;
-    }
-  }
-}
-
-static void SysvShmUnlock(void) {
-  __atomic_store_n(&sysv_shm_lock, 0, 3);
-}
-
-static struct SysvShmSeg* SysvShmFindId(int id) {
-  for (int i = 0; i < kSysvShmMax; i++) {
-    if (sysv_shm[i].used && sysv_shm[i].id == id) return &sysv_shm[i];
-  }
-  return NULL;
-}
-
-static struct SysvShmSeg* SysvShmFindKey(key_t key) {
-  for (int i = 0; i < kSysvShmMax; i++) {
-    if (sysv_shm[i].used && sysv_shm[i].key == key) return &sysv_shm[i];
-  }
-  return NULL;
-}
-
 key_t ftok(const char* path, int id) {
   struct stat st;
   if (path == NULL || stat(path, &st) != 0) return (key_t)-1;
@@ -2562,178 +2520,64 @@ key_t ftok(const char* path, int id) {
 }
 
 int shmget(key_t key, size_t size, int shmflg) {
-  if (size == 0) {
-    errno = EINVAL;
-    return -1;
-  }
-  if ((shmflg & SHM_HUGETLB) != 0) {
-    errno = EINVAL;
-    return -1;
-  }
-  SysvShmLock();
-  if (key != IPC_PRIVATE) {
-    struct SysvShmSeg* existing = SysvShmFindKey(key);
-    if (existing != NULL) {
-      if ((shmflg & IPC_CREAT) != 0 && (shmflg & IPC_EXCL) != 0) {
-        SysvShmUnlock();
-        errno = EEXIST;
-        return -1;
-      }
-      if (size > existing->size) {
-        SysvShmUnlock();
-        errno = EINVAL;
-        return -1;
-      }
-      int id = existing->id;
-      SysvShmUnlock();
-      return id;
-    }
-    if ((shmflg & IPC_CREAT) == 0) {
-      SysvShmUnlock();
-      errno = ENOENT;
-      return -1;
-    }
-  }
-  struct SysvShmSeg* slot = NULL;
-  for (int i = 0; i < kSysvShmMax; i++) {
-    if (!sysv_shm[i].used) {
-      slot = &sysv_shm[i];
-      break;
-    }
-  }
-  if (slot == NULL) {
-    SysvShmUnlock();
-    errno = ENOSPC;
-    return -1;
-  }
-  size_t pagesz = 4096;
-  size_t map_size = (size + pagesz - 1) & ~(pagesz - 1);
-  void* addr = mmap(NULL, map_size, PROT_READ | PROT_WRITE,
-                    MAP_SHARED | MAP_ANONYMOUS, -1, 0);
-  if (addr == MAP_FAILED) {
-    SysvShmUnlock();
-    return -1;
-  }
-  slot->used = 1;
-  slot->id = sysv_shm_next_id++;
-  slot->key = key;
-  slot->size = map_size;
-  slot->addr = addr;
-  slot->nattch = 0;
-  slot->removed = 0;
-  slot->perm.key = key;
-  slot->perm.uid = geteuid();
-  slot->perm.gid = getegid();
-  slot->perm.cuid = slot->perm.uid;
-  slot->perm.cgid = slot->perm.gid;
-  slot->perm.mode = (unsigned short)(shmflg & 0777);
-  slot->perm.seq = 0;
-  int id = slot->id;
-  SysvShmUnlock();
-  return id;
+  return Fail(syscall(SYS_shmget, (long)key, (long)size, (long)shmflg));
 }
 
 void* shmat(int shmid, const void* shmaddr, int shmflg) {
-  SysvShmLock();
-  struct SysvShmSeg* seg = SysvShmFindId(shmid);
-  if (seg == NULL || seg->removed) {
-    SysvShmUnlock();
-    errno = EINVAL;
+  long result = syscall(SYS_shmat, (long)shmid, (long)shmaddr, (long)shmflg);
+  if (result < 0) {
+    errno = (int)-result;
     return (void*)-1;
   }
-  void* addr = seg->addr;
-  if (shmaddr != NULL) {
-    uintptr_t want = (uintptr_t)shmaddr;
-    if ((shmflg & SHM_RND) != 0) want &= ~(uintptr_t)(4095);
-    if ((shmflg & SHM_REMAP) != 0 || want != (uintptr_t)seg->addr) {
-      void* mapped = mmap((void*)want, seg->size, PROT_READ | PROT_WRITE,
-                          MAP_SHARED | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
-      if (mapped == MAP_FAILED) {
-        SysvShmUnlock();
-        return (void*)-1;
-      }
-      memcpy(mapped, seg->addr, seg->size);
-      if (seg->nattch == 0) munmap(seg->addr, seg->size);
-      seg->addr = mapped;
-      addr = mapped;
-    }
-  }
-  if ((shmflg & SHM_RDONLY) != 0) {
-    mprotect(addr, seg->size, PROT_READ);
-  }
-  seg->nattch++;
-  SysvShmUnlock();
-  return addr;
+  return (void*)(uintptr_t)result;
 }
 
 int shmdt(const void* shmaddr) {
-  if (shmaddr == NULL) {
-    errno = EINVAL;
-    return -1;
-  }
-  SysvShmLock();
-  for (int i = 0; i < kSysvShmMax; i++) {
-    if (sysv_shm[i].used && sysv_shm[i].addr == shmaddr) {
-      if (sysv_shm[i].nattch > 0) sysv_shm[i].nattch--;
-      if (sysv_shm[i].removed && sysv_shm[i].nattch == 0) {
-        munmap(sysv_shm[i].addr, sysv_shm[i].size);
-        sysv_shm[i].used = 0;
-      }
-      SysvShmUnlock();
-      return 0;
-    }
-  }
-  SysvShmUnlock();
-  errno = EINVAL;
-  return -1;
+  return Fail(syscall(SYS_shmdt, (long)shmaddr));
 }
 
 int shmctl(int shmid, int cmd, struct shmid_ds* buf) {
-  SysvShmLock();
-  struct SysvShmSeg* seg = SysvShmFindId(shmid);
-  if (seg == NULL) {
-    SysvShmUnlock();
-    errno = EINVAL;
-    return -1;
+  return Fail(syscall(SYS_shmctl, (long)shmid, (long)cmd, (long)buf));
+}
+
+int msgget(key_t key, int msgflg) {
+  return Fail(syscall(SYS_msgget, (long)key, (long)msgflg));
+}
+
+int msgsnd(int msqid, const void* msgp, size_t msgsz, int msgflg) {
+  return Fail(syscall(SYS_msgsnd, (long)msqid, (long)msgp, (long)msgsz,
+                      (long)msgflg));
+}
+
+ssize_t msgrcv(int msqid, void* msgp, size_t msgsz, long msgtyp, int msgflg) {
+  return FailLong(syscall(SYS_msgrcv, (long)msqid, (long)msgp, (long)msgsz,
+                          (long)msgtyp, (long)msgflg));
+}
+
+int msgctl(int msqid, int cmd, struct msqid_ds* buf) {
+  return Fail(syscall(SYS_msgctl, (long)msqid, (long)cmd, (long)buf));
+}
+
+int semget(key_t key, int nsems, int semflg) {
+  return Fail(syscall(SYS_semget, (long)key, (long)nsems, (long)semflg));
+}
+
+int semop(int semid, struct sembuf* sops, size_t nsops) {
+  return Fail(syscall(SYS_semop, (long)semid, (long)sops, (long)nsops));
+}
+
+int semctl(int semid, int semnum, int cmd, ...) {
+  va_list ap;
+  va_start(ap, cmd);
+  unsigned long arg = 0;
+  if (cmd == IPC_STAT || cmd == IPC_SET || cmd == GETALL || cmd == SETALL) {
+    arg = (unsigned long)va_arg(ap, void*);
+  } else if (cmd == SETVAL) {
+    arg = (unsigned long)va_arg(ap, int);
   }
-  if (cmd == IPC_STAT) {
-    if (buf == NULL) {
-      SysvShmUnlock();
-      errno = EFAULT;
-      return -1;
-    }
-    memset(buf, 0, sizeof(*buf));
-    buf->shm_perm = seg->perm;
-    buf->shm_segsz = seg->size;
-    buf->shm_nattch = (shmatt_t)seg->nattch;
-    buf->shm_cpid = getpid();
-    SysvShmUnlock();
-    return 0;
-  }
-  if (cmd == IPC_SET) {
-    if (buf == NULL) {
-      SysvShmUnlock();
-      errno = EFAULT;
-      return -1;
-    }
-    seg->perm.uid = buf->shm_perm.uid;
-    seg->perm.gid = buf->shm_perm.gid;
-    seg->perm.mode = buf->shm_perm.mode;
-    SysvShmUnlock();
-    return 0;
-  }
-  if (cmd == IPC_RMID) {
-    seg->removed = 1;
-    if (seg->nattch == 0) {
-      munmap(seg->addr, seg->size);
-      seg->used = 0;
-    }
-    SysvShmUnlock();
-    return 0;
-  }
-  SysvShmUnlock();
-  errno = EINVAL;
-  return -1;
+  va_end(ap);
+  return Fail(syscall(SYS_semctl, (long)semid, (long)semnum, (long)cmd,
+                      (long)arg));
 }
 
 ssize_t sendfile(int out_fd, int in_fd, off_t* offset, size_t count) {

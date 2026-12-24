@@ -459,6 +459,7 @@ LIBC_SRCS = [
     "libc/crypt.c",
     "libc/uname.c",
     "libc/memstream.c",
+    "libc/cookie_io.c",
     "libc/posix_events.c",
     "libc/lfs64.c",
     "libc/posix_daveos.c",
@@ -2144,6 +2145,7 @@ libc_srcs=(
   "libc/posix_ipc.c"
   "libc/uname.c"
   "libc/memstream.c"
+  "libc/cookie_io.c"
   "libc/posix_events.c"
   "libc/regex.c"
   "libc/getopt.c"
@@ -2360,6 +2362,7 @@ libc_srcs=(
   "libc/posix_ipc.c"
   "libc/uname.c"
   "libc/memstream.c"
+  "libc/cookie_io.c"
   "libc/posix_events.c"
   "libc/regex.c"
   "libc/getopt.c"
@@ -2572,6 +2575,7 @@ libc_srcs=(
   "libc/posix_ipc.c"
   "libc/uname.c"
   "libc/memstream.c"
+  "libc/cookie_io.c"
   "libc/posix_events.c"
   "libc/regex.c"
   "libc/getopt.c"
@@ -2792,6 +2796,7 @@ libc_srcs=(
   "libc/posix_ipc.c"
   "libc/uname.c"
   "libc/memstream.c"
+  "libc/cookie_io.c"
   "libc/posix_events.c"
   "libc/regex.c"
   "libc/getopt.c"
@@ -3024,6 +3029,7 @@ libc_srcs=(
   "libc/crypt.c"
   "libc/uname.c"
   "libc/memstream.c"
+  "libc/cookie_io.c"
   "libc/posix_events.c"
   "libc/lfs64.c"
   "libc/posix_daveos.c"
@@ -3293,6 +3299,7 @@ libc_srcs=(
   "libc/posix_ipc.c"
   "libc/uname.c"
   "libc/memstream.c"
+  "libc/cookie_io.c"
   "libc/posix_events.c"
   "libc/regex.c"
   "libc/getopt.c"
@@ -3876,6 +3883,7 @@ libc_srcs=(
   "libc/posix_ipc.c"
   "libc/uname.c"
   "libc/memstream.c"
+  "libc/cookie_io.c"
   "libc/posix_events.c"
   "libc/regex.c"
   "libc/getopt.c"
@@ -4422,6 +4430,7 @@ guest_libc_shared(
         "libc/argp.c",
         "libc/gconv.c",
         "libc/tsearch.c",
+        "libc/glibc_leftover.c",
     ],
     shared_keep_crt = True,
     shared_tls_model = "global-dynamic",
