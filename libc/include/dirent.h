@@ -11,17 +11,28 @@
 #define NAME_MAX 255
 #endif
 
+/* Linux dirent64 layout: 64-bit ino/off so d_name is at offset 19 on every
+ * target, including 32-bit ones where unsigned long is 4 bytes. */
 struct dirent {
-  unsigned long d_ino;
+  unsigned long long d_ino;
+  long long d_off;
+  unsigned short d_reclen;
   unsigned char d_type;
-  char d_name[NAME_MAX + 1];
+  char d_name[256];
 };
 
 struct dirent64 {
-  unsigned long d_ino;
+  unsigned long long d_ino;
+  long long d_off;
+  unsigned short d_reclen;
   unsigned char d_type;
-  char d_name[NAME_MAX + 1];
+  char d_name[256];
 };
+
+typedef char daveos_dirent_name_at_19
+    [((unsigned long)&((struct dirent*)0)->d_name) == 19 ? 1 : -1];
+typedef char daveos_dirent64_name_at_19
+    [((unsigned long)&((struct dirent64*)0)->d_name) == 19 ? 1 : -1];
 
 #define DT_UNKNOWN 0
 #define DT_FIFO 1

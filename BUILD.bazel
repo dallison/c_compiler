@@ -4414,6 +4414,7 @@ guest_libc_shared(
     extra_c = [
         "libc/guest_heap.c",
         "libc/glibc_start.c",
+        "libc/glibc_compat.c",
         "libc/ucontext.c",
     ],
     shared_keep_crt = True,

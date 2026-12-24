@@ -77,7 +77,11 @@ int sigemptyset(sigset_t* set) {
     errno = EINVAL;
     return -1;
   }
+#if defined(__DAVECC_DAVEOS__)
+  memset(set, 0, sizeof(*set));
+#else
   *set = 0;
+#endif
   return 0;
 }
 
@@ -86,37 +90,74 @@ int sigfillset(sigset_t* set) {
     errno = EINVAL;
     return -1;
   }
+#if defined(__DAVECC_DAVEOS__)
+  memset(set, 0xff, sizeof(*set));
+#else
   *set = ~(sigset_t)0;
+#endif
   return 0;
 }
 
 int sigaddset(sigset_t* set, int signal_number) {
-  if (set == NULL || signal_number <= 0 ||
-      signal_number > (int)(8 * sizeof(*set))) {
+  if (set == NULL || signal_number <= 0) {
+    errno = EINVAL;
+    return -1;
+  }
+#if defined(__DAVECC_DAVEOS__)
+  if (signal_number > 64) {
+    errno = EINVAL;
+    return -1;
+  }
+  set->__bits[0] |= 1UL << (signal_number - 1);
+#else
+  if (signal_number > (int)(8 * sizeof(*set))) {
     errno = EINVAL;
     return -1;
   }
   *set |= (sigset_t)1 << (signal_number - 1);
+#endif
   return 0;
 }
 
 int sigdelset(sigset_t* set, int signal_number) {
-  if (set == NULL || signal_number <= 0 ||
-      signal_number > (int)(8 * sizeof(*set))) {
+  if (set == NULL || signal_number <= 0) {
+    errno = EINVAL;
+    return -1;
+  }
+#if defined(__DAVECC_DAVEOS__)
+  if (signal_number > 64) {
+    errno = EINVAL;
+    return -1;
+  }
+  set->__bits[0] &= ~(1UL << (signal_number - 1));
+#else
+  if (signal_number > (int)(8 * sizeof(*set))) {
     errno = EINVAL;
     return -1;
   }
   *set &= ~((sigset_t)1 << (signal_number - 1));
+#endif
   return 0;
 }
 
 int sigismember(const sigset_t* set, int signal_number) {
-  if (set == NULL || signal_number <= 0 ||
-      signal_number > (int)(8 * sizeof(*set))) {
+  if (set == NULL || signal_number <= 0) {
+    errno = EINVAL;
+    return -1;
+  }
+#if defined(__DAVECC_DAVEOS__)
+  if (signal_number > 64) {
+    errno = EINVAL;
+    return -1;
+  }
+  return (set->__bits[0] & (1UL << (signal_number - 1))) != 0;
+#else
+  if (signal_number > (int)(8 * sizeof(*set))) {
     errno = EINVAL;
     return -1;
   }
   return (*set & ((sigset_t)1 << (signal_number - 1))) != 0;
+#endif
 }
 
 #if !defined(__DAVECC_DAVEOS__)

@@ -1276,6 +1276,8 @@ DIR* opendir(const char* name) {
   }
   directory->handle = (int)handle;
   directory->entry.d_ino = 0;
+  directory->entry.d_off = 0;
+  directory->entry.d_reclen = 0;
   directory->entry.d_type = DT_UNKNOWN;
   directory->entry.d_name[0] = '\0';
   return directory;
@@ -1293,6 +1295,8 @@ DIR* fdopendir(int fd) {
   }
   directory->handle = fd;
   directory->entry.d_ino = 0;
+  directory->entry.d_off = 0;
+  directory->entry.d_reclen = 0;
   directory->entry.d_type = DT_UNKNOWN;
   directory->entry.d_name[0] = '\0';
   return directory;
@@ -1318,7 +1322,9 @@ struct dirent* readdir(DIR* directory) {
   memcpy(directory->entry.d_name, entry.name, length);
   directory->entry.d_name[length] = '\0';
   directory->entry.d_ino = 0;
+  directory->entry.d_off += 1;
   directory->entry.d_type = (unsigned char)entry.type;
+  directory->entry.d_reclen = (unsigned short)(19 + length + 1);
   return &directory->entry;
 }
 

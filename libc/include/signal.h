@@ -87,7 +87,12 @@ typedef int sig_atomic_t;
 #define NSIG _NSIG
 #endif
 
-#if defined(__DAVECC_NATIVE_LINUX__) || defined(__DAVECC_DAVEOS__)
+#if defined(__DAVECC_DAVEOS__)
+/* glibc AArch64 sigset_t is 1024 bits. Kernel masks still use the first word. */
+typedef struct {
+  unsigned long __bits[16];
+} sigset_t;
+#elif defined(__DAVECC_NATIVE_LINUX__)
 typedef unsigned long sigset_t;
 #else
 typedef unsigned sigset_t;
@@ -99,19 +104,7 @@ typedef struct {
   unsigned long ss_size;
 } stack_t;
 
-#if defined(__DAVECC_DAVEOS__)
-/* Match DaveOS kernel sa_flags (not Linux values). */
-#define SA_RESTART 0x00000001
-#define SA_NODEFER 0x00000002
-#define SA_SIGINFO 0x00000004
-#define SA_ONSTACK 0x00000008
-#define SA_RESETHAND 0x00000010
-/* Accepted by userland; kernel currently ignores these bits. */
-#define SA_NOCLDSTOP 0x00000020
-#define SA_NOCLDWAIT 0x00000040
-#define SS_ONSTACK 0x0001
-#define SS_DISABLE 0x0002
-#elif defined(__DAVECC_NATIVE_LINUX__)
+#if defined(__DAVECC_DAVEOS__) || defined(__DAVECC_NATIVE_LINUX__)
 #define SA_NOCLDSTOP 0x00000001
 #define SA_NOCLDWAIT 0x00000002
 #define SA_SIGINFO 0x00000004
@@ -119,6 +112,8 @@ typedef struct {
 #define SA_RESTART 0x10000000
 #define SA_NODEFER 0x40000000
 #define SA_RESETHAND 0x80000000
+#define SS_ONSTACK 0x0001
+#define SS_DISABLE 0x0002
 #else
 #define SA_ONSTACK 0x0001
 #define SA_RESETHAND 0x0004
@@ -127,23 +122,52 @@ typedef struct {
 #define SA_NOCLDSTOP 0x0008
 #endif
 
+union sigval {
+  int sival_int;
+  void* sival_ptr;
+};
+
+#if defined(__DAVECC_DAVEOS__)
+/* Linux AArch64 glibc siginfo_t: 128 bytes, si_pid at offset 16. */
 typedef struct {
   int si_signo;
   int si_errno;
   int si_code;
-#if defined(__DAVECC_DAVEOS__)
-  /* waitid(2) fields (DaveOS subset; matches kernel DaveosSiginfo). */
-  int si_pid;
-  int si_uid;
-  int si_status;
-  void* si_addr;
-  long si_value;
-  int si_fd;
-  long si_band;
-#else
-  void* si_addr;
-#endif
+  int __si_pad0;
+  union {
+    struct {
+      int si_pid;
+      unsigned si_uid;
+      union {
+        int si_status;
+        long si_value;
+      };
+    } _kill;
+    struct {
+      void* si_addr;
+    } _sigfault;
+    struct {
+      long si_band;
+      int si_fd;
+    } _sigpoll;
+    char __pad[128 - 16];
+  } _sifields;
 } siginfo_t;
+#define si_pid _sifields._kill.si_pid
+#define si_uid _sifields._kill.si_uid
+#define si_status _sifields._kill.si_status
+#define si_value _sifields._kill.si_value
+#define si_addr _sifields._sigfault.si_addr
+#define si_band _sifields._sigpoll.si_band
+#define si_fd _sifields._sigpoll.si_fd
+#else
+typedef struct {
+  int si_signo;
+  int si_errno;
+  int si_code;
+  void* si_addr;
+} siginfo_t;
+#endif
 
 #if defined(__DAVECC_DAVEOS__)
 #define CLD_EXITED 1
@@ -191,7 +215,17 @@ struct sigaction {
   };
   sigset_t sa_mask;
   int sa_flags;
+#if defined(__DAVECC_DAVEOS__)
+  void (*sa_restorer)(void);
+#endif
 };
+
+#if defined(__DAVECC_DAVEOS__)
+typedef char daveos_sigset_is_128[sizeof(sigset_t) == 128 ? 1 : -1];
+typedef char daveos_siginfo_is_128[sizeof(siginfo_t) == 128 ? 1 : -1];
+typedef char daveos_sigaction_flags_at_136
+    [((unsigned long)&((struct sigaction*)0)->sa_flags) == 136 ? 1 : -1];
+#endif
 
 #if defined(__DAVECC_NATIVE_LINUX__) || defined(__DAVECC_DAVEOS__)
 #define SIG_BLOCK 0
@@ -202,11 +236,6 @@ struct sigaction {
 #define SIG_UNBLOCK 2
 #define SIG_SETMASK 3
 #endif
-
-union sigval {
-  int sival_int;
-  void* sival_ptr;
-};
 
 #define SIGEV_SIGNAL 0
 #define SIGEV_NONE 1

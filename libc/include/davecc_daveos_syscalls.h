@@ -389,12 +389,14 @@ struct daveos_fd_set {
   unsigned long long bits[DAVEOS_FD_SETSIZE / 64];
 };
 
-/* Kernel sigaction layout (not identical to libc struct sigaction).
- * sa_mask is a 64-bit set: bit (N-1) blocks signal N (signals 1..64). */
+/* Kernel sigaction matches libc/glibc AArch64: sa_flags at offset 136.
+ * sa_mask is 128 bytes; the kernel uses the first 64-bit word. */
 struct daveos_sigaction {
   unsigned long long sa_handler;
-  unsigned long long sa_mask;
-  unsigned sa_flags;
+  unsigned long sa_mask[16];
+  int sa_flags;
+  int __pad;
+  void (*sa_restorer)(void);
 };
 
 #ifdef __cplusplus

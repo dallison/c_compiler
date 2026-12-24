@@ -83,16 +83,16 @@ static long FailErrno(long result) {
 }
 
 /*
- * POSIX sigset_t and the DaveOS kernel mask share the same layout: bit (sig-1)
- * represents signal sig, and both are 64 bits wide (signals 1..64). The
- * conversions are therefore identity casts.
+ * glibc sigset_t is 128 bytes; the kernel mask is the first 64-bit word.
+ * Bit (sig-1) represents signal sig (signals 1..64).
  */
-static unsigned long long SigsetToDave(sigset_t set) {
-  return (unsigned long long)set;
+static unsigned long long SigsetToDave(const sigset_t* set) {
+  return set != NULL ? (unsigned long long)set->__bits[0] : 0;
 }
 
-static sigset_t DaveToSigset(unsigned long long mask) {
-  return (sigset_t)mask;
+static void DaveToSigset(sigset_t* set, unsigned long long mask) {
+  memset(set, 0, sizeof(*set));
+  set->__bits[0] = (unsigned long)mask;
 }
 
 void __davecc_exit_fork_prepare(void);
@@ -359,8 +359,9 @@ int sigaction(int signal_number, const struct sigaction* action,
   memset(&old, 0, sizeof(old));
   if (action != NULL) {
     neu.sa_handler = (unsigned long long)(uintptr_t)action->sa_handler;
-    neu.sa_mask = SigsetToDave(action->sa_mask);
-    neu.sa_flags = (unsigned)action->sa_flags;
+    memcpy(neu.sa_mask, action->sa_mask.__bits, sizeof(neu.sa_mask));
+    neu.sa_flags = action->sa_flags;
+    neu.sa_restorer = action->sa_restorer;
   }
   long result = syscall(SYS_rt_sigaction, signal_number,
                         action != NULL ? &neu : (void*)0,
@@ -371,14 +372,15 @@ int sigaction(int signal_number, const struct sigaction* action,
   if (old_action != NULL) {
     memset(old_action, 0, sizeof(*old_action));
     old_action->sa_handler = (void (*)(int))(uintptr_t)old.sa_handler;
-    old_action->sa_mask = DaveToSigset(old.sa_mask);
-    old_action->sa_flags = (int)old.sa_flags;
+    memcpy(old_action->sa_mask.__bits, old.sa_mask, sizeof(old.sa_mask));
+    old_action->sa_flags = old.sa_flags;
+    old_action->sa_restorer = old.sa_restorer;
   }
   return 0;
 }
 
 int pthread_sigmask(int how, const sigset_t* set, sigset_t* oldset) {
-  unsigned long long neu = set != NULL ? SigsetToDave(*set) : 0;
+  unsigned long long neu = SigsetToDave(set);
   unsigned long long old = 0;
   long result = syscall(SYS_rt_sigprocmask, how,
                         set != NULL ? &neu : (void*)0,
@@ -387,7 +389,7 @@ int pthread_sigmask(int how, const sigset_t* set, sigset_t* oldset) {
     return Fail(result);
   }
   if (oldset != NULL) {
-    *oldset = DaveToSigset(old);
+    DaveToSigset(oldset, old);
   }
   return 0;
 }
@@ -413,7 +415,7 @@ int sigsuspend(const sigset_t* mask) {
     errno = EFAULT;
     return -1;
   }
-  unsigned long long neu = SigsetToDave(*mask);
+  unsigned long long neu = SigsetToDave(mask);
   return Fail(syscall(SYS_rt_sigsuspend, &neu, sizeof(neu)));
 }
 
@@ -427,7 +429,7 @@ int sigpending(sigset_t* set) {
   if (result < 0) {
     return Fail(result);
   }
-  *set = DaveToSigset(pend);
+  DaveToSigset(set, pend);
   return 0;
 }
 
@@ -437,7 +439,7 @@ int sigtimedwait(const sigset_t* set, siginfo_t* info,
     errno = EFAULT;
     return -1;
   }
-  unsigned long long watch = SigsetToDave(*set);
+  unsigned long long watch = SigsetToDave(set);
   return Fail(syscall(SYS_rt_sigtimedwait, &watch, info, timeout, sizeof(watch)));
 }
 

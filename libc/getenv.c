@@ -17,6 +17,10 @@
 #if defined(__DAVECC_NATIVE_LINUX__) || defined(__6502__) || \
     defined(__wasm32__) || defined(__DAVECC_DAVEOS__)
 char** environ;
+#if defined(__DAVECC_DAVEOS__)
+/* glibc Linux binaries bind this name; keep it the same object as environ. */
+extern char** __environ __attribute__((__alias__("environ")));
+#endif
 
 enum {
   ENV_EMPTY = 0,
