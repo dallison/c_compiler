@@ -133,6 +133,7 @@ struct cmsghdr {
 static inline struct cmsghdr* DaveccCmsgNext(struct msghdr* msg,
                                             struct cmsghdr* cmsg) {
   if (msg == 0 || cmsg == 0 || msg->msg_control == 0) return 0;
+  if (cmsg->cmsg_len < sizeof(struct cmsghdr)) return 0;
   size_t step = CMSG_ALIGN(cmsg->cmsg_len);
   unsigned char* next = (unsigned char*)cmsg + step;
   unsigned char* end =
