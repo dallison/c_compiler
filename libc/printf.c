@@ -863,12 +863,16 @@ STATIC int Printf(Writer writer, void* data, const char* format, va_list ap) {
           // Don't fill or prepend strings.
           RemoveFormatting(&fmt);
 
-          // Limit width to precision.
-          size_t len = strlen(value_s);
-          if (fmt.precision != kWidthDefault) {
-            if (fmt.precision < len) {
-              len = fmt.precision;
-            }
+          if (value_s == NULL) {
+            value_s = "(null)";
+          }
+          // A precision bounds how much is read: the array need not be
+          // terminated within it.
+          size_t len;
+          if (fmt.precision >= 0) {
+            len = strnlen(value_s, fmt.precision);
+          } else {
+            len = strlen(value_s);
           }
           count +=
               WriteFormatted(writer, data, &fmt, value_s, len, false, false);

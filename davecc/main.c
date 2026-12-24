@@ -1804,6 +1804,8 @@ static CompilerOptionDefinition driver_options[] = {
      kOptionGroupLinking},
     {"-shared", kCompilerOptionBool, kOptionDriver, false,
      "Create a shared library; implies -fPIC", kOptionGroupLinking},
+    {"-rdynamic", kCompilerOptionBool, kOptionDriver, false,
+     "Export the program's symbols to shared libraries", kOptionGroupLinking},
     {"-pie", kCompilerOptionBool, kOptionDriver, false,
      "Create a position-independent executable; implies -fPIC",
      kOptionGroupLinking},
@@ -2059,6 +2061,8 @@ static int ParseArg(int i, int argc, char** argv,
       VectorAppend(linker_args, argv[i]);
       VectorAppend(linker_args, argv[i + 1]);
       i++;
+    } else if (StringEqual(option, "-rdynamic")) {
+      VectorAppend(linker_args, (void*)"--export-dynamic");
     } else if (StringEqual(option, "-rpath")) {
       // -rpath option is followed by an include dir
       if (i == argc-1) {

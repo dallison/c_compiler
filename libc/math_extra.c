@@ -30,6 +30,21 @@ static long double BitsToLd(FPBits bits) {
 }
 #endif
 
+int __davecc_fpclassifyf(float value) {
+  union {
+    float value;
+    uint32_t bits;
+  } representation;
+  uint32_t exponent;
+  uint32_t fraction;
+  representation.value = value;
+  exponent = (representation.bits >> 23) & 0xff;
+  fraction = representation.bits & 0x7fffff;
+  if (exponent == 0xff) return fraction == 0 ? FP_INFINITE : FP_NAN;
+  if (exponent == 0) return fraction == 0 ? FP_ZERO : FP_SUBNORMAL;
+  return FP_NORMAL;
+}
+
 int __davecc_fpclassify(double value) {
 #if defined(__6502__)
   union {

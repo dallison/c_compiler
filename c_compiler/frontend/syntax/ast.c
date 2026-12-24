@@ -408,6 +408,10 @@ const char* ASTOpcodeName(ASTOpcode op) {
       return "builtin_is_constant_evaluated";
     case AST_OP(builtin_alloca):
       return "builtin_alloca";
+    case AST_OP(builtin_frame_address):
+      return "builtin_frame_address";
+    case AST_OP(builtin_return_address):
+      return "builtin_return_address";
     case AST_OP(builtin_types_compatible_p):
       return "builtin_types_compatible_p";
 

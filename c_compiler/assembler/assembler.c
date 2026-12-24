@@ -7,6 +7,7 @@
 //
 
 #include "assembler.h"
+#include "asm_cfi.h"
 #include "asm_macro.h"
 #include "asm_module.h"
 #include <assert.h>
@@ -116,6 +117,28 @@ DECLARE_DIRECTIVE_FUNC(abort);
     } while(0)
 
 static void InitializeDirectives(Map* directives) {
+  DIRECTIVE(cfi_startproc);
+  DIRECTIVE(cfi_endproc);
+  DIRECTIVE(cfi_sections);
+  DIRECTIVE(cfi_def_cfa);
+  DIRECTIVE(cfi_def_cfa_register);
+  DIRECTIVE(cfi_def_cfa_offset);
+  DIRECTIVE(cfi_adjust_cfa_offset);
+  DIRECTIVE(cfi_offset);
+  DIRECTIVE(cfi_rel_offset);
+  DIRECTIVE(cfi_register);
+  DIRECTIVE(cfi_restore);
+  DIRECTIVE(cfi_undefined);
+  DIRECTIVE(cfi_same_value);
+  DIRECTIVE(cfi_remember_state);
+  DIRECTIVE(cfi_restore_state);
+  DIRECTIVE(cfi_return_column);
+  DIRECTIVE(cfi_signal_frame);
+  DIRECTIVE(cfi_window_save);
+  DIRECTIVE(cfi_negate_ra_state);
+  DIRECTIVE(cfi_escape);
+  DIRECTIVE(cfi_personality);
+  DIRECTIVE(cfi_lsda);
   DIRECTIVE(globl);
   DIRECTIVE(global);
   DIRECTIVE(symver);
@@ -443,7 +466,7 @@ void AssemblerAddRelocation(Assembler* assembler, AssemblerRelocation* reloc) {
 void AssemblerAddRelocationForSymbol(Assembler* assembler,
                                      AssemblerSymbol* symbol, int32_t type,
                                      int32_t section, int32_t offset,
-                                     int32_t addend) {
+                                     int64_t addend) {
   AsmObjectAddRelocationForSymbol(&assembler->object, symbol, type, section,
                                   offset, addend);
 }
@@ -584,6 +607,22 @@ AssemblerSymbol* AssemblerLookupNumericLocalLabel(Assembler* assembler,
   return symbol;
 }
 
+void AssemblerDefineLabelHere(Assembler* assembler, String* name) {
+  if (assembler->object.pass == 1) {
+    assembler->define_label(assembler, name);
+    return;
+  }
+  // Variable-length directives can make later offsets differ from the
+  // provisional pass-one layout.  Refresh labels as they are encountered so
+  // following relocations use the emitted location.
+  AssemblerSymbol* symbol = AssemblerFindSymbol(assembler, name->value);
+  if (symbol != NULL) {
+    symbol->section = assembler->object.current_section;
+    symbol->value = AssemblerCurrentAddress(assembler);
+    symbol->defined_pass = assembler->object.pass;
+  }
+}
+
 // GNU `as` separates statements on a line with `;`, which starts a comment
 // in 6502 syntax.
 static bool MatchStatementSeparator(Assembler* assembler) {
@@ -635,20 +674,7 @@ static void Assemble(Assembler* assembler,
       if (LexMatch(&assembler->lex, TOK(colon))) {
         // Defining a label.  A label in a skipped conditional is not defined.
         if (AssemblerCondActive(assembler)) {
-          if (assembler->object.pass == 1) {
-            assembler->define_label(assembler, &word);
-          } else {
-            // Variable-length directives can make pass-two offsets differ from
-            // the provisional pass-one layout. Refresh labels as they are
-            // encountered so following relocations use the emitted location.
-            AssemblerSymbol* symbol =
-                AssemblerFindSymbol(assembler, word.value);
-            if (symbol != NULL) {
-              symbol->section = assembler->object.current_section;
-              symbol->value = AssemblerCurrentAddress(assembler);
-              symbol->defined_pass = assembler->object.pass;
-            }
-          }
+          AssemblerDefineLabelHere(assembler, &word);
         }
         // `label: insn` continues on the same line.
         if (AssemblerLookingAtSymbol(assembler) ||
@@ -718,6 +744,7 @@ void AssemblerReset(Assembler* assembler, bool clear_symbols) {
 }
 
 static void AssemblerAdvancePass(Assembler* assembler) {
+  AssemblerCfiFinishPass(assembler);
   if (assembler->object.pass == 1 && assembler->object.allow_layout_pass_skip &&
       !assembler->object.requires_layout_pass) {
     assembler->object.pass = ASM_OBJECT_FINAL_PASS;
@@ -741,8 +768,11 @@ void AssemblerAssembleInput(Assembler* assembler, const char* name, String* inpu
   assembler->lex.dollar_is_hex =
       assembler->object.elf_machine_type == ELF_MACHINE_TYPEW65C02;
   assembler->lex.suppress_preprocessing = true;
+  bool saved_compiler_input = assembler->compiler_input;
+  assembler->compiler_input = true;
   LexNextToken(&assembler->lex);
   Assemble(assembler, run_func);
+  assembler->compiler_input = saved_compiler_input;
   LexCheckpointRestore(&assembler->lex, &checkpoint);
   LexCheckpointDestruct(&checkpoint);
   StringDestruct(&owned);
@@ -1489,6 +1519,15 @@ static int64_t SimpleSymbolExpression(Assembler* assembler, int bits) {
           /*free_element=*/true);
       AssemblerAddRelocation(assembler, merged);
     } else {
+      // The two halves of an RISC-V .eh_frame PC delta must both be
+      // arithmetic relocations. An absolute R_RISCV_32 would also request
+      // a dynamic pointer relocation, overwriting the adjacent FDE range
+      // on RV64. Keep the constant addend only in the field for ADD32.
+      if (assembler->object.elf_machine_type == ELF_MACHINE_TYPE_RISC_V &&
+          bits == 32 && IsEhTableSection(assembler)) {
+        add_reloc->type = R_RISCV_ADD32;
+        add_reloc->addend = 0;
+      }
       for (size_t i = 0; i < relocations.length; i++) {
         AssemblerAddRelocation(assembler, relocations.value.p[i]);
       }

@@ -110,6 +110,7 @@ CompilerTarget* NewWasm32Target(void) {
   target->flags = 0;
   target->alignment = 8;
   target->stack_alignment = 16;
+  target->has_frame_record = false;
 
   target->codegen = GenerateCode;
   target->emit_program_file = NULL;

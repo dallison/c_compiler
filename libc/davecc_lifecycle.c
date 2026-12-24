@@ -10,6 +10,9 @@
 #include <davecc_lifecycle.h>
 #include <stddef.h>
 #include <stdlib.h>
+#if defined(__DAVECC_DAVEOS__)
+#include <davecc_rtld.h>
+#endif
 
 typedef void (*DaveCCInitFiniFn)(void);
 
@@ -31,6 +34,14 @@ void __cxa_finalize(void* dso);
 #if defined(__DAVECC_DYNAMIC_LIBC__)
 void __davecc_shared_init(void) __attribute__((weak));
 void __davecc_shared_fini(void) __attribute__((weak));
+#endif
+
+#if defined(__DAVECC_DAVEOS__)
+/* Set by the dynamic loader; see davecc_rtld.h. */
+const struct DaveRtld* __davecc_rtld;
+/* The main thread's TLS outlives __davecc_run_fini: atexit handlers and
+ * destructors still use it. */
+unsigned char __davecc_process_exiting;
 #endif
 
 static unsigned char __davecc_preinit_done;
@@ -108,12 +119,25 @@ void __davecc_run_fini(void) {
     return;
   }
   __davecc_fini_done = 1;
+#if defined(__DAVECC_DAVEOS__)
+  __davecc_process_exiting = 1;
+#endif
 #if !defined(__6502__)
   if (__davecc_tls_thread_fini != NULL) {
     __davecc_tls_thread_fini();
   }
 #endif
   __cxa_finalize(NULL);
+#if defined(__DAVECC_DAVEOS__)
+  if (__davecc_rtld != NULL) {
+    /* Covers the program and every shared object, this one included. */
+    __davecc_rtld->run_fini();
+    if (__davecc_stdio_fini_hook != NULL) {
+      __davecc_stdio_fini_hook();
+    }
+    return;
+  }
+#endif
   WalkFiniArrayReverse(__fini_array_start, __fini_array_end);
 #if defined(__DAVECC_DYNAMIC_LIBC__)
   if (__davecc_shared_fini != NULL) {

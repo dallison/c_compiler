@@ -684,6 +684,10 @@ static ASTNode* DispatchExpressionBuiltinIntrinsics(ASTNode* node,
     case AST_OP(builtin_alloca):
       AnalyzeBuiltinAlloca(vector);
       return node;
+    case AST_OP(builtin_frame_address):
+    case AST_OP(builtin_return_address):
+      AnalyzeBuiltinFrameAddress(vector);
+      return node;
     case AST_OP(builtin_types_compatible_p):
       AnalyzeBuiltinTypesCompatibleP(vector);
       return node;
@@ -1076,6 +1080,8 @@ static bool AnalyzeExpressionDispatchOpcodePhaseInitBuiltinsAndCoroutine(
     case AST_OP(builtin_constant_p):
     case AST_OP(builtin_is_constant_evaluated):
     case AST_OP(builtin_alloca):
+    case AST_OP(builtin_frame_address):
+    case AST_OP(builtin_return_address):
     case AST_OP(builtin_types_compatible_p):
       node = DispatchExpressionBuiltinIntrinsics(node, vector_node, op);
       break;

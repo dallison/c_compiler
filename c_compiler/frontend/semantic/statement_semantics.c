@@ -3552,11 +3552,21 @@ static void AnalyzeReturnStatement(CombinedStatementASTNode* node) {
     CXXValidateReturnInitialization(compiler->current_function->next,
                                     return_value);
   }
-  if (!cxx_return_elision && return_value != NULL &&
+  // A derived-class value of any category initializes a base-class result
+  // through its constructors ([dcl.init]/16.6.2).
+  bool returns_glvalue =
+      return_value != NULL &&
       TypeIsStructOrUnion(compiler->current_function->next) &&
       TypeEqualIgnoringTopLevelQualifiers(
           return_value->type, compiler->current_function->next) &&
-      return_value->value_category != kValueCategoryPrvalue) {
+      return_value->value_category != kValueCategoryPrvalue;
+  bool returns_derived =
+      return_value != NULL &&
+      TypeIsStructOrUnion(compiler->current_function->next) &&
+      TypeIsStructOrUnion(return_value->type) &&
+      TypeIsDerivedFromInCurrentClass(return_value->type,
+                                      compiler->current_function->next);
+  if (!cxx_return_elision && (returns_glvalue || returns_derived)) {
     ASTNode* materialized = MaterializeCXXReturnByMove(return_value);
     if (materialized != return_value) {
       ASTNodeReplaceChild((ASTNode*)node, 0, materialized, false);
@@ -3588,17 +3598,31 @@ static void AnalyzeReturnStatement(CombinedStatementASTNode* node) {
           return_value->type == NULL || TypeIsUnknown(return_value->type) ||
           TypeContainsTemplateParameter(return_value->type) ||
           (return_value->flags & kASTDependentFunctorCall) != 0;
+      bool check_temporary =
+          !dependent_return && CompilerCXXAtLeast(kLanguageStandardCXX26);
+      bool temporary_base = false;
       if (!dependent_return) {
+        // `Base& f() { return derived; }` binds to the base subobject, which
+        // is not at the derived object's address unless it is the first one.
+        // The adjustment produces a dereference, hiding whether the original
+        // object was temporary. Only carry that fact through a base binding.
+        bool temporary_object =
+            check_temporary && CXXExpressionDesignatesTemporary(return_value);
+        ASTNode* base_bound =
+            TryBindReferenceToBaseSubobject(return_value, reference_type->next);
+        if (base_bound != NULL) {
+          temporary_base = temporary_object;
+          ASTNodeReplaceChild((ASTNode*)node, 0, base_bound, false);
+          node->cond = base_bound;
+          return_value = base_bound;
+        }
         NormalConversion(return_value, reference_type->next);
         // A conversion can replace the operand node, so classify and generate
         // from the converted expression retained by the return statement.
         return_value = node->cond;
       }
-      bool temporary_return =
-          !dependent_return &&
-          CompilerCXXAtLeast(kLanguageStandardCXX26) &&
-          CXXExpressionDesignatesTemporary(return_value);
-      if (temporary_return) {
+      if (check_temporary &&
+          (temporary_base || CXXExpressionDesignatesTemporary(return_value))) {
         SemanticError(
             return_value,
             "returned reference cannot be initialized with a temporary "
@@ -4469,10 +4493,15 @@ void AnalyzeLabelAddress(LabelAddressASTNode* node) {
   TypeRecord* void_ptr =
       NewPointerTo(kQualPlain, NewTypeRecordWithSize(kTypeVoid, kQualPlain));
   ASTNodeSetType(&node->base, void_ptr);
-  if (compiler->current_function == NULL ||
-      compiler->current_function->info.function.body == NULL) {
+  if (compiler->current_function == NULL) {
     SemanticError((ASTNode*)node,
                   "Cannot take address of label outside a function");
+    return;
+  }
+  if (compiler->current_function->info.function.body == NULL) {
+    // Still parsing the function, as when an initializer is analyzed early to
+    // size `static void* table[] = {&&a, &&b};`.  The labels may not have been
+    // seen yet; the analysis of the finished body finds them.
     return;
   }
   LabelSearch search = {

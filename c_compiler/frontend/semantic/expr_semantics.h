@@ -62,6 +62,8 @@ Symbol* CXXResolveFunctionAddressForTargetType(Symbol* head,
 // overload set and `to` is a pointer-to-function (or reference/function type in
 // a binding context), rewrite `from` in place to the unique matching concrete
 // function.  Returns true on a successful rewrite, false otherwise.
+bool CXXNamesStaticMemberFunctionForTarget(ASTNode* from,
+                                           TypeRecord* target_fn);
 bool CXXTryResolveFunctionAddressNode(ASTNode* from, TypeRecord* to);
 
 // A non-capturing lambda converts to a pointer to a function with the same
@@ -87,6 +89,14 @@ bool CXXClassHasConversionOperatorTo(ASTNode* from, TypeRecord* to);
 // Validate class copy-initialization of a named return operand, including the
 // constructor that must remain viable when NRVO later elides the call.
 void CXXValidateReturnInitialization(TypeRecord* to, ASTNode* from);
+
+// True when `from` is a class derived from `to` through a base that is
+// accessible here.
+bool TypeIsDerivedFromInCurrentClass(TypeRecord* from, TypeRecord* to);
+
+// Return the `referent` base subobject of the class expression `expr`, taking
+// ownership of `expr`, or NULL (leaving `expr` alone) when it is not one.
+ASTNode* TryBindReferenceToBaseSubobject(ASTNode* expr, TypeRecord* referent);
 
 // Bind `expr` to a reference of type `reference_type` (a variable's
 // parenthesized initializer, not a function parameter).  Returns the

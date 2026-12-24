@@ -1354,6 +1354,10 @@ void AnalyzeSizeofExpression(SizeofASTNode* node) {
   if (node->expr != NULL) {
     node->expr = AnalyzeExpression(node->expr);
     TypeRecord* operand_type = SizeofOperandType(node->expr->type);
+    if (!ExpressionIsTemplateDependent(node->expr)) {
+      operand_type = TypeMaterializeClassTemplateSpecialization(
+          &compiler->syntax, operand_type);
+    }
     DiagnoseSizeofFunctionType(node, operand_type, is_alignof);
     SemanticRejectIncompleteObjectType((ASTNode*)node, operand_type,
                                        incomplete_format);
@@ -1368,15 +1372,13 @@ void AnalyzeSizeofExpression(SizeofASTNode* node) {
     // A `sizeof(type-id)` / `alignof(type-id)` whose operand has become
     // concrete (e.g. after template instantiation): re-measure now.
     TypeRecord* operand_type = SizeofOperandType(node->type_operand);
-    if (operand_type != NULL && operand_type->template_arguments != NULL &&
-        !TypeTemplateArgumentsNameIncompleteClass(
-            operand_type->template_arguments)) {
-      TypeRecord* materialized = TypeMaterializeClassTemplateSpecialization(
-          &compiler->syntax, operand_type);
-      if (materialized != NULL && materialized != operand_type) {
-        node->type_operand = materialized;
-        operand_type = SizeofOperandType(node->type_operand);
-      }
+    // Measuring a type requires it complete, even when a template argument is
+    // only forward-declared (`sizeof(unique_ptr<Fwd, D>)`).
+    TypeRecord* materialized = TypeMaterializeClassTemplateSpecialization(
+        &compiler->syntax, operand_type);
+    if (materialized != NULL && materialized != operand_type) {
+      node->type_operand = materialized;
+      operand_type = SizeofOperandType(node->type_operand);
     }
     DiagnoseSizeofFunctionType(node, operand_type, is_alignof);
     SemanticRejectIncompleteObjectType((ASTNode*)node, operand_type,

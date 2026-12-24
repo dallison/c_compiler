@@ -242,7 +242,7 @@ static Symbol* FindInheritedClassMember(Syntax* syntax, String* name) {
   // A nested class is in the scope of its enclosing class, so names such as
   // `size_type` written inside `Outer<T>::Nested` resolve to `Outer<T>`'s
   // members (including through further enclosing classes).
-  for (Struct* scope = owner; scope != NULL; scope = scope->lexical_parent) {
+  for (Struct* scope = owner; scope != NULL; scope = StructScopeParent(scope)) {
     StructMember* member = FindStructMember(scope, name);
     if (member == NULL || member->symbol == NULL) {
       continue;
@@ -275,7 +275,7 @@ Symbol* FindCurrentInheritedInjectedClassName(Syntax* syntax,
       TypeIsFunction(compiler->current_function)) {
     owner = compiler->current_function->info.function.cxx_member_owner;
   }
-  for (Struct* scope = owner; scope != NULL; scope = scope->lexical_parent) {
+  for (Struct* scope = owner; scope != NULL; scope = StructScopeParent(scope)) {
     StructMember* member = FindStructMember(scope, name);
     if (member != NULL && member->symbol != NULL &&
         (!member->is_member_function ||
@@ -331,7 +331,7 @@ static Symbol* FindNearerNestedClassMember(Syntax* syntax, Symbol* found,
   if (found_owner == NULL &&
       (SymbolIsTagSymbol(found) ||
        (found != NULL && StorageIs(found->storage, STO(typedef))))) {
-    for (Struct* scope = owner; scope != NULL; scope = scope->lexical_parent) {
+    for (Struct* scope = owner; scope != NULL; scope = StructScopeParent(scope)) {
       StructMember* member = FindStructMember(scope, name);
       if (member == NULL || member->symbol == NULL ||
           member->symbol->type == NULL ||
@@ -348,7 +348,7 @@ static Symbol* FindNearerNestedClassMember(Syntax* syntax, Symbol* found,
     return NULL;
   }
   bool enclosed = false;
-  for (Struct* scope = owner; scope != NULL; scope = scope->lexical_parent) {
+  for (Struct* scope = owner; scope != NULL; scope = StructScopeParent(scope)) {
     if (scope == found_owner) {
       enclosed = true;
       break;
@@ -358,7 +358,7 @@ static Symbol* FindNearerNestedClassMember(Syntax* syntax, Symbol* found,
     return NULL;
   }
   for (Struct* scope = owner; scope != found_owner;
-       scope = scope->lexical_parent) {
+       scope = StructScopeParent(scope)) {
     StructMember* member = FindStructMember(scope, name);
     if (member != NULL && member->symbol != NULL) {
       return member->symbol;
@@ -493,7 +493,7 @@ static Symbol* FindCurrentClassMemberTag(Syntax* syntax, String* name) {
   // `FindStructMember` returns that constructor, which would hide the
   // nested type / injected-class-name that tag lookup needs (`Base::n`
   // inside `Derived::f`).
-  for (Struct* scope = owner; scope != NULL; scope = scope->lexical_parent) {
+  for (Struct* scope = owner; scope != NULL; scope = StructScopeParent(scope)) {
     StructMember* member = FindStructMember(scope, name);
     if (member != NULL && member->symbol != NULL &&
         member->is_member_function && member->symbol->type != NULL &&

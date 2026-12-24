@@ -160,6 +160,8 @@ typedef enum {
   AST_OP(builtin_constant_p),
   AST_OP(builtin_is_constant_evaluated),
   AST_OP(builtin_alloca),
+  AST_OP(builtin_frame_address),
+  AST_OP(builtin_return_address),
   AST_OP(builtin_types_compatible_p),
 
   AST_OP(cast),   // Cast AST node token.

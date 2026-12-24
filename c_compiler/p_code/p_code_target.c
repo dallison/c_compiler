@@ -62,6 +62,7 @@ static void Cleanup(void* code) { PCodeGeneratorDelete(code); }
 // compiler.
 CompilerTarget* NewPCodeTarget() {
   CompilerTarget* target = malloc(sizeof(CompilerTarget));
+  target->has_frame_record = false;
   StringInit(&target->name, "P-CODE");
   target->pointer_size = 8;
   target->int_size = 4;

@@ -16,6 +16,7 @@ struct CXXConstructorInitList;
 
 bool StructMemberIsNestedType(StructMember* member);
 bool StructHasMemberFunction(Struct* str);
+void BindInjectedClassAlias(Symbol* alias, Symbol* tag);
 bool TypeIsTemplateParameterPlaceholder(TypeRecord* type, int* index);
 bool CurrentTemplateParameterIsPack(struct Syntax* syntax, int index);
 bool TypeContainsParameterPack(struct Syntax* syntax, TypeRecord* type);

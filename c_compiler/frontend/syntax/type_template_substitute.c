@@ -326,10 +326,44 @@ static bool TemplateArgumentVectorNamesIncompleteClass(Vector* args) {
   return false;
 }
 
-// Re-evaluate a value-dependent non-type template-argument expression (stored
-// unevaluated at parse time, e.g. `!is_integral<It>::value`) against concrete
-// template arguments; defined after the template-body clone machinery it relies
-// on.
+// A static member's address depends on its class even when its signature
+// mentions no template parameters. Bind the copied argument before it is
+// used as a specialization key, leaving the shared pattern untouched.
+static void SubstituteStaticFunctionArgument(TypeParser* parser,
+                                             TemplateArgument* arg) {
+  Symbol* symbol = TemplateArgumentExtraOf(arg)->value_symbol;
+  if (parser == NULL || symbol == NULL || symbol->type == NULL ||
+      !TypeIsFunction(symbol->type)) {
+    return;
+  }
+  Struct* owner = symbol->type->info.function.cxx_member_owner;
+  if (owner == NULL) {
+    return;
+  }
+  Struct* target = NULL;
+  if (owner == parser->template_substitution_source) {
+    target = parser->template_substitution_target;
+  } else if (owner == parser->enclosing_template_substitution_source) {
+    target = parser->enclosing_template_substitution_target;
+  }
+  if (target == NULL || target == owner) {
+    return;
+  }
+  // InstantiateTemplateMemberFunction preserves the declaration location,
+  // so we can identify the selected overload even if its signature changed.
+  for (StructMember* member = FindOwnStructMember(target, &symbol->name);
+       member != NULL; member = member->overload_next) {
+    if (member->is_static && member->is_member_function &&
+        member->symbol != NULL && member->symbol->location == symbol->location) {
+      TypeRecord* function = member->symbol->type;
+      TemplateArgumentMutableExtra(arg)->value_symbol = member->symbol;
+      TypeRecordDelete(arg->type);
+      arg->type = NewPointerTo(GetQualifiers(function), TypeRecordCopy(function));
+      return;
+    }
+  }
+}
+
 TemplateArgument* NewSubstitutedTemplateArgument(TypeParser* parser,
                                                  TemplateArgument* arg,
                                                  Vector* args) {
@@ -349,6 +383,10 @@ TemplateArgument* NewSubstitutedTemplateArgument(TypeParser* parser,
   TemplateArgumentCopyExtra(concrete, arg);
   if (concrete->extra != NULL) {
     concrete->extra->lvalue_symbol = NULL;
+  }
+  if (arg->kind == kTemplateParameterNonType &&
+      arg->value_kind == kTemplateValuePointer) {
+    SubstituteStaticFunctionArgument(parser, concrete);
   }
   if (arg->kind == kTemplateParameterTemplate &&
       TemplateArgumentExtraOf(arg)->pack_index_expr != NULL) {
@@ -1315,6 +1353,14 @@ static TypeRecord* SubstituteNestedTypeFromActiveInstantiation(
     if (member != NULL && member->symbol != NULL &&
         member->symbol->type != NULL && TypeIsStructOrUnion(member->symbol->type)) {
       Struct* nested = member->symbol->type->info.struct_info;
+      // Until `lookup_owner`'s own nested class has been added, the lookup
+      // reaches a class of the same name in a base, which it would hide.
+      if (nested != NULL && nested->lexical_parent != NULL &&
+          nested->lexical_parent != lookup_owner &&
+          StructIsDerivedFrom(lookup_owner, nested->lexical_parent,
+                              /*public_only=*/false)) {
+        continue;
+      }
       if (walk_source != walk_target && nested != NULL &&
           nested->lexical_parent != lookup_owner &&
           StructHasMemberFunction(nested)) {
@@ -1459,8 +1505,188 @@ static TypeRecord* ComposeDependentMemberPath(TypeRecord* root,
   return TypeRecordCalculateSize(composed);
 }
 
-Vector* RegroupExpandedClassTemplateArguments(Symbol* class_template,
-                                              Vector* expanded);
+/* Recover the template-id represented by `type`. Some instantiated class types
+ * carry the origin/arguments on the TypeRecord itself; others only have them on
+ * the canonical tag type. This helper normalizes those two encodings. */
+static TemplateIdSubstitutionInfo TemplateIdInfoForSubstitution(
+    TypeRecord* type) {
+  TemplateIdSubstitutionInfo info = {
+      type != NULL ? type->template_origin : NULL,
+      type != NULL ? type->template_arguments : NULL,
+  };
+  if (TypeIsStructOrUnion(type) && type->info.struct_info != NULL &&
+      type->info.struct_info->tag_symbol != NULL &&
+      type->info.struct_info->tag_symbol->type != NULL) {
+    TypeRecord* tag_type = type->info.struct_info->tag_symbol->type;
+    if (tag_type->template_origin != NULL &&
+        (info.origin == NULL || tag_type->template_origin == info.origin)) {
+      info.origin = tag_type->template_origin;
+      if (info.args == NULL) {
+        info.args = tag_type->template_arguments;
+      }
+    } else if (info.origin == NULL && info.args != NULL &&
+               type->info.struct_info->is_template &&
+               type->info.struct_info->tag_symbol->flags.is_template) {
+      info.origin = type->info.struct_info->tag_symbol;
+    }
+  }
+  return info;
+}
+
+// Expands `Owner::Alias<member_args>`.  `alias` is a member alias template of
+// `owner`, a specialization of `class_template` with `class_args`, or an
+// ordinary class when both are NULL.  Returns a new type.
+static TypeRecord* SubstituteMemberAliasTemplateId(
+    TypeParser* parser, Symbol* class_template, Struct* owner,
+    Vector* class_args, Symbol* alias, Vector* member_args) {
+  // A member alias of a variadic class numbers its own parameters
+  // after the enclosing list, where the pack is one slot
+  // (`template<class... Ts> struct Box { template<template<class...>
+  // class Templ> using Apply = Templ<Ts...>; }`).  The instantiation
+  // stores `Box<char, int>` as `[char, int]`, so Templ's index 1 would
+  // otherwise bind to `int`.  Fold the pack back into one argument
+  // before appending the member arguments.
+  Struct* alias_class = owner;
+  Vector* partial_class_args = NULL;
+  // `Layout<Ts...>::ElementType<N>` is declared on the LayoutImpl base,
+  // whose parameters are a different list from Layout's.  Prefix that
+  // base specialization's arguments so the alias parameter (numbered
+  // after those parameters) lines up with the use-site argument.
+  int alias_index = -1;
+  if (SymbolExtraOf(alias)->alias_template != NULL &&
+      SymbolExtraOf(alias)->alias_template->parameters.length > 0) {
+    TemplateParameter* alias_param =
+        SymbolExtraOf(alias)->alias_template->parameters.value.p[0];
+    if (alias_param != NULL) {
+      alias_index = alias_param->index;
+    }
+  }
+  if (alias_index > 0 && owner != NULL) {
+    Struct* declaring = StructDeclaringSymbol(owner, alias, 0);
+    if (declaring != NULL && declaring->tag_symbol != NULL &&
+        declaring->tag_symbol->type != NULL &&
+        declaring->tag_symbol->type->template_arguments != NULL) {
+      alias_class = declaring;
+      class_args = declaring->tag_symbol->type->template_arguments;
+      if (declaring->tag_symbol->type->template_origin != NULL) {
+        class_template = declaring->tag_symbol->type->template_origin;
+      }
+    }
+  }
+  // A partial specialization's members are numbered against its own
+  // parameters (`template<class R, class... P> struct Impl<R(P...)>`),
+  // not the primary's single function-type argument.  Prefixing
+  // `[void()]` leaves the alias parameter `F` unbound.
+  if (parser != NULL && parser->syntax != NULL && alias_class != NULL) {
+    partial_class_args = StructPartialSpecializationPatternArguments(
+        parser->syntax, alias_class);
+    if (partial_class_args != NULL) {
+      class_args = partial_class_args;
+    }
+  }
+  Vector* grouped_class_args =
+      partial_class_args != NULL
+          ? NULL
+          : RegroupExpandedClassTemplateArguments(class_template, class_args);
+  if (grouped_class_args != NULL) {
+    class_args = grouped_class_args;
+  }
+  // After a partial specialization is instantiated, its member alias
+  // parameters are rebased to 0 and the class arguments are already
+  // substituted into the pattern (`pointer_traits<T*>::rebind` is
+  // `U*`). Prefixing the class argument again binds `U` to `T`.
+  Vector* combined_args = alias_index == 0 || class_args == NULL
+                              ? NewVector()
+                              : TemplateArgumentVectorCopy(class_args);
+  if (grouped_class_args != NULL) {
+    VectorDeleteWithContents(grouped_class_args,
+                             (VectorElementDestructor)TemplateArgumentDelete,
+                             /*free_element=*/false);
+  }
+  if (partial_class_args != NULL) {
+    VectorDeleteWithContents(partial_class_args,
+                             (VectorElementDestructor)TemplateArgumentDelete,
+                             /*free_element=*/false);
+    partial_class_args = NULL;
+  }
+  // A nested member alias (`WithStaticSizes` → `WithStaticSizeSequence`)
+  // is expanded while the active class is still the caller (`Node<T>`).
+  // Its parameters are numbered after its declaring class (`Layout`),
+  // which can have the same arity, so the expansion would prefix
+  // `Node`'s arguments.  Expand it against the declaring class.
+  // Default arguments can name that class's parameters too.
+  Struct* saved_alias_source = NULL;
+  Struct* saved_alias_target = NULL;
+  bool switched_alias_class = false;
+  if (parser != NULL && alias_class != NULL &&
+      alias_class->tag_symbol != NULL &&
+      alias_class->tag_symbol->type != NULL &&
+      alias_class->tag_symbol->type->template_origin != NULL &&
+      alias_class->tag_symbol->type->template_origin->type != NULL &&
+      TypeIsStructOrUnion(
+          alias_class->tag_symbol->type->template_origin->type)) {
+    saved_alias_source = parser->template_substitution_source;
+    saved_alias_target = parser->template_substitution_target;
+    parser->template_substitution_target = alias_class;
+    parser->template_substitution_source =
+        alias_class->tag_symbol->type->template_origin->type->info.struct_info;
+    switched_alias_class = true;
+  }
+  // `<1, 0, 4>` supplied to `template <size_t... StaticSizes>` is three
+  // arguments.  The alias pattern names that pack as one parameter
+  // (numbered after the enclosing class).  Fold the member arguments
+  // into the alias's parameter list before appending them, or the pack
+  // binds only the first size.
+  Vector* completed_member_args =
+      CompleteAliasTemplateArguments(parser, alias, member_args);
+  Vector* member_args_for_pattern =
+      completed_member_args != NULL ? completed_member_args : member_args;
+  for (size_t i = 0;
+       member_args_for_pattern != NULL && i < member_args_for_pattern->length;
+       i++) {
+    VectorAppend(combined_args,
+                 TemplateArgumentCopy(member_args_for_pattern->value.p[i]));
+  }
+  if (completed_member_args != NULL) {
+    VectorDeleteWithContents(completed_member_args,
+                             (VectorElementDestructor)TemplateArgumentDelete,
+                             /*free_element=*/false);
+  }
+  TypeRecord* member_type =
+      SubstituteTemplateParameters(parser, alias->type, combined_args);
+  if (switched_alias_class) {
+    parser->template_substitution_source = saved_alias_source;
+    parser->template_substitution_target = saved_alias_target;
+  }
+  // Expanding a member alias template can expose another deferred
+  // template-id whose local parameter indices were not visible on the
+  // outer dependent-member type (for example allocator_traits'
+  // rebind_alloc<T>).  Resolve that newly exposed layer while the
+  // combined enclosing/member argument list is still available.
+  if (member_type != NULL && TypeContainsTemplateParameter(member_type)) {
+    TemplateIdSubstitutionInfo exposed =
+        TemplateIdInfoForSubstitution(member_type);
+    if (exposed.origin != NULL && exposed.args != NULL) {
+      Vector* exposed_args = SubstituteTemplateArgumentVectorForTypes(
+          parser, exposed.args, combined_args);
+      if (!TemplateArgumentVectorContainsTemplateParameter(exposed_args)) {
+        TypeRecord* resolved_member_type = InstantiateSimpleClassTemplate(
+            parser, exposed.origin, exposed_args);
+        resolved_member_type = TypeRecordAddQualifiers(
+            resolved_member_type, GetQualifiers(member_type));
+        TypeRecordDelete(member_type);
+        member_type = resolved_member_type;
+      }
+      VectorDeleteWithContents(exposed_args,
+                               (VectorElementDestructor)TemplateArgumentDelete,
+                               /*free_element=*/false);
+    }
+  }
+  VectorDeleteWithContents(combined_args,
+                           (VectorElementDestructor)TemplateArgumentDelete,
+                           /*free_element=*/false);
+  return member_type;
+}
 
 TypeRecord* SubstituteDependentMemberType(TypeParser* parser,
                                                  TypeRecord* type,
@@ -1547,7 +1773,13 @@ TypeRecord* SubstituteDependentMemberType(TypeParser* parser,
         component_args = TypeDependentOf(type)
                              ->dependent_member_template_arguments->value.p[i];
       }
-      TypeRecord* owner = current;
+      // A component may name a specialization that nothing has instantiated
+      // yet; its members are not known until it is.
+      TypeRecord* owner = TypeMaterializeClassTemplateSpecialization(
+          parser != NULL ? parser->syntax : NULL, current);
+      if (owner != current) {
+        TypeRecordDelete(current);
+      }
       StructMember* member =
           FindStructMember(owner->info.struct_info, component);
       current = NULL;
@@ -1615,12 +1847,6 @@ TypeRecord* SubstituteDependentMemberType(TypeParser* parser,
           TypeRecordDelete(owner);
           break;
         }
-        // A member alias of a variadic class (`TypeList<T...>::Apply<Templ> =
-        // Templ<T...>`) numbers Templ after the enclosing pack.  Instantiating
-        // the alias with only `<Templ>` copies the pattern and leaves Templ's
-        // index bound to whatever shares that slot.  Substitute the pattern
-        // with the enclosing arguments folded back into one pack slot, then
-        // the alias's own arguments.
         if (substitutable_alias) {
           Vector* class_args = owner->template_arguments;
           if (class_args == NULL &&
@@ -1629,30 +1855,12 @@ TypeRecord* SubstituteDependentMemberType(TypeParser* parser,
             class_args =
                 owner->info.struct_info->tag_symbol->type->template_arguments;
           }
-          Vector* grouped = RegroupExpandedClassTemplateArguments(
-              owner->template_origin, class_args);
-          Vector* pattern_args = TemplateArgumentVectorCopy(
-              grouped != NULL ? grouped : class_args);
-          if (grouped != NULL) {
-            VectorDeleteWithContents(
-                grouped, (VectorElementDestructor)TemplateArgumentDelete,
-                /*free_element=*/false);
-          }
-          if (pattern_args == NULL) {
-            pattern_args = NewVector();
-          }
-          for (size_t j = 0; j < concrete_args->length; j++) {
-            VectorAppend(pattern_args,
-                         TemplateArgumentCopy(concrete_args->value.p[j]));
-          }
-          current = SubstituteTemplateParameters(parser, member->symbol->type,
-                                                 pattern_args);
-          VectorDeleteWithContents(
-              pattern_args, (VectorElementDestructor)TemplateArgumentDelete,
-              /*free_element=*/false);
+          current = SubstituteMemberAliasTemplateId(
+              parser, owner->template_origin, owner->info.struct_info,
+              class_args, member->symbol, concrete_args);
         } else {
-          current = InstantiateSimpleClassTemplate(parser, member->symbol,
-                                                   concrete_args);
+          current = InstantiateClassTemplateForMemberLookup(
+              parser, member->symbol, concrete_args);
         }
         VectorDeleteWithContents(concrete_args,
                                  (VectorElementDestructor)TemplateArgumentDelete,
@@ -1785,34 +1993,6 @@ static TypeRecord* SubstituteResolvedDependentMemberSuffix(
       /*free_element=*/false);
   TypeRecordDelete(root);
   return result;
-}
-
-/* Recover the template-id represented by `type`. Some instantiated class types
- * carry the origin/arguments on the TypeRecord itself; others only have them on
- * the canonical tag type. This helper normalizes those two encodings. */
-static TemplateIdSubstitutionInfo TemplateIdInfoForSubstitution(
-    TypeRecord* type) {
-  TemplateIdSubstitutionInfo info = {
-      type != NULL ? type->template_origin : NULL,
-      type != NULL ? type->template_arguments : NULL,
-  };
-  if (TypeIsStructOrUnion(type) && type->info.struct_info != NULL &&
-      type->info.struct_info->tag_symbol != NULL &&
-      type->info.struct_info->tag_symbol->type != NULL) {
-    TypeRecord* tag_type = type->info.struct_info->tag_symbol->type;
-    if (tag_type->template_origin != NULL &&
-        (info.origin == NULL || tag_type->template_origin == info.origin)) {
-      info.origin = tag_type->template_origin;
-      if (info.args == NULL) {
-        info.args = tag_type->template_arguments;
-      }
-    } else if (info.origin == NULL && info.args != NULL &&
-               type->info.struct_info->is_template &&
-               type->info.struct_info->tag_symbol->flags.is_template) {
-      info.origin = type->info.struct_info->tag_symbol;
-    }
-  }
-  return info;
 }
 
 /* Substitute a template-id (`Wrapper<T>`, alias templates, and dependent
@@ -2523,8 +2703,12 @@ TypeRecord* SubstituteTemplateIdType(TypeParser* parser,
           ? ActiveClassTemplateSpecialization(parser, info.origin)
           : NULL;
   if (subst == NULL) {
-    subst = InstantiateSimpleClassTemplate(
-        parser, info.origin, class_args != NULL ? class_args : concrete_args);
+    Vector* origin_args = class_args != NULL ? class_args : concrete_args;
+    subst = TypeDependentOf(type)->dependent_member_name != NULL
+                ? InstantiateClassTemplateForMemberLookup(parser, info.origin,
+                                                          origin_args)
+                : InstantiateSimpleClassTemplate(parser, info.origin,
+                                                 origin_args);
   }
   if (class_args != NULL) {
     VectorDeleteWithContents(class_args,
@@ -2657,7 +2841,6 @@ TypeRecord* SubstituteTemplateIdType(TypeParser* parser,
         Vector* concrete_member_args =
             SubstituteTemplateArgumentVectorForTypes(parser, member_template_args,
                                                     args);
-        Vector* combined_args = NULL;
         // A member alias template can name a class (`using WithStaticSizes =
         // LayoutWithStaticSizes<...>`).  That is not a nested class template:
         // its pattern still mentions the enclosing class's parameters, so it
@@ -2670,166 +2853,9 @@ TypeRecord* SubstituteTemplateIdType(TypeParser* parser,
           member_type = InstantiateSimpleClassTemplate(
               parser, member->symbol, concrete_member_args);
         } else {
-          // A member alias of a variadic class numbers its own parameters
-          // after the enclosing list, where the pack is one slot
-          // (`template<class... Ts> struct Box { template<template<class...>
-          // class Templ> using Apply = Templ<Ts...>; }`).  The instantiation
-          // stores `Box<char, int>` as `[char, int]`, so Templ's index 1 would
-          // otherwise bind to `int`.  Fold the pack back into one argument
-          // before appending the member arguments.
-          Vector* class_args = concrete_args;
-          Symbol* class_template = info.origin;
-          Struct* alias_class = subst->info.struct_info;
-          Vector* partial_class_args = NULL;
-          // `Layout<Ts...>::ElementType<N>` is declared on the LayoutImpl base,
-          // whose parameters are a different list from Layout's.  Prefix that
-          // base specialization's arguments so the alias parameter (numbered
-          // after those parameters) lines up with the use-site argument.
-          int alias_index = -1;
-          if (SymbolExtraOf(member->symbol)->alias_template != NULL &&
-              SymbolExtraOf(member->symbol)->alias_template->parameters.length >
-                  0) {
-            TemplateParameter* alias_param =
-                SymbolExtraOf(member->symbol)
-                    ->alias_template->parameters.value.p[0];
-            if (alias_param != NULL) {
-              alias_index = alias_param->index;
-            }
-          }
-          if (alias_index > 0 && subst->info.struct_info != NULL) {
-            Struct* declaring = StructDeclaringSymbol(
-                subst->info.struct_info, member->symbol, 0);
-            if (declaring != NULL && declaring->tag_symbol != NULL &&
-                declaring->tag_symbol->type != NULL &&
-                declaring->tag_symbol->type->template_arguments != NULL) {
-              alias_class = declaring;
-              class_args = declaring->tag_symbol->type->template_arguments;
-              if (declaring->tag_symbol->type->template_origin != NULL) {
-                class_template = declaring->tag_symbol->type->template_origin;
-              }
-            }
-          }
-          // A partial specialization's members are numbered against its own
-          // parameters (`template<class R, class... P> struct Impl<R(P...)>`),
-          // not the primary's single function-type argument.  Prefixing
-          // `[void()]` leaves the alias parameter `F` unbound.
-          if (parser != NULL && parser->syntax != NULL && alias_class != NULL) {
-            partial_class_args = StructPartialSpecializationPatternArguments(
-                parser->syntax, alias_class);
-            if (partial_class_args != NULL) {
-              class_args = partial_class_args;
-            }
-          }
-          Vector* grouped_class_args =
-              partial_class_args != NULL
-                  ? NULL
-                  : RegroupExpandedClassTemplateArguments(class_template,
-                                                          class_args);
-          if (grouped_class_args != NULL) {
-            class_args = grouped_class_args;
-          }
-          // After a partial specialization is instantiated, its member alias
-          // parameters are rebased to 0 and the class arguments are already
-          // substituted into the pattern (`pointer_traits<T*>::rebind` is
-          // `U*`). Prefixing the class argument again binds `U` to `T`.
-          combined_args = alias_index == 0 ? NewVector()
-                                           : TemplateArgumentVectorCopy(class_args);
-          if (grouped_class_args != NULL) {
-            VectorDeleteWithContents(
-                grouped_class_args,
-                (VectorElementDestructor)TemplateArgumentDelete,
-                /*free_element=*/false);
-          }
-          if (partial_class_args != NULL) {
-            VectorDeleteWithContents(
-                partial_class_args,
-                (VectorElementDestructor)TemplateArgumentDelete,
-                /*free_element=*/false);
-            partial_class_args = NULL;
-          }
-          // `<1, 0, 4>` supplied to `template <size_t... StaticSizes>` is three
-          // arguments.  The alias pattern names that pack as one parameter
-          // (numbered after the enclosing class).  Fold the member arguments
-          // into the alias's parameter list before appending them, or the pack
-          // binds only the first size.
-          Vector* completed_member_args = CompleteAliasTemplateArguments(
-              parser, member->symbol, concrete_member_args);
-          Vector* member_args_for_pattern = completed_member_args != NULL
-                                                ? completed_member_args
-                                                : concrete_member_args;
-          for (size_t i = 0;
-               member_args_for_pattern != NULL &&
-               i < member_args_for_pattern->length;
-               i++) {
-            VectorAppend(combined_args, TemplateArgumentCopy(
-                                            member_args_for_pattern->value.p[i]));
-          }
-          if (completed_member_args != NULL) {
-            VectorDeleteWithContents(
-                completed_member_args,
-                (VectorElementDestructor)TemplateArgumentDelete,
-                /*free_element=*/false);
-          }
-          // A nested member alias (`WithStaticSizes` → `WithStaticSizeSequence`)
-          // is expanded while the active class is still the caller (`Node<T>`).
-          // Its parameters are numbered after its declaring class (`Layout`),
-          // which can have the same arity, so the expansion would prefix
-          // `Node`'s arguments.  Expand it against the declaring class.
-          Struct* saved_alias_source = NULL;
-          Struct* saved_alias_target = NULL;
-          bool switched_alias_class = false;
-          if (parser != NULL && alias_class != NULL) {
-            saved_alias_source = parser->template_substitution_source;
-            saved_alias_target = parser->template_substitution_target;
-            parser->template_substitution_target = alias_class;
-            if (alias_class->tag_symbol != NULL &&
-                alias_class->tag_symbol->type != NULL &&
-                alias_class->tag_symbol->type->template_origin != NULL &&
-                alias_class->tag_symbol->type->template_origin->type != NULL &&
-                TypeIsStructOrUnion(
-                    alias_class->tag_symbol->type->template_origin->type)) {
-              parser->template_substitution_source =
-                  alias_class->tag_symbol->type->template_origin->type
-                      ->info.struct_info;
-            }
-            switched_alias_class = true;
-          }
-          member_type = SubstituteTemplateParameters(
-              parser, member->symbol->type, combined_args);
-          if (switched_alias_class) {
-            parser->template_substitution_source = saved_alias_source;
-            parser->template_substitution_target = saved_alias_target;
-          }
-        }
-        // Expanding a member alias template can expose another deferred
-        // template-id whose local parameter indices were not visible on the
-        // outer dependent-member type (for example allocator_traits'
-        // rebind_alloc<T>).  Resolve that newly exposed layer while the
-        // combined enclosing/member argument list is still available.
-        if (combined_args != NULL && member_type != NULL &&
-            TypeContainsTemplateParameter(member_type)) {
-          TemplateIdSubstitutionInfo exposed =
-              TemplateIdInfoForSubstitution(member_type);
-          if (exposed.origin != NULL && exposed.args != NULL) {
-            Vector* exposed_args = SubstituteTemplateArgumentVectorForTypes(
-                parser, exposed.args, combined_args);
-            if (!TemplateArgumentVectorContainsTemplateParameter(exposed_args)) {
-              TypeRecord* resolved_member_type = InstantiateSimpleClassTemplate(
-                  parser, exposed.origin, exposed_args);
-              resolved_member_type = TypeRecordAddQualifiers(
-                  resolved_member_type, GetQualifiers(member_type));
-              TypeRecordDelete(member_type);
-              member_type = resolved_member_type;
-            }
-            VectorDeleteWithContents(
-                exposed_args, (VectorElementDestructor)TemplateArgumentDelete,
-                /*free_element=*/false);
-          }
-        }
-        if (combined_args != NULL) {
-          VectorDeleteWithContents(
-              combined_args, (VectorElementDestructor)TemplateArgumentDelete,
-              /*free_element=*/false);
+          member_type = SubstituteMemberAliasTemplateId(
+              parser, info.origin, subst->info.struct_info, concrete_args,
+              member->symbol, concrete_member_args);
         }
         VectorDeleteWithContents(
             concrete_member_args, (VectorElementDestructor)TemplateArgumentDelete,
@@ -3022,7 +3048,8 @@ static TypeRecord* SubstituteTypePackIndex(TypeParser* parser,
  * cv-qualifiers from the use site. */
 static TypeRecord* SubstituteBareTemplateParameter(TypeParser* parser,
                                                    TypeRecord* type,
-                                                   Vector* args) {
+                                                   Vector* args,
+                                                   bool indirect) {
   if (type->declarator != kDeclPrimitive ||
       type->template_parameter_index < 0) {
     return NULL;
@@ -3057,6 +3084,15 @@ static TypeRecord* SubstituteBareTemplateParameter(TypeParser* parser,
       arg->type == NULL) {
     return TypeRecordCopy(type);
   }
+  // T* and T& need no new definition, but must use an existing instance
+  // rather than the primary template retained by a deferred argument.
+  if (indirect && TypeIsDeferredClassSpecialization(arg->type)) {
+    Symbol* existing = FindExistingClassSpecialization(
+        parser, arg->type->template_origin, arg->type->template_arguments);
+    TypeRecord* pointee = existing != NULL ? existing->type : arg->type;
+    Qualifiers quals = GetQualifiers(arg->type) | GetQualifiers(type);
+    return TypeRecordAddQualifiers(TypeRecordCopy(pointee), quals);
+  }
   TypeRecord* subst = NULL;
   if (SubstitutionCanShare(parser, arg->type)) {
     subst = TypeRecordShareExisting(arg->type);
@@ -3065,8 +3101,7 @@ static TypeRecord* SubstituteBareTemplateParameter(TypeParser* parser,
     subst = TypeRecordCopy(arg->type);
     subst = TypeRecordAddQualifiers(subst, GetQualifiers(type));
   }
-  subst = TypeMaterializeClassTemplateSpecialization(parser->syntax, subst);
-  return subst;
+  return TypeMaterializeClassTemplateSpecialization(parser->syntax, subst);
 }
 
 /* Substitute a non-type template parameter used as an array bound. */
@@ -3183,12 +3218,19 @@ static void SubstituteMemberPointerClass(TypeParser* parser, TypeRecord* copy,
   copy->size = MemberPointerSize(copy);
 }
 
+static TypeRecord* SubstituteTemplateParametersImpl(TypeParser* parser,
+                                                     TypeRecord* type,
+                                                     Vector* args,
+                                                     bool indirect);
+
 static TypeRecord* SubstituteOriginalSpineNext(TypeParser* parser,
                                                TypeRecord* original,
                                                Vector* args) {
   TypeRecord* original_next = original->next;
   TypeRecordIncRef(original_next);
-  TypeRecord* next = SubstituteTemplateParameters(parser, original_next, args);
+  TypeRecord* next = SubstituteTemplateParametersImpl(
+      parser, original_next, args,
+      TypeIsPointer(original) || TypeIsReference(original));
   TypeRecordDelete(original_next);
   return next;
 }
@@ -3552,6 +3594,14 @@ static bool LocalClassUnrelatedToClassSubstitution(TypeParser* parser,
 TypeRecord* SubstituteTemplateParameters(TypeParser* parser,
                                          TypeRecord* type,
                                          Vector* args) {
+  return SubstituteTemplateParametersImpl(parser, type, args,
+                                          /*indirect=*/false);
+}
+
+static TypeRecord* SubstituteTemplateParametersImpl(TypeParser* parser,
+                                                     TypeRecord* type,
+                                                     Vector* args,
+                                                     bool indirect) {
   if (type == NULL) {
     return NULL;
   }
@@ -3838,11 +3888,21 @@ TypeRecord* SubstituteTemplateParameters(TypeParser* parser,
     if (subst != NULL) {
       return subst;
     }
-    subst = SubstituteTemplateSelfReference(
-        type, parser->enclosing_template_substitution_source,
-        parser->enclosing_template_substitution_target);
-    if (subst != NULL) {
-      return subst;
+    // Instantiating A<double>::Inner can request A<int> from a member
+    // signature. A<int>'s own Inner is not a self-reference to the first
+    // Inner, even though both come from the very same pattern.
+    Struct* outer_source = parser->enclosing_template_substitution_source;
+    Struct* outer_target = parser->enclosing_template_substitution_target;
+    bool different_parent =
+        outer_source != NULL && outer_target != NULL &&
+        outer_source->lexical_parent != NULL &&
+        outer_source->lexical_parent == parser->template_substitution_source &&
+        outer_target->lexical_parent != parser->template_substitution_target;
+    if (!different_parent) {
+      subst = SubstituteTemplateSelfReference(type, outer_source, outer_target);
+      if (subst != NULL) {
+        return subst;
+      }
     }
     // An explicitly specialized nested template (for example
     // `nested<Outer>`) must pass through template-id substitution so its
@@ -3890,7 +3950,7 @@ TypeRecord* SubstituteTemplateParameters(TypeParser* parser,
     return subst;
   }
 
-  subst = SubstituteBareTemplateParameter(parser, type, args);
+  subst = SubstituteBareTemplateParameter(parser, type, args, indirect);
   if (subst != NULL) {
     return subst;
   }
@@ -4635,6 +4695,18 @@ ASTNode* CloneDependentExpressionWithArgs(TypeParser* parser,
   return cloned;
 }
 
+static bool NodeCallsWithDependentTemplateArguments(ASTNode* node,
+                                                    void* data) {
+  (void)data;
+  if (node == NULL || node->op != AST_OP(call)) {
+    return false;
+  }
+  ASTNode* callee = ((VectorASTNode*)node)->left;
+  return callee != NULL && callee->op == AST_OP(identifier) &&
+         TemplateArgumentVectorContainsTemplateParameter(
+             ((IdentifierASTNode*)callee)->template_arguments);
+}
+
 bool FoldDependentTemplateArgumentUncached(TypeParser* parser, ASTNode* expr,
                                            Vector* args, int64_t* out) {
   if (expr == NULL || args == NULL) {
@@ -4647,9 +4719,11 @@ bool FoldDependentTemplateArgumentUncached(TypeParser* parser, ASTNode* expr,
   // Substituting an enclosing class template can leave references to a member
   // function template's own parameters unresolved.  Such an expression is
   // still dependent and must be carried forward, not sent through semantic
-  // analysis as though it were concrete.
-  if ((cloned->flags & kASTFoldExpression) != 0 &&
-      DependentExpressionContainsTemplateParameter(cloned)) {
+  // analysis as though it were concrete: `Find<U, char, X>()` with only `X`
+  // bound would settle for the overload that takes no pack.
+  if (((cloned->flags & kASTFoldExpression) != 0 &&
+       DependentExpressionContainsTemplateParameter(cloned)) ||
+      ASTNodeAny(cloned, NodeCallsWithDependentTemplateArguments, NULL)) {
     ASTNodeDelete(cloned);
     return false;
   }
@@ -5067,13 +5141,23 @@ static Vector* AliasActualsWithDefaults(TypeParser* parser, Symbol* alias,
         TypeRecordDelete(type);
       }
     }
+    // A non-type default (`int N = M`, `int N = sizeof(T)`) naming earlier
+    // parameters is numbered like the type defaults above.
     if (def != NULL && def->kind == kTemplateParameterNonType &&
-        def->template_parameter_index >= 0 &&
-        (size_t)def->template_parameter_index < extended->length) {
-      TemplateArgument* actual =
-          extended->value.p[def->template_parameter_index];
+        (def->template_parameter_index >= 0 || def->dependent_expr != NULL)) {
+      Vector pattern;
+      VectorInit(&pattern);
+      VectorAppend(&pattern, def);
+      Vector* substituted = SubstituteTemplateArgumentVectorForTypes(
+          parser, &pattern, substitution_actuals);
+      VectorDestruct(&pattern);
       TemplateArgumentDelete(def);
-      def = actual != NULL ? TemplateArgumentCopy(actual) : NULL;
+      def = substituted->length == 1 && substituted->value.p[0] != NULL
+                ? TemplateArgumentCopy(substituted->value.p[0])
+                : NULL;
+      VectorDeleteWithContents(substituted,
+                               (VectorElementDestructor)TemplateArgumentDelete,
+                               /*free_element=*/false);
     }
     if (def == NULL) {
       // A trailing parameter has no usable (concrete) default; abandon the

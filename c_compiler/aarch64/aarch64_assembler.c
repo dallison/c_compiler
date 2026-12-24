@@ -1351,6 +1351,65 @@ static void Assemble_sbcs(AARCH64Assembler* assembler) {
   AssembleAddSubWithCarry(assembler, 1, 1);
 }
 
+// Parses the target of a PC-relative instruction and returns its displacement
+// in `*offset`.  `#imm` is the displacement itself, as is a bare number when
+// `number_is_offset` is set; anything else is an address.
+// A target whose address is not known here gets a relocation of `reloc_type`
+// and a displacement of zero.  Labels always resolve through the linker when
+// `defer_labels` is set.
+static bool GetPcRelativeOffset(AARCH64Assembler* assembler, int reloc_type,
+                                bool defer_labels, bool number_is_offset,
+                                int64_t* offset) {
+  *offset = 0;
+  if (LexMatch(&ASM.lex, TOK(hash))) {
+    *offset = AssemblerEvaluateExpression(&ASM);
+    return true;
+  }
+  int64_t pc = AssemblerCurrentAddress(&ASM);
+  AssemblerSymbol* sym = NULL;
+  int64_t addend = 0;
+  ASM.expression_names_symbol = false;
+  if (!AssemblerEvaluateRelocatableExpression(&ASM, &sym, &addend)) {
+    // Labels further on have no address until the first pass is over.
+    if (ASMO.pass == ASM_OBJECT_FINAL_PASS) {
+      AssemblerError(&ASM, "Expected an address of the form label + constant");
+      return false;
+    }
+    return true;
+  }
+  if (sym == NULL) {
+    bool is_offset = number_is_offset && !ASM.expression_names_symbol;
+    *offset = is_offset ? addend : (int64_t)((uint64_t)addend - pc);
+    return true;
+  }
+  // References to weak definitions stay relocatable so the linker can select
+  // a strong override.
+  if (!defer_labels && sym->defined && sym->section == ASMO.current_section &&
+      sym->binding != SYM_BIND(weak)) {
+    *offset = (int64_t)((uint64_t)sym->value + addend - pc);
+    return true;
+  }
+  AssemblerAddRelocationForSymbol(&ASM, sym, reloc_type, ASMO.current_section,
+                                  (int32_t)pc, addend);
+  return true;
+}
+
+// Checks that a word-aligned displacement fits a signed field of `bits` bits
+// counting instructions.
+static bool CheckBranchOffset(AARCH64Assembler* assembler, int64_t offset,
+                              int bits) {
+  int64_t limit = (int64_t)1 << (bits + 1);
+  if (offset < -limit || offset >= limit) {
+    AssemblerError(&ASM, "Branch offset out of range");
+    return false;
+  }
+  if ((offset & 3) != 0) {
+    AssemblerError(&ASM, "Branch offset needs to be a multiple of 4");
+    return false;
+  }
+  return true;
+}
+
 static void AssembleADR(AARCH64Assembler* assembler, int op) {
   Register rd = GetRegister(assembler);
   if (!NeedComma(assembler)) {
@@ -1384,57 +1443,34 @@ static void AssembleADR(AARCH64Assembler* assembler, int op) {
                       (1u << 31) | (0x10u << 24) | (uint32_t)rd.num);
     return;
   }
-  bool known = false;
-  int64_t addr = 0;
-  AssemblerSymbol* sym = NULL;
-  bool names_address = false;
-  if (AssemblerLookingAtSymbol(&ASM)) {
-    sym = GetOrCreateSymbol(assembler, ASM.lex.spelling.value);
-    LexNextToken(&ASM.lex);
-    // Keep calls to weak definitions relocatable so the linker can select a
-    // strong override.
-    known = sym->defined && sym->section == ASMO.current_section &&
-            sym->binding != SYM_BIND(weak);
-    addr = sym->value;
-    names_address = true;
-  } else {
-    ASM.expression_names_symbol = false;
-    addr = AssemblerEvaluateKnownExpression(&ASM, &known);
-    names_address = ASM.expression_names_symbol;
-  }
-  // For adrp (op == 1) the immediate is a *page* delta computed from final
-  // load addresses, not a section-relative byte offset.  Resolving it at
-  // assembly time using section-relative offsets (the ADR-style math below)
-  // produces a wrong page number.  Always defer adrp to the linker, which has
-  // the final addresses, when it targets a symbol.
-  if (op == 1 && sym != NULL) {
-    known = false;
-  }
-  // For a symbol or local-label (`1b`) target the encoded value is the
-  // PC-relative displacement (symbol_address - this_instruction_address).  A
-  // bare numeric operand, by contrast, is already a PC-relative byte
-  // displacement: the computed-branch table jump emits `adr t1, 12` to mean
-  // "pc + 12" (the start of the jump table 12 bytes ahead).  Applying the
-  // symbol-style `addr - pc` math to such a constant would treat it as an
-  // absolute section offset and produce a wildly wrong displacement, so use
-  // the constant directly.
-  int32_t offset = names_address ? (int32_t)(addr - instruction_offset)
-                                 : (int32_t)addr;
-  int32_t immlo = (offset & 0x3);
-  int32_t immhi = (offset >> 2) & 0x7ffff;
-  if (!known) {
-    if (sym != NULL) {
-      AssemblerAddRelocationForSymbol(
-          &ASM, sym,
+  // An adrp immediate is a page delta computed from final load addresses, so a
+  // section-relative difference would give the wrong page: the linker always
+  // resolves it.  A bare number is a displacement: the computed-branch table
+  // jump emits `adr t1, 12` to mean "pc + 12".
+  int64_t offset = 0;
+  if (!GetPcRelativeOffset(
+          assembler,
           op == 0 ? R_AARCH64_ADR_PREL_LO21 : R_AARCH64_ADR_PREL_PG_HI21,
-          ASMO.current_section, instruction_offset, 0);
-    }
-    immlo = 0;
-    immhi = 0;
+          /*defer_labels=*/op == 1, /*number_is_offset=*/true, &offset)) {
+    return;
   }
+  if (op == 1) {
+    if ((offset & 0xfff) != 0) {
+      AssemblerError(&ASM, "ADRP offset needs to be a multiple of 4096");
+      return;
+    }
+    offset >>= 12;
+  }
+  if (offset < -(1 << 20) || offset >= (1 << 20)) {
+    AssemblerError(&ASM, "%s offset out of range", op == 1 ? "ADRP" : "ADR");
+    return;
+  }
+  uint32_t immlo = (uint32_t)offset & 0x3;
+  uint32_t immhi = (uint32_t)(offset >> 2) & 0x7ffff;
   AssemblerEmitWord(
       &ASM, ASMO.current_section,
-      (op << 31) | (immlo << 29) | (0x10 << 24) | (immhi << 5) | rd.num);
+      (int32_t)(((uint32_t)op << 31) | (immlo << 29) | (0x10u << 24) |
+                (immhi << 5) | (uint32_t)rd.num));
 }
 
 static void Assemble_adr(AARCH64Assembler* assembler) {
@@ -2339,23 +2375,14 @@ static Condition InvertCondition(Condition cond) {
 
 static void AssembleConditionalBranch(AARCH64Assembler* assembler,
                                       int cond, int consistent) {
-  (void)assembler;
-  bool known = false;
-  int64_t addr = AssemblerEvaluateKnownExpression(&ASM, &known);
-  int32_t offset =
-      known ? (int32_t)(addr - AssemblerCurrentAddress(&ASM)) : 0;
-  if (known) {
-    int32_t off = offset < 0 ? -offset : offset;
-    if (off > (1 << 21)) {
-      AssemblerError(&ASM, "Branch offset out of range");
-      return;
-    }
-    if ((off & 3) != 0) {
-      AssemblerError(&ASM, "Branch offset needs to be mutliple of 4");
-      return;
-    }
+  int64_t offset;
+  if (!GetPcRelativeOffset(assembler, R_AARCH64_CONDBR19,
+                           /*defer_labels=*/false, /*number_is_offset=*/false,
+                           &offset) ||
+      !CheckBranchOffset(assembler, offset, 19)) {
+    return;
   }
-  AARCH64EmitConditionalBranch(&ASMO, offset, (AARCH64AsmCondition)cond,
+  AARCH64EmitConditionalBranch(&ASMO, (int32_t)offset, (AARCH64AsmCondition)cond,
                                consistent != 0);
 }
 
@@ -2390,26 +2417,29 @@ COND_BRANCH(al);
 
 static void AssembleUnconditionalBranchImmediate(AARCH64Assembler* assembler,
                                                  int l) {
-  if (AssemblerLookingAtSymbol(&ASM)) {
-    AssemblerSymbol* sym =
-        GetOrCreateSymbol(assembler, ASM.lex.spelling.value);
-    LexNextToken(&ASM.lex);
-    AARCH64EmitUnconditionalBranchToSymbol(&ASM, sym, l != 0,
-                                           assembler->base.object.pic);
-    return;
-  }
-  bool known = false;
-  int64_t addr = AssemblerEvaluateKnownExpression(&ASM, &known);
-  int32_t instruction_offset = (int32_t)AssemblerCurrentAddress(&ASM);
-  int32_t offset = known ? (int32_t)(addr - instruction_offset) : 0;
-  if (known) {
-    int32_t off = offset < 0 ? -offset : offset;
-    if (off > (1 << 28) || (off & 3) != 0) {
-      AssemblerError(&ASM, "Branch offset out of range");
+  int64_t offset = 0;
+  if (!LexLookingAt(&ASM.lex, TOK(hash))) {
+    AssemblerSymbol* sym = NULL;
+    int64_t addend = 0;
+    if (AssemblerEvaluateRelocatableExpression(&ASM, &sym, &addend)) {
+      if (sym != NULL) {
+        AARCH64EmitUnconditionalBranchToSymbol(&ASM, sym, addend, l != 0,
+                                               assembler->base.object.pic);
+        return;
+      }
+      offset = (int64_t)((uint64_t)addend - AssemblerCurrentAddress(&ASM));
+    } else if (ASMO.pass == ASM_OBJECT_FINAL_PASS) {
+      AssemblerError(&ASM, "Expected an address of the form label + constant");
       return;
     }
+  } else {
+    LexNextToken(&ASM.lex);
+    offset = AssemblerEvaluateExpression(&ASM);
   }
-  AARCH64EmitUnconditionalBranchImmediate(&ASMO, offset, l != 0);
+  if (!CheckBranchOffset(assembler, offset, 26)) {
+    return;
+  }
+  AARCH64EmitUnconditionalBranchImmediate(&ASMO, (int32_t)offset, l != 0);
 }
 
 static void Assemble_b(AARCH64Assembler* assembler) {
@@ -2476,26 +2506,15 @@ static void AssembleCompareAndBranch(AARCH64Assembler* assembler, int op) {
   Register rt = GetRegister(assembler);
   NeedComma(assembler);
 
-  bool known = false;
-  int64_t addr = AssemblerEvaluateKnownExpression(&ASM, &known);
-  int32_t offset =
-      known ? (int32_t)(addr - AssemblerCurrentAddress(&ASM)) : 0;
-
-  // We have a 19 bit immediate which is a multiple of 4, so this give us
-  // 21 bits of range.
-  if (known) {
-    int32_t off = offset < 0 ? -offset : offset;
-    if (off > (1 << 21)) {
-      AssemblerError(&ASM, "Branch offset out of range");
-      return;
-    }
-    if ((off & 3) != 0) {
-      AssemblerError(&ASM, "Branch offset needs to be mutliple of 4");
-      return;
-    }
+  int64_t offset;
+  if (!GetPcRelativeOffset(assembler, R_AARCH64_CONDBR19,
+                           /*defer_labels=*/false, /*number_is_offset=*/false,
+                           &offset) ||
+      !CheckBranchOffset(assembler, offset, 19)) {
+    return;
   }
   int sf = rt.kind == kX;
-  int imm19 = (offset >> 2) & 0x7ffff;
+  int imm19 = (int)(offset >> 2) & 0x7ffff;
   AssemblerEmitWord(
       &ASM, ASMO.current_section,
                     (sf << 31) |
@@ -2522,18 +2541,11 @@ static void AssembleTestAndBranch(AARCH64Assembler* assembler, int op) {
   int imm = (int)AssemblerEvaluateExpression(&ASM);
 
   NeedComma(assembler);
-  int64_t addr = AssemblerEvaluateExpression(&ASM);
-  int32_t offset = (int32_t)(addr - AssemblerCurrentAddress(&ASM));
-
-  // We have a 14 bit immediate which is a multiple of 4, so this give us
-  // 16 bits of range.
-  int32_t off = offset < 0 ? -offset : offset;
-  if (off > (1 << 16)) {
-    AssemblerError(&ASM, "Branch offset out of range");
-    return;
-  }
-  if ((off & 3) != 0) {
-    AssemblerError(&ASM, "Branch offset needs to be mutliple of 4");
+  int64_t offset;
+  if (!GetPcRelativeOffset(assembler, R_AARCH64_TSTBR14,
+                           /*defer_labels=*/false, /*number_is_offset=*/false,
+                           &offset) ||
+      !CheckBranchOffset(assembler, offset, 14)) {
     return;
   }
   // Validate bit in imm.
@@ -2545,7 +2557,7 @@ static void AssembleTestAndBranch(AARCH64Assembler* assembler, int op) {
   int b5 = imm >> 5;      // Bit 5.
   int b40 = imm & 0x1f;   // Bits 4 to 0.
   
-  int imm14 = (offset >> 2) & 0x3fff;
+  int imm14 = (int)(offset >> 2) & 0x3fff;
   AssemblerEmitWord(
       &ASM, ASMO.current_section,
                     (b5 << 31) |
@@ -2866,32 +2878,17 @@ static void AssembleLoadLiteralOperand(AARCH64Assembler* assembler,
     opc = rt->kind == kX ? 1 : 0;
   }
 
-  AssemblerSymbol* sym = NULL;
-  int64_t addend = 0;
-  bool ok = AssemblerEvaluateRelocatableExpression(&ASM, &sym, &addend);
-  if (!ok || sym == NULL) {
-    if (ASMO.pass == ASM_OBJECT_FINAL_PASS) {
-      AssemblerError(&ASM, "Literal load needs a label (+ constant)");
-      return;
-    }
-    AssembleLoadLiteral(assembler, rt, opc, v, 0);
+  int64_t offset;
+  if (!GetPcRelativeOffset(assembler, R_AARCH64_LD_PREL_LO19,
+                           /*defer_labels=*/false, /*number_is_offset=*/true,
+                           &offset)) {
     return;
   }
-  int64_t pc = AssemblerCurrentAddress(&ASM);
-  if (sym->defined && sym->section == ASMO.current_section &&
-      sym->binding == SYM_BIND(local)) {
-    int64_t offset = sym->value + addend - pc;
-    if ((offset & 3) != 0 || offset < -(1 << 20) || offset >= (1 << 20)) {
-      AssemblerError(&ASM, "Literal offset out of range or misaligned");
-      return;
-    }
-    AssembleLoadLiteral(assembler, rt, opc, v, (int32_t)(offset >> 2));
+  if ((offset & 3) != 0 || offset < -(1 << 20) || offset >= (1 << 20)) {
+    AssemblerError(&ASM, "Literal offset out of range or misaligned");
     return;
   }
-  AssemblerAddRelocationForSymbol(&ASM, sym, R_AARCH64_LD_PREL_LO19,
-                                  ASMO.current_section, (int32_t)pc,
-                                  (int32_t)addend);
-  AssembleLoadLiteral(assembler, rt, opc, v, 0);
+  AssembleLoadLiteral(assembler, rt, opc, v, (int32_t)(offset >> 2));
 }
 
 static void AssembleLoadStore(AARCH64Assembler* assembler, int is_load,

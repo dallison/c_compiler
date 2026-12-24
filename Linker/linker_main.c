@@ -152,6 +152,11 @@ String* Link(int argc, char** argv) {
          * command line.  GNU --as-needed would drop unused ones; accepting
          * the flag keeps JDK and libtool link lines working. */
         option_ok = true;
+      } else if (strcmp(argv[i], "--export-dynamic") == 0 ||
+                 strcmp(argv[i], "-export-dynamic") == 0 ||
+                 strcmp(argv[i], "-E") == 0) {
+        /* Every global with default visibility is always exported. */
+        option_ok = true;
       } else if (strcmp(argv[i], "--disable-new-dtags") == 0) {
         linker.rpath_is_rpath = true;
         option_ok = true;

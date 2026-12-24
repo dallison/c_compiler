@@ -27,6 +27,10 @@ void AssemblerSkipInactiveStatement(Assembler* assembler);
 // Returns true when `spelling` names a macro and the call was consumed.
 bool AssemblerMacroTryInvoke(Assembler* assembler, const char* spelling);
 
+// Assembles `text`, which must be on the heap and is consumed, before the rest
+// of the current line.
+void AssemblerReplayText(Assembler* assembler, String* text);
+
 void HandleDirective_macro(Assembler* assembler);
 void HandleDirective_endm(Assembler* assembler);
 void HandleDirective_exitm(Assembler* assembler);

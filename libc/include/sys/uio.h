@@ -28,6 +28,10 @@ ssize_t readv(int fd, const struct iovec* iov, int iovcnt);
 ssize_t writev(int fd, const struct iovec* iov, int iovcnt);
 ssize_t preadv(int fd, const struct iovec* iov, int iovcnt, off_t offset);
 ssize_t pwritev(int fd, const struct iovec* iov, int iovcnt, off_t offset);
+#if defined(__DAVECC_DAVEOS__)
+ssize_t preadv64(int fd, const struct iovec* iov, int iovcnt, long offset);
+ssize_t pwritev64(int fd, const struct iovec* iov, int iovcnt, long offset);
+#endif
 
 #ifdef __cplusplus
 }

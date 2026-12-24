@@ -12,6 +12,13 @@ struct rlimit {
   rlim_t rlim_max;
 };
 
+typedef rlim_t rlim64_t;
+
+struct rlimit64 {
+  rlim64_t rlim_cur;
+  rlim64_t rlim_max;
+};
+
 #define RLIMIT_CPU 0
 #define RLIMIT_FSIZE 1
 #define RLIMIT_DATA 2
@@ -80,6 +87,10 @@ int getrusage(int who, struct rusage* usage);
 #include <sys/types.h>
 int prlimit(pid_t pid, int resource, const struct rlimit* new_limit,
             struct rlimit* old_limit);
+int getrlimit64(int resource, struct rlimit64* limit);
+int setrlimit64(int resource, const struct rlimit64* limit);
+int prlimit64(pid_t pid, int resource, const struct rlimit64* new_limit,
+              struct rlimit64* old_limit);
 
 /* Nice values. DaveOS implements PRIO_PROCESS only. */
 #define PRIO_PROCESS 0

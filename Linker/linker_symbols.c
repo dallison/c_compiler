@@ -51,6 +51,11 @@ bool LinkerSymbolNeedsRuntimeLookup(LinkerSymbol* sym) {
   return sym != NULL && (sym->from_dynamic_library || !sym->defined);
 }
 
+bool LinkerSymbolBindsLocally(LinkerSymbol* sym) {
+  return sym != NULL && sym->header != NULL && (sym->header->other & 3) != 0 &&
+         !LinkerSymbolNeedsRuntimeLookup(sym);
+}
+
 // A thread-local symbol.  Its value is an offset within a thread's block rather
 // than an address, so anything that treats a symbol's value as an address has to
 // leave it alone.

@@ -33,6 +33,7 @@ typedef double double_t;
 #define NAN (0.0F / 0.0F)
 
 int __davecc_fpclassify(double value);
+int __davecc_fpclassifyf(float value);
 int __davecc_fpclassifyl(long double value);
 int __davecc_signbit(double value);
 int __davecc_signbitl(long double value);
@@ -42,7 +43,9 @@ int __davecc_signbitl(long double value);
   ((sizeof(value) == sizeof(long double) &&                            \
     sizeof(long double) > sizeof(double))                              \
        ? __davecc_fpclassifyl((value))                                 \
-       : __davecc_fpclassify((double)(value)))
+       : sizeof(value) == sizeof(float)                                \
+             ? __davecc_fpclassifyf((float)(value))                    \
+             : __davecc_fpclassify((double)(value)))
 #define isfinite(value) (fpclassify(value) > FP_INFINITE)
 #define isinf(value) (fpclassify(value) == FP_INFINITE)
 #define isnan(value) (fpclassify(value) == FP_NAN)
@@ -225,63 +228,54 @@ long double powl(long double x, long double y);
 #ifdef __cplusplus
 }
 
-static inline int fpclassify(float value) {
-  return __davecc_fpclassify((double)value);
-}
-static inline int fpclassify(double value) {
-  return __davecc_fpclassify(value);
-}
-static inline int fpclassify(long double value) {
+// [cmath.syn]: C++ provides the classification names as overloaded functions,
+// one for each floating-point type and, through the conversion to double, for
+// the integer types.  <cmath> brings these same functions into std, so code
+// that includes both headers sees one overload set.
+inline int fpclassify(float value) { return __davecc_fpclassifyf(value); }
+inline int fpclassify(double value) { return __davecc_fpclassify(value); }
+inline int fpclassify(long double value) {
   return sizeof(long double) > sizeof(double)
              ? __davecc_fpclassifyl(value)
              : __davecc_fpclassify((double)value);
 }
-static inline int isfinite(float value) {
-  return fpclassify(value) > FP_INFINITE;
+inline bool signbit(float value) {
+  return __davecc_signbit((double)value) != 0;
 }
-static inline int isfinite(double value) {
-  return fpclassify(value) > FP_INFINITE;
+inline bool signbit(double value) { return __davecc_signbit(value) != 0; }
+inline bool signbit(long double value) {
+  return (sizeof(long double) > sizeof(double)
+              ? __davecc_signbitl(value)
+              : __davecc_signbit((double)value)) != 0;
 }
-static inline int isfinite(long double value) {
-  return fpclassify(value) > FP_INFINITE;
-}
-static inline int isinf(float value) {
-  return fpclassify(value) == FP_INFINITE;
-}
-static inline int isinf(double value) {
-  return fpclassify(value) == FP_INFINITE;
-}
-static inline int isinf(long double value) {
-  return fpclassify(value) == FP_INFINITE;
-}
-static inline int isnan(float value) {
-  return fpclassify(value) == FP_NAN;
-}
-static inline int isnan(double value) {
-  return fpclassify(value) == FP_NAN;
-}
-static inline int isnan(long double value) {
-  return fpclassify(value) == FP_NAN;
-}
-static inline int isnormal(float value) {
-  return fpclassify(value) == FP_NORMAL;
-}
-static inline int isnormal(double value) {
-  return fpclassify(value) == FP_NORMAL;
-}
-static inline int isnormal(long double value) {
-  return fpclassify(value) == FP_NORMAL;
-}
-static inline int signbit(float value) {
-  return __davecc_signbit((double)value);
-}
-static inline int signbit(double value) {
-  return __davecc_signbit(value);
-}
-static inline int signbit(long double value) {
-  return sizeof(long double) > sizeof(double) ? __davecc_signbitl(value)
-                                              : __davecc_signbit((double)value);
-}
+
+#define __DAVECC_FP_PREDICATES(type)                                         \
+  inline bool isfinite(type value) { return fpclassify(value) > FP_INFINITE; } \
+  inline bool isinf(type value) { return fpclassify(value) == FP_INFINITE; }   \
+  inline bool isnan(type value) { return fpclassify(value) == FP_NAN; }        \
+  inline bool isnormal(type value) { return fpclassify(value) == FP_NORMAL; }
+__DAVECC_FP_PREDICATES(float)
+__DAVECC_FP_PREDICATES(double)
+__DAVECC_FP_PREDICATES(long double)
+#undef __DAVECC_FP_PREDICATES
+
+// The narrower integer types reach these by promotion.
+#define __DAVECC_INTEGER_CLASSIFICATION(type)                    \
+  inline int fpclassify(type value) {                            \
+    return value == 0 ? FP_ZERO : FP_NORMAL;                     \
+  }                                                              \
+  inline bool signbit(type value) { return value < (type)0; }    \
+  inline bool isfinite(type) { return true; }                    \
+  inline bool isinf(type) { return false; }                      \
+  inline bool isnan(type) { return false; }                      \
+  inline bool isnormal(type value) { return value != 0; }
+__DAVECC_INTEGER_CLASSIFICATION(int)
+__DAVECC_INTEGER_CLASSIFICATION(unsigned int)
+__DAVECC_INTEGER_CLASSIFICATION(long)
+__DAVECC_INTEGER_CLASSIFICATION(unsigned long)
+__DAVECC_INTEGER_CLASSIFICATION(long long)
+__DAVECC_INTEGER_CLASSIFICATION(unsigned long long)
+#undef __DAVECC_INTEGER_CLASSIFICATION
 #endif
 
 #endif /* math_h */

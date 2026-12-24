@@ -54,6 +54,7 @@ bool AARCH64ObjectModuleOpen(AARCH64ObjectModule* module, String* src_file,
   size_t emitted = module->program.operations.length;
   EmitAssemblyPreambleToModule(compiler, &module->program);
   AsmModuleLabel(&module->program, ".PCbegin");
+  EmitToplevelAssemblyToModule(compiler, &module->program);
   AsmModuleMoveOperationsToFront(&module->program, emitted);
   return true;
 }
@@ -170,6 +171,7 @@ static bool AARCH64BuildProgram(Compiler* compiler,
   for (size_t i = 0; i < module->program.operations.length; i++) {
     AsmModuleOp* op = module->program.operations.value.p[i];
     if (op->kind == kAsmModuleOpText &&
+        strcmp(op->u.text.name.value, "toplevel_asm") != 0 &&
         strcmp(op->u.text.name.value, "inline_asm") != 0 &&
         strcmp(op->u.text.name.value, "extended_asm") != 0) {
       fprintf(stderr,

@@ -6,6 +6,7 @@ set -euo pipefail
 
 ROOT="${TEST_SRCDIR:-$(pwd)}/${TEST_WORKSPACE:-}"
 DAVECC="$ROOT/$1"
+export DAVECC_INCLUDE_DIR="$ROOT/libc/include"
 WORK="$(mktemp -d "${TEST_TMPDIR:-/tmp}/gnu-version-script.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 
@@ -15,7 +16,11 @@ fail() {
 }
 
 cat >"$WORK/t.c" <<'SRC'
-int snd_foo(void) { return 1; }
+extern int dependency(void);
+extern void profiler(void);
+#pragma weak profiler
+void snd_trace(void) { if (profiler) profiler(); }
+int snd_foo(void) { return dependency(); }
 int _snd_pcm_plug_open(void) { return 2; }
 int _snd_safe_strtol_base(void) { return 3; }
 int hidden_local(void) { return 4; }
@@ -44,12 +49,17 @@ SRC
 # global lists, including the ALSA_1.2.6 internals, still apply.
 
 
+echo 'int dependency(void) { return 1; }' >"$WORK/dep.c"
+"$DAVECC" -target aarch64-unknown-daveos-davecc -shared -fPIC \
+  "$WORK/dep.c" -o "$WORK/libdep.so" || fail "dependency build failed"
 "$DAVECC" -target aarch64-unknown-daveos-davecc -fPIC -c -o "$WORK/t.o" \
   "$WORK/t.c" || fail "compile failed"
 "$DAVECC" -target aarch64-unknown-daveos-davecc -shared -fPIC "$WORK/t.o" \
-  -Wl,--version-script="$WORK/v.map" -o "$WORK/t.so" || fail "link failed"
+  -L"$WORK" -ldep -Wl,--version-script="$WORK/v.map" -o "$WORK/t.so" || fail "link failed"
 
 syms="$(nm -D "$WORK/t.so" 2>/dev/null || nm "$WORK/t.so")"
+echo "$syms" | grep -q ' U dependency$' || fail "local: * hid an import"
+echo "$syms" | grep -q ' w profiler$' || fail "optional import is not weak"
 echo "$syms" | grep -q ' snd_foo$' || fail "snd_foo was not exported"
 echo "$syms" | grep -q ' _snd_pcm_plug_open$' ||
   fail "_snd_pcm_plug_open was not exported"

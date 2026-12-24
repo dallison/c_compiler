@@ -972,10 +972,13 @@ static bool ConstexprEvaluateAllocationCall(ConstEvalContext* ctx,
       }
       return true;
     }
-    // A call named `malloc` with extra arguments is not the C allocation
-    // function and is not a placement new.  HotSpot `os::malloc(size, flags,
-    // stack)` is an ordinary runtime call; a failed pointer-constant probe
-    // must not diagnose it as a placement allocation.
+    // `Node* const n = new (arena) Node;` is only probed for a constant value;
+    // failing is how the initializer turns out to be dynamic.
+    if (compiler->constant_evaluation_required_depth > 0) {
+      ReportConstexprPlacementFailure(
+          node, "selected placement allocation function is not permitted in a "
+                "constant expression");
+    }
     return false;
   }
   ASTNode* size_expr = call->children->value.p[0];

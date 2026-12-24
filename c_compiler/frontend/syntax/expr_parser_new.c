@@ -64,7 +64,6 @@ static Symbol* GetImplicitCXXPlacementOperatorNew(SourceLocation location);
 static Symbol* GetImplicitCXXOperatorDelete(SourceLocation location);
 static Symbol* GetImplicitCXXOperatorDeleteArray(SourceLocation location);
 static Symbol* GetCXXClassAllocationFunction(TypeRecord* type, const char* name, size_t arg_count);
-static Symbol* GetCXXOperatorNewForType(TypeRecord* type, bool is_array, size_t arg_count, SourceLocation location, bool global_scope, bool standard_placement);
 static Symbol* GetCXXOperatorDeleteForType(TypeRecord* type, bool is_array, SourceLocation location, bool global_scope);
 static ASTNode* NewCallASTNode(Symbol* callee, SourceLocation location, Vector* actuals);
 static bool CXXNewHasPlacementArguments(Syntax* syntax);
@@ -334,12 +333,9 @@ Symbol* CXXClassUsualAllocationFunction(TypeRecord* type, const char* name) {
 
 // Selects class or global operator new for a scalar, array, or placement
 // allocation.
-static Symbol* GetCXXOperatorNewForType(TypeRecord* type,
-                                        bool is_array,
-                                        size_t arg_count,
-                                        SourceLocation location,
-                                        bool global_scope,
-                                        bool standard_placement) {
+Symbol* GetCXXOperatorNewForType(TypeRecord* type, bool is_array,
+                                 size_t arg_count, SourceLocation location,
+                                 bool global_scope, bool standard_placement) {
   // `::new` names only the global allocation function, bypassing any
   // class-scoped operator new.
   Symbol* member = global_scope ? NULL : GetCXXClassAllocationFunction(
@@ -1765,6 +1761,12 @@ ASTNode* ParseCXXNewExpression(Syntax* syntax, TokenClass followers,
       allocated_type = NewTypeRecordWithSize(kTypeInt | kTypeUnknown, kQualPlain);
     }
   }
+  // A typedef can name Table<Config> before Config is complete. Look up
+  // the allocator and compute sizeof on the specialization, not its pattern.
+  if (TypeIsStructOrUnion(allocated_type) || TypeIsArray(allocated_type)) {
+    allocated_type =
+        TypeMaterializeClassTemplateSpecialization(syntax, allocated_type);
+  }
   TypeRecordCalculateSize(allocated_type);
   bool allocated_type_dependent =
       TypeContainsTemplateParameter(allocated_type);
@@ -2016,7 +2018,10 @@ ASTNode* ParseCXXNewExpression(Syntax* syntax, TokenClass followers,
   if (array_size != NULL) {
     result->flags |= kASTCXXArrayNew;
   }
-  if (allocated_type_dependent) {
+  // A nested class can have no template parameters in its own name while
+  // inheriting operator new from a dependent base. Its allocation lookup,
+  // like its size, must use the instantiated class.
+  if (allocated_type_dependent || TypeLayoutDependsOnTemplate(allocated_type)) {
     result->flags |= kASTDependentNewAllocation;
   }
   if (array_size != NULL) {
@@ -2123,7 +2128,8 @@ ASTNode* NewCXXDeleteExpressionForPointer(Syntax* syntax, ASTNode* expr,
   TypeRecord* pointer_type = expr->type;
   if ((pointer_type != NULL && TypeContainsTemplateParameter(pointer_type)) ||
       (syntax->parsing_template_declaration &&
-       (pointer_type == NULL || !TypeIsPointerOrArray(pointer_type)))) {
+       (pointer_type == NULL || !TypeIsPointerOrArray(pointer_type) ||
+        (!global_scope && TypeLayoutDependsOnTemplate(pointer_type->next))))) {
     Vector* actuals = NewVector();
     VectorAppend(actuals, NewDeallocationPointer(expr, location));
     ASTNode* node = NewCallASTNode(
@@ -2135,6 +2141,12 @@ ASTNode* NewCXXDeleteExpressionForPointer(Syntax* syntax, ASTNode* expr,
       node->flags |= kASTDependentArrayDelete;
     }
     return node;
+  }
+  // The pointer declaration may have deferred its pointee's instantiation.
+  if (TypeIsPointerOrArray(pointer_type) &&
+      TypeIsStructOrUnion(pointer_type->next)) {
+    pointer_type =
+        TypeMaterializeClassTemplateSpecialization(syntax, pointer_type);
   }
   TypeRecord* deleted_type =
       TypeIsPointerOrArray(pointer_type) ? pointer_type->next : NULL;

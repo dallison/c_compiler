@@ -7011,8 +7011,12 @@ static void RemapIdentifierToInstantiatedClassMember(
           clone->parser, id->symbol->type, clone->args);
       RebaseTemplateParameterIndices(concrete_type,
                                      clone->rebase_template_parameter_base);
+      // Cloning a member template for its enclosing class leaves the member's
+      // own parameters in the type, renumbered.  The clone for a call only
+      // supplies arguments for the new numbers, so the type is kept then too.
       if (concrete_type != NULL &&
-          !TypeContainsTemplateParameter(concrete_type)) {
+          (clone->rebase_template_parameter_base > 0 ||
+           !TypeContainsTemplateParameter(concrete_type))) {
         Symbol* concrete_symbol =
             NewSymbol(id->symbol->name.value, concrete_type,
                       id->symbol->storage);
@@ -7098,7 +7102,7 @@ static TypeRecord* WalkDependentMemberTypePath(
       // enclosing class arguments plus this alias's own arguments.
       bool member_alias = StorageIs(seg->symbol->storage, STO(typedef));
       if (!member_alias && TypeIsStructOrUnion(seg->symbol->type)) {
-        next = InstantiateSimpleClassTemplate(
+        next = InstantiateClassTemplateForMemberLookup(
             clone->parser, seg->symbol, concrete_member_args);
       } else {
         Vector* owner_args = concrete->template_arguments;
@@ -8432,10 +8436,9 @@ static ASTNode* RewriteDependentNewAllocation(
       VectorASTNode* allocation = (VectorASTNode*)cast->expr;
       if (allocation->children != NULL && allocation->children->length > 0) {
         ASTNode* old_size = allocation->children->value.p[0];
-        // A scalar dependent new-expression has a single sizeof operand
-        // (possibly wrapped in an integer conversion).  Array new uses an
-        // arithmetic size expression and retains its element sizeof node.
-        if (old_size != NULL && old_size->op != AST_OP(plus)) {
+        // Only scalar new has a single sizeof operand. Array new keeps its
+        // count * sizeof(element), whether or not a cookie is added.
+        if (old_size != NULL && (node->flags & kASTCXXArrayNew) == 0) {
           TypeRecordCalculateSize(allocated_type);
           ASTNode* concrete_size = NewSizeofASTNodeWithKnownSize(
               allocated_type->size, old_size->location);
@@ -8464,18 +8467,21 @@ static ASTNode* RewriteDependentNewAllocation(
           node->flags |= kASTCXXPlacementNew;
         }
       }
-      // The parser could not see the class's own allocation function while
-      // T was dependent.
-      if ((node->flags & kASTCXXPlacementNew) == 0 &&
-          !cast->global_scope_new && allocation->children != NULL &&
-          allocation->children->length == 1 && allocation->left != NULL &&
+      // The parser may have selected the primary template's operator new.
+      // Placement overloads need the concrete owner just as ordinary new does.
+      if (!cast->global_scope_new && allocation->children != NULL &&
+          allocation->children->length != 0 && allocation->left != NULL &&
           allocation->left->op == AST_OP(identifier)) {
-        Symbol* member = CXXClassUsualAllocationFunction(
-            allocated_type, (node->flags & kASTCXXArrayNew) != 0
-                                ? "operator new[]"
-                                : "operator new");
-        if (member != NULL) {
-          ((IdentifierASTNode*)allocation->left)->symbol = member;
+        IdentifierASTNode* callee = (IdentifierASTNode*)allocation->left;
+        Symbol* selected = GetCXXOperatorNewForType(
+            allocated_type, (node->flags & kASTCXXArrayNew) != 0,
+            allocation->children->length, node->location, false,
+            (node->flags & kASTCXXPlacementNew) != 0);
+        if (selected != NULL && selected != callee->symbol) {
+          callee->symbol = selected;
+          callee->base.flags &= ~kASTAnalyzed;
+          ASTNodeClearType(&callee->base);
+          allocation->base.flags &= ~kASTAnalyzed;
         }
       }
       node->flags &= ~kASTDependentNewAllocation;
@@ -10468,6 +10474,15 @@ static ASTNode* ReanalyzeClonedUntypedExpression(
   if (ClonedSizeofOperandIsUntyped(node)) {
     *action = kASTTransformSkipChildren;
     return RemeasureClonedSizeof(node, data);
+  }
+  // `(object->*pointer)(args...)`: a function member can only be named by its
+  // call, which also supplies the receiver.  Leave it for that call.
+  if (node != NULL &&
+      (node->op == AST_OP(dotstar) || node->op == AST_OP(arrowstar)) &&
+      node->parent != NULL && node->parent->op == AST_OP(call) &&
+      ASTNodeGetShape(node->parent) == kASTShapeVector &&
+      ((VectorASTNode*)node->parent)->left == node) {
+    return node;
   }
   bool class_operator = ClonedOperatorNeedsClassOverload(node);
   // This walk is pre-order, so a dereference is seen before its operand is

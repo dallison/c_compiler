@@ -460,11 +460,13 @@ LIBC_SRCS = [
     "libc/uname.c",
     "libc/memstream.c",
     "libc/posix_events.c",
+    "libc/lfs64.c",
     "libc/posix_daveos.c",
     "libc/posix_rt.c",
     "libc/dl_daveos.c",
     "libc/posix_spawn.c",
     "libc/regex.c",
+    "libc/getopt.c",
     "libc/glob.c",
     "libc/pow.c",
     "libc/printf.c",
@@ -511,6 +513,7 @@ LIBC_SRCS = [
     "libc/string_conversion_helpers.h",
     "libc/stacktrace.c",
     "libc/syscall.c",
+    "libc/freopen.c",
     "libc/tmpfile.c",
     "libc/vdso_daveos.c",
     "libc/cxx_tls.c",
@@ -705,6 +708,20 @@ cc_test(
     copts = COMMON_COPTS,
     includes = COMMON_INCLUDES,
     deps = [":compiler"],
+)
+
+sh_test(
+    name = "aarch64_pcrel_operand_test",
+    srcs = ["tests/aarch64_pcrel_operand_test.sh"],
+    args = ["$(rootpath :davecc)"],
+    data = [":davecc"],
+)
+
+sh_test(
+    name = "asm_cfi_test",
+    srcs = ["tests/asm_cfi_test.sh"],
+    args = ["$(rootpath :davecc)"],
+    data = [":davecc"],
 )
 
 sh_test(
@@ -993,6 +1010,7 @@ cc_library(
         "c_compiler/bpf/bpf_optimize.c",
         "c_compiler/bpf/bpf_reg_alloc.c",
         "c_compiler/bpf/bpf_target.c",
+        "c_compiler/assembler/asm_cfi.c",
         "c_compiler/assembler/asm_expr.c",
         "c_compiler/assembler/asm_macro.c",
         "c_compiler/assembler/asm_module.c",
@@ -2128,6 +2146,7 @@ libc_srcs=(
   "libc/memstream.c"
   "libc/posix_events.c"
   "libc/regex.c"
+  "libc/getopt.c"
   "libc/glob.c"
   "libc/printf.c"
   "libc/printf_common.c"
@@ -2171,6 +2190,7 @@ libc_srcs=(
   "libc/stdlib_extra.c"
   "libc/stacktrace.c"
   "libc/syscall.c"
+  "libc/freopen.c"
   "libc/tmpfile.c"
   "libc/threads.c"
   "libc/ungetc.c"
@@ -2342,6 +2362,7 @@ libc_srcs=(
   "libc/memstream.c"
   "libc/posix_events.c"
   "libc/regex.c"
+  "libc/getopt.c"
   "libc/glob.c"
   "libc/printf.c"
   "libc/printf_common.c"
@@ -2385,6 +2406,7 @@ libc_srcs=(
   "libc/stdlib_extra.c"
   "libc/stacktrace.c"
   "libc/syscall.c"
+  "libc/freopen.c"
   "libc/tmpfile.c"
   "libc/threads.c"
   "libc/ungetc.c"
@@ -2552,6 +2574,7 @@ libc_srcs=(
   "libc/memstream.c"
   "libc/posix_events.c"
   "libc/regex.c"
+  "libc/getopt.c"
   "libc/glob.c"
   "libc/printf.c"
   "libc/printf_common.c"
@@ -2595,6 +2618,7 @@ libc_srcs=(
   "libc/stdlib_extra.c"
   "libc/stacktrace.c"
   "libc/syscall.c"
+  "libc/freopen.c"
   "libc/tmpfile.c"
   "libc/ungetc.c"
   "libc/acos.c"
@@ -2770,6 +2794,7 @@ libc_srcs=(
   "libc/memstream.c"
   "libc/posix_events.c"
   "libc/regex.c"
+  "libc/getopt.c"
   "libc/glob.c"
   "libc/printf.c"
   "libc/printf_common.c"
@@ -2813,6 +2838,7 @@ libc_srcs=(
   "libc/stdlib_extra.c"
   "libc/stacktrace.c"
   "libc/syscall.c"
+  "libc/freopen.c"
   "libc/tmpfile.c"
   "libc/threads.c"
   "libc/guest_heap.c"
@@ -2999,6 +3025,7 @@ libc_srcs=(
   "libc/uname.c"
   "libc/memstream.c"
   "libc/posix_events.c"
+  "libc/lfs64.c"
   "libc/posix_daveos.c"
   "libc/posix_rt.c"
   "libc/dl_daveos.c"
@@ -3006,6 +3033,7 @@ libc_srcs=(
   "libc/vdso_daveos.c"
   "libc/ucontext.c"
   "libc/regex.c"
+  "libc/getopt.c"
   "libc/glob.c"
   "libc/printf.c"
   "libc/printf_common.c"
@@ -3049,6 +3077,7 @@ libc_srcs=(
   "libc/stdlib_extra.c"
   "libc/stacktrace.c"
   "libc/syscall.c"
+  "libc/freopen.c"
   "libc/tmpfile.c"
   "libc/threads.c"
   "libc/guest_heap.c"
@@ -3266,6 +3295,7 @@ libc_srcs=(
   "libc/memstream.c"
   "libc/posix_events.c"
   "libc/regex.c"
+  "libc/getopt.c"
   "libc/glob.c"
   "libc/printf.c"
   "libc/printf_common.c"
@@ -3309,6 +3339,7 @@ libc_srcs=(
   "libc/stdlib_extra.c"
   "libc/stacktrace.c"
   "libc/syscall.c"
+  "libc/freopen.c"
   "libc/tmpfile.c"
   "libc/ungetc.c"
   "libc/acos.c"
@@ -3847,6 +3878,7 @@ libc_srcs=(
   "libc/memstream.c"
   "libc/posix_events.c"
   "libc/regex.c"
+  "libc/getopt.c"
   "libc/glob.c"
   "libc/printf.c"
   "libc/printf_common.c"
@@ -3890,6 +3922,7 @@ libc_srcs=(
   "libc/stdlib_extra.c"
   "libc/stacktrace.c"
   "libc/syscall.c"
+  "libc/freopen.c"
   "libc/tmpfile.c"
   "libc/threads.c"
   "libc/guest_heap.c"
@@ -7204,6 +7237,7 @@ sh_test(
     args = ["$(rootpath :davecc)"],
     data = [
         ":davecc",
+        ":libc_headers",
     ],
 )
 
@@ -7277,9 +7311,16 @@ sh_test(
 sh_test(
     name = "cxx_hotspot_frontend_test",
     srcs = ["tests/cxx_hotspot_frontend_test.sh"],
-    args = ["$(rootpath :davecc)"],
+    args = [
+        "$(rootpath :davecc)",
+        "$(rootpath :aarch64)",
+        "$(rootpath :libc_aarch64)",
+    ],
     data = [
+        ":aarch64",
         ":davecc",
+        ":libc_aarch64",
+        ":libc_headers",
     ],
 )
 

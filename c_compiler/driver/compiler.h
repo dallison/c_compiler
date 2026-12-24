@@ -279,6 +279,9 @@ typedef struct {
   int long_double_format;  // kLongDoubleFormat*
   int wchar_size;
   int stack_alignment;      // Power of 2 stack alignment.
+  // The back end lowers IR_OP(frameaddr): the frame pointer addresses the
+  // caller's frame pointer, with the return address in the next word.
+  bool has_frame_record;
   bool plain_char_is_signed;
   CodePreference code_preference;
   bool call_return_fixed_reg;   // Is the value of a call in a fixed register?
@@ -523,6 +526,9 @@ typedef struct Compiler {
   // template has no definition yet (Symbol*, not owned); a later out-of-class
   // `template <class T> T C<T>::m = ...;` instantiates them.
   Vector cxx_undefined_template_static_members;
+  // Referenced function template specializations whose pattern had no body
+  // at first use. Borrowed from the template's instantiation cache.
+  Vector cxx_undefined_function_instances;
 
   // Namespace-scope C++ objects that need dynamic construction/destruction.
   // Elements are Symbol* owned by the normal symbol tables.
@@ -533,9 +539,8 @@ typedef struct Compiler {
   // the object needs only its destructor registered at that point.
   Vector cxx_global_constructor_calls;
   Vector cxx_global_constructor_objects;  // Symbol* parallel to constructor_calls.
-  // Per-thread C++ thread_local construction/destruction (not process-global).
-  Vector cxx_thread_constructor_calls;  // ASTNode*, owned by synthetic init body.
-  Vector cxx_thread_destructor_calls;   // ASTNode*, owned by synthetic fini body.
+  // Namespace-scope CXXThreadObject* entries in declaration order.
+  Vector cxx_thread_objects;
   Vector cxx_tls_block_dtor_thunks;  // CXXTlsBlockDtorThunk* entries.
   // VariableDeclarationASTNode* for guards cloned with a function template.
   Vector pending_cloned_tls_guards;

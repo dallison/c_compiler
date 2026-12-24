@@ -11,6 +11,10 @@ typedef struct MacroExpansion {
   SourceLocation definition;
   SourceLocation invocation;
   struct MacroExpansion* parent;
+  // The nearest enclosing expansion that this one is still a rescan of, whose
+  // macro its tokens may therefore not name.  This is `parent` unless the
+  // invocation took arguments from after the end of `parent`.
+  struct MacroExpansion* rescanned_in;
   // The file and line last recorded for this expansion's tokens.
   int remembered_fileno;
   int remembered_lineno;

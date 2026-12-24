@@ -238,7 +238,12 @@ static bool ExpressionIdentifierNeedsTemplateIdParser(Syntax* syntax) {
           }
         } else if (at_top) {
           if (token == TOK(less)) {
-            if (depth == 0 ||
+            // `<` after a named cast opens its type-id; after any other
+            // expression it is less-than.
+            if (depth == 0 || prev_token == TOK(static_cast) ||
+                prev_token == TOK(const_cast) ||
+                prev_token == TOK(dynamic_cast) ||
+                prev_token == TOK(reinterpret_cast) ||
                 (prev_token == TOK(identifier) &&
                  NestedAngleIdentifierMayNameTemplate(
                      syntax, &prev_ident, prev_after_coloncolon,
@@ -309,7 +314,7 @@ static bool TypeNamesOtherSpecializationOfEnclosingClass(Syntax* syntax,
       TypeIsFunction(compiler->current_function)) {
     scope = compiler->current_function->info.function.cxx_member_owner;
   }
-  for (; scope != NULL; scope = scope->lexical_parent) {
+  for (; scope != NULL; scope = StructScopeParent(scope)) {
     if (scope == type->info.struct_info ||
         (scope->tag_symbol != NULL &&
          type->template_origin == scope->tag_symbol)) {
@@ -490,7 +495,7 @@ static Struct* FindEnclosingClassByName(Syntax* syntax, String* name) {
       TypeIsFunction(compiler->current_function)) {
     scope = compiler->current_function->info.function.cxx_member_owner;
   }
-  for (; scope != NULL; scope = scope->lexical_parent) {
+  for (; scope != NULL; scope = StructScopeParent(scope)) {
     if (CurrentClassNameMatchesTypeName(scope, name)) {
       return scope;
     }
@@ -549,6 +554,11 @@ static ASTNode* BuildDependentCurrentInstantiationMember(
 static bool TemplateArgumentListIsDependent(Vector* args) {
   if (args == NULL) {
     return false;
+  }
+  // The injected-class-name of a class template is dependent although it
+  // mentions no parameter: `Trait<Field>::value` in a member of `Field<T>`.
+  if (TemplateArgumentsNameClassTemplatePattern(args)) {
+    return true;
   }
   for (size_t i = 0; i < args->length; i++) {
     TemplateArgument* a = args->value.p[i];

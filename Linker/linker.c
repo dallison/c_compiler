@@ -2292,6 +2292,11 @@ void LinkerLinkAllFiles(Linker* linker) {
   // symbols, so collect their GOT and PLT relocations afterward.  A static
   // link needs this too: position-independent code reads variable addresses
   // out of the GOT whether or not there is a loader to relocate them.
+  // Symbols the version script hides must be hidden before this decides which
+  // calls need a PLT slot.
+  if (!linker->fully_static) {
+    LinkerApplyVersionScript(linker);
+  }
   DynamicLinkerGatherDynamicRelocations(linker);
   bool static_got = DynamicLinkerNeedsStaticGOT(linker);
 
@@ -2341,6 +2346,7 @@ void LinkerLinkAllFiles(Linker* linker) {
     InventExceptionTableBounds(linker);
     InventARMExidxBounds(linker);
     LinkerInventArrayBoundsSymbols(linker);
+    // Again, for the boundary symbols just added.
     LinkerApplyVersionScript(linker);
     DynamicLinkerCreateDynamicLinkerGroups(linker);
   } else if (static_got) {
@@ -2464,6 +2470,17 @@ void LinkerLinkAllFiles(Linker* linker) {
     uint64_t data_end = SegmentEndAddress(&linker->data_segment);
     uint64_t tls_image_span = LinkerTLSImageSpan(linker, data_end);
     if (tls_image_span != 0) {
+      linker->tls_image_address = data_end;
+      for (size_t i = 0; i < linker->tls_segment.sections.length; i++) {
+        SectionGroup* group = linker->tls_segment.sections.value.p[i];
+        if (group->type != SHT(nobits)) {
+          uint64_t align =
+              group->alignment > 1 ? (uint64_t)group->alignment : 1;
+          linker->tls_image_address =
+              ((data_end + align - 1) & ~(align - 1)) - group->address;
+          break;
+        }
+      }
       SetSegmentEndAddress(&linker->data_segment, data_end + tls_image_span);
     }
   }
@@ -2516,6 +2533,9 @@ void LinkerLinkAllFiles(Linker* linker) {
     DynamicLinkerFixupGOT(linker);
     DynamicLinkerResolveDataGOT(linker);
     DynamicLinkerFixupPLT(linker);
+    // PLT entries use .dynsym indexes, already assigned by PackDynamicNames.
+    // Diagnose missing entries before the caller opens the output file.
+    DynamicLinkerBuildPLTRelocations(linker);
   } else if (static_got) {
     // No loader will relocate these slots, so give them their final values.
     DynamicLinkerDefineStaticGOTSymbol(linker);
@@ -3554,7 +3574,6 @@ bool LinkerWriteOutput(Linker* linker, FILE* output) {
   // relocations.
   if (!linker->fully_static) {
     DynamicLinkerBuildDynamicRelocations(linker);
-    DynamicLinkerBuildPLTRelocations(linker);
   }
   
   // Now build the code and data segments in the ELF output file.
@@ -3726,7 +3745,10 @@ static void HideLocalVersionSymbols(void* entry, void* data) {
   Vector* locals = lists[1];
   for (size_t i = 0; i < bucket->length; i++) {
     LinkerSymbol* sym = bucket->value.p[i];
-    if (!sym->defined || sym->header == NULL || sym->name.length == 0) {
+    // Definitions supplied by a dependency are imports of this output.
+    // Applying local: * to those would discard the names needed by its PLT.
+    if (LinkerSymbolNeedsRuntimeLookup(sym) || sym->header == NULL ||
+        sym->name.length == 0) {
       continue;
     }
     if (VersionPatternListMatch(globals, sym->name.value)) {

@@ -58,7 +58,7 @@ typedef struct {
 } ConversionFormat;
 
 typedef struct {
-  char chars[32];
+  unsigned char bits[UCHAR_MAX / CHAR_BIT + 1];
   bool invert;
 } ScanSet;
 
@@ -476,7 +476,7 @@ STATIC bool ConvertDecimal(Getter get, Ungetter unget, int base, bool is_unsigne
     }
   }
 done:
-  if (!fmt->suppress) {
+  if (digits > 0 && !fmt->suppress) {
     WriteInt(v, is_unsigned, negative, overflow, ptr, fmt);
   }
   return digits > 0;
@@ -622,63 +622,33 @@ STATIC bool ReadString(Getter get, Ungetter unget, void* data, void* ptr, Conver
   return true;
 }
 
-// [ has been consumed.
+// '[' has been consumed. The format can be arbitrarily long, but the set
+// contains at most one bit per input byte.
 STATIC const char* ParseScanSet(const char* p, ScanSet* set) {
-  int num_chars = 0;
-  char* s = set->chars;
-  if (*p == '^') {
-    set->invert = true;
+  memset(set->bits, 0, sizeof(set->bits));
+  set->invert = *p == '^';
+  if (set->invert) {
     p++;
   }
-  while (*p != '\0') {
-    if (*p == ']') {
-      if (num_chars == 0) {
-        // An empty scanset with with ] is ] itself.
-        *s++ = ']';
-        p++;
-        num_chars++;
-      } else {
-        p++;
-        break;
-      }
+  const char* start = p;
+  while (*p != '\0' && (*p != ']' || p == start)) {
+    unsigned first = (unsigned char)*p++;
+    unsigned last = first;
+    if (*p == '-' && p[1] != '\0' && p[1] != ']' &&
+        (unsigned char)p[1] >= first) {
+      last = (unsigned char)p[1];
+      p += 2;
     }
-    *s++ = *p++;
-    num_chars++;
+    for (unsigned c = first; c <= last; ++c) {
+      set->bits[c / CHAR_BIT] |= 1u << (c % CHAR_BIT);
+    }
   }
-  *s++ = '\0';
-  return p;
+  return *p == ']' ? p + 1 : p;
 }
 
-STATIC bool InScanSet(char ch, ScanSet* set) {
-  char* p = set->chars;
-  bool in_set = false;
-  while (*p != '\0') {
-    if (ch == *p) {
-      // Char is in scan set directly.
-      in_set = true;
-      break;
-    } else {
-      if (p[1] == '-') {
-        // Range?
-        char start = *p;
-        char end = p[2];
-        for (char c = start; c != end + 1; c++) {
-          if (c == ch) {
-            in_set = true;
-            break;
-          }
-        }
-        if (in_set) {
-          break;
-        }
-      }
-    }
-    p++;
-  }
-  if (set->invert) {
-    return !in_set;
-  }
-  return in_set;
+STATIC bool InScanSet(unsigned char ch, const ScanSet* set) {
+  bool member = (set->bits[ch / CHAR_BIT] & (1u << (ch % CHAR_BIT))) != 0;
+  return member != set->invert;
 }
 
 STATIC bool ReadScanSet(Getter get, Ungetter unget, void* data, void* ptr, ScanSet* set, ConversionFormat* fmt) {
@@ -836,12 +806,14 @@ typedef struct {
   Ungetter unget;
   void* data;
   int count;
+  bool eof;
 } CountingInput;
 
 STATIC int CountingGet(void* data) {
   CountingInput* input = data;
   int ch = input->get(input->data);
-  if (ch != EOF) {
+  input->eof = ch == EOF;
+  if (!input->eof) {
     input->count++;
   }
   return ch;
@@ -854,13 +826,13 @@ STATIC void CountingUnget(char ch, void* data) {
 }
 
 STATIC int Scanf(Getter get, Ungetter unget, void* data, const char* format, va_list ap) {
-  CountingInput input = {get, unget, data, 0};
+  CountingInput input = {get, unget, data, 0, false};
   get = CountingGet;
   unget = CountingUnget;
   data = &input;
   const char* p = format;
   int num_items = 0;
-  bool input_error = false;
+  bool converted = false;
   while (*p != '\0') {
     if (*p == '%') {
       // Conversion.
@@ -873,45 +845,42 @@ STATIC int Scanf(Getter get, Ungetter unget, void* data, const char* format, va_
         goto done;
       }
       void *ptr = NULL;
-      if (!fmt.suppress) {
+      char conversion = *p;
+      if (!fmt.suppress && conversion != '%') {
         ptr = va_arg(ap, void*);
       }
       if (*p != '[' && *p != 'c' && *p != 'n') {
         SkipInputWhiteSpace(get, unget, data);
       }
-      char ch;
+      int ch;
       switch (*p) {
         case '%':
           // %% is a %.
           ch = get(data);
           if (ch == EOF) {
-            input_error = true;
             goto done;
           }
           if (ch != '%') {
             unget(ch, data);
             goto done;
           }
+          p++;
           break;
         case 'd':
         case 'u':
           // %d is decimal base 10.
           if (!ConvertDecimal(get, unget, 10, *p == 'u', data, ptr,
                               &fmt)) {
-            input_error = true;
             goto done;
           }
-          num_items++;
           p++;
           break;
         case 'i':
           // %d is decimal with undetermined base.
           if (!ConvertDecimal(get, unget, 0, false, data, ptr,
                              &fmt)) {
-            input_error = true;
             goto done;
           }
-          num_items++;
           p++;
           break;
         case 'o':
@@ -919,10 +888,8 @@ STATIC int Scanf(Getter get, Ungetter unget, void* data, const char* format, va_
           // Octal.
           if (!ConvertDecimal(get, unget, 8, true, data, ptr,
                              &fmt)) {
-            input_error = true;
             goto done;
           }
-          num_items++;
           p++;
          break;
         case 'x':
@@ -930,48 +897,40 @@ STATIC int Scanf(Getter get, Ungetter unget, void* data, const char* format, va_
           // Hex.
           if (!ConvertDecimal(get, unget, 16, true, data, ptr,
                              &fmt)) {
-            input_error = true;
             goto done;
           }
-          num_items++;
           p++;
          break;
         case 'b':
           // Binary, with an optional 0b or 0B prefix.
           if (!ConvertDecimal(get, unget, 2, true, data, ptr, &fmt)) {
-            input_error = true;
             goto done;
           }
-          num_items++;
           p++;
           break;
         case 's':
           if (!ReadString(get, unget, data, ptr, &fmt)) {
-            input_error = true;
             goto done;
           }
-          num_items++;
           p++;
           break;
         case 'c':
           if (!ReadChars(get, unget, data, ptr, &fmt)) {
-            input_error = true;
             goto done;
           }
-          num_items++;
           p++;
           break;
         case 'p':
           if (!ReadPointer(get, unget, data, ptr, &fmt)) {
-            input_error = true;
             goto done;
           }
-          num_items++;
           p++;
           break;
         case 'n':
           // Number of input characters consumed so far.
-          WriteInt((unsigned long long)input.count, false, false, false, ptr, &fmt);
+          if (!fmt.suppress) {
+            WriteInt((unsigned long long)input.count, false, false, false, ptr, &fmt);
+          }
           p++;
          break;
         case '[': {
@@ -979,10 +938,8 @@ STATIC int Scanf(Getter get, Ungetter unget, void* data, const char* format, va_
           ScanSet set;
           p = ParseScanSet(p, &set);
           if (!ReadScanSet(get, unget, data, ptr, &set, &fmt)) {
-            input_error = true;
             goto done;
           }
-          num_items++;
           break;
         }
         case 'a':
@@ -994,34 +951,37 @@ STATIC int Scanf(Getter get, Ungetter unget, void* data, const char* format, va_
         case 'F':
         case 'G':
           if (!ReadDouble(get, unget, data, ptr, &fmt)) {
-            input_error = true;
             goto done;
           }
-          num_items++;
           p++;
           break;
-          
-       default:
-          break;
+
+        default:
+          goto done;
+      }
+      converted = true;
+      if (!fmt.suppress && conversion != 'n' && conversion != '%') {
+        num_items++;
       }
     } else {
       // Single char
       // TODO: multibyte
-      if (isspace(*p)) {
-        while (isspace(*p)) {
+      if (isspace((unsigned char)*p)) {
+        while (isspace((unsigned char)*p)) {
           // Skip all whitespace directives.
           p++;
         }
         // Read sequence of white space chars, stopping at EOF or first
         // non-whitespace.
         SkipInputWhiteSpace(get, unget, data);
+        // Whitespace directives succeed even at end of input.
+        input.eof = false;
       } else {
-        int ch= get(data);
+        int ch = get(data);
         if (ch == EOF) {
-          input_error = true;
           break;
         }
-        if (ch != *p) {
+        if (ch != (unsigned char)*p) {
           unget(ch, data);
           goto done;
         }
@@ -1031,7 +991,7 @@ STATIC int Scanf(Getter get, Ungetter unget, void* data, const char* format, va_
   }
 done:
   // Returns EOF if input error occurs before any conversion.
-  if (input_error && num_items == 0) {
+  if (input.eof && !converted) {
     return EOF;
   }
   return num_items;
@@ -1044,7 +1004,7 @@ STATIC int FILEGet(void* data) {
 
 STATIC void FILEUnget(char ch, void* data) {
   FILE* fp = data;
-  ungetc((int)ch, fp);
+  ungetc((unsigned char)ch, fp);
 }
 
 typedef struct {
@@ -1054,7 +1014,7 @@ typedef struct {
 // Reader function to read from a string pointer.
 STATIC int StringGet(void* data) {
   StringData* str = data;
-  return *str->p++;
+  return *str->p == '\0' ? EOF : (unsigned char)*str->p++;
 }
 
 STATIC void StringUnget(char ch, void* data) {

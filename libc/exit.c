@@ -10,6 +10,10 @@
 #include <syscall.h>
 #include <stdlib.h>
 #include <stdio.h>
+#include <stdint.h>
+#if defined(__DAVECC_DAVEOS__)
+#include <davecc_rtld.h>
+#endif
 
 typedef struct ExitFunction {
   struct ExitFunction* next;
@@ -24,6 +28,8 @@ typedef struct ExitFunction {
 
 static ExitFunction* __davecc_exit_functions;
 static ExitFunction* __davecc_quick_exit_functions;
+static ExitFunction* pending_exit;
+static ExitFunction* pending_quick_exit;
 static unsigned char __davecc_exit_lock;
 
 #if defined(__DAVECC_HAS_ATEXIT_LOCK__)
@@ -136,31 +142,37 @@ int __davecc_cxa_atexit(void* destructor, void* object, unsigned long count,
   return 0;
 }
 
-static ExitFunction* DetachExitFunctions(void* dso) {
+/* Keep a batch visible to nested dlclose, but run registrations made during
+ * that batch only after its original callbacks (the DaveCC exit order). */
+static ExitFunction* TakeExitFunction(ExitFunction** pending,
+                                      ExitFunction** registered, void* dso) {
   __davecc_atexit_lock(&__davecc_exit_lock);
-  if (dso == NULL) {
-    ExitFunction* entries = __davecc_exit_functions;
-    __davecc_exit_functions = NULL;
-    __davecc_atexit_unlock(&__davecc_exit_lock);
-    return entries;
+  while (*pending != NULL && dso != NULL && (*pending)->dso != dso) {
+    pending = &(*pending)->next;
   }
-
-  ExitFunction* entries = NULL;
-  ExitFunction** entries_tail = &entries;
-  ExitFunction** link = &__davecc_exit_functions;
-  while (*link != NULL) {
-    ExitFunction* entry = *link;
-    if (entry->dso == dso) {
-      *link = entry->next;
-      entry->next = NULL;
-      *entries_tail = entry;
-      entries_tail = &entry->next;
-    } else {
-      link = &entry->next;
+  if (*pending == NULL && dso == NULL) {
+    *pending = *registered;
+    *registered = NULL;
+  } else if (*pending == NULL) {
+    ExitFunction** tail = pending;
+    while (*registered != NULL) {
+      ExitFunction* entry = *registered;
+      if (entry->dso == dso) {
+        *registered = entry->next;
+        entry->next = NULL;
+        *tail = entry;
+        tail = &entry->next;
+      } else {
+        registered = &entry->next;
+      }
     }
   }
+  ExitFunction* entry = *pending;
+  if (entry != NULL) {
+    *pending = entry->next;
+  }
   __davecc_atexit_unlock(&__davecc_exit_lock);
-  return entries;
+  return entry;
 }
 
 static void InvokeExitFunction(ExitFunction* entry) {
@@ -173,15 +185,69 @@ static void InvokeExitFunction(ExitFunction* entry) {
 }
 
 void __cxa_finalize(void* dso) {
-  ExitFunction* entries;
-  while ((entries = DetachExitFunctions(dso)) != NULL) {
-    while (entries != NULL) {
-      ExitFunction* entry = entries;
-      entries = entry->next;
+  ExitFunction* entry;
+  while ((entry = TakeExitFunction(&pending_exit, &__davecc_exit_functions,
+                                   dso)) != NULL) {
+    InvokeExitFunction(entry);
+  }
+}
+
+#if defined(__DAVECC_DAVEOS__)
+void __davecc_exit_fork_prepare(void) {
+  __davecc_atexit_lock(&__davecc_exit_lock);
+}
+
+void __davecc_exit_fork_done(void) {
+  __davecc_atexit_unlock(&__davecc_exit_lock);
+}
+
+static int ExitFunctionInRange(const ExitFunction* entry, uintptr_t start,
+                               uintptr_t end) {
+  uintptr_t owner = (uintptr_t)entry->dso;
+  if (owner >= start && owner < end) {
+    return 1;
+  }
+  if (entry->has_argument && entry->function.cxx == RunCXXDestructors) {
+    /* The object belongs to the unloading image even when a dependency
+     * supplies its destructor. */
+    owner = (uintptr_t)((const CXXDestructorContext*)entry->argument)->object;
+  } else {
+    owner = entry->has_argument ? (uintptr_t)entry->function.cxx
+                                : (uintptr_t)entry->function.plain;
+  }
+  return owner >= start && owner < end;
+}
+
+void __davecc_finalize_range(uintptr_t start, uintptr_t end) {
+  ExitFunction** lists[] = {&pending_exit, &__davecc_exit_functions,
+                            &pending_quick_exit, &__davecc_quick_exit_functions};
+  for (;;) {
+    ExitFunction* entry = NULL;
+    size_t i;
+    __davecc_atexit_lock(&__davecc_exit_lock);
+    for (i = 0; i < sizeof(lists) / sizeof(lists[0]); ++i) {
+      ExitFunction** link = lists[i];
+      while (*link != NULL && !ExitFunctionInRange(*link, start, end)) {
+        link = &(*link)->next;
+      }
+      entry = *link;
+      if (entry != NULL) {
+        *link = entry->next;
+        break;
+      }
+    }
+    __davecc_atexit_unlock(&__davecc_exit_lock);
+    if (entry == NULL) {
+      return;
+    }
+    if (i < 2) {
       InvokeExitFunction(entry);
+    } else {
+      free(entry); /* quick-exit callbacks never run on normal unload */
     }
   }
 }
+#endif
 
 #if !defined(__DAVECC_HAS_ATEXIT_LOCK__)
 void __davecc_finalize(void) {
@@ -189,30 +255,23 @@ void __davecc_finalize(void) {
 }
 #endif
 
-// If atexit is called from an atexit func it must be called after all
-// currently registered atexit funcs.
 void exit(int status) {
+#if defined(__DAVECC_DAVEOS__)
+  if (__davecc_rtld != NULL) __davecc_rtld->begin_exit();
+#endif
   __davecc_run_fini();
   syscall(SYS_EXIT_CLEAN, status);
   _Exit(status);
 }
 
 void quick_exit(int status) {
-  ExitFunction* entries;
-  for (;;) {
-    __davecc_atexit_lock(&__davecc_exit_lock);
-    entries = __davecc_quick_exit_functions;
-    __davecc_quick_exit_functions = NULL;
-    __davecc_atexit_unlock(&__davecc_exit_lock);
-    if (entries == NULL) {
-      break;
-    }
-    while (entries != NULL) {
-      ExitFunction* entry = entries;
-      entries = entry->next;
-      entry->function.plain();
-      free(entry);
-    }
+#if defined(__DAVECC_DAVEOS__)
+  if (__davecc_rtld != NULL) __davecc_rtld->begin_exit();
+#endif
+  ExitFunction* entry;
+  while ((entry = TakeExitFunction(&pending_quick_exit,
+                                   &__davecc_quick_exit_functions, NULL)) != NULL) {
+    InvokeExitFunction(entry);
   }
   _Exit(status);
 }

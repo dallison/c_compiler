@@ -2782,9 +2782,11 @@ static ASTNode* AnalyzeComparisonOperatorFinishScalarComparison(
       ASTNodeReplaceChild((ASTNode*)node, child, address, false);
       operand = child == 0 ? node->left : node->right;
     }
-    /* Array-to-pointer decay so `"" != nullptr` compares pointers. */
+    // `"" != nullptr`: the null pointer converts to the decayed array's type.
+    // Two arrays, or an array and a pointer, are compared by address below.
+    ASTNode* other = child == 0 ? node->right : node->left;
     if (operand != NULL && TypeIsArray(operand->type) &&
-        operand->type->next != NULL) {
+        operand->type->next != NULL && IsNullPointer(other)) {
       TypeRecord* ptr =
           NewPointerTo(kQualPlain, TypeRecordCopy(operand->type->next));
       operand->flags |= kASTNeedAddress;

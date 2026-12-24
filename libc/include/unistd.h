@@ -802,6 +802,9 @@ extern int    killpg(pid_t pgrp, int sig);
 extern long   pathconf(const char *path, int name);
 extern long   fpathconf(int fd, int name);
 extern int    lockf(int fd, int cmd, off_t len);
+#if defined(__DAVECC_DAVEOS__)
+extern int    lockf64(int fd, int cmd, long len);
+#endif
 extern int    getresuid(uid_t *ruid, uid_t *euid, uid_t *suid);
 extern int    getresgid(gid_t *rgid, gid_t *egid, gid_t *sgid);
 extern int    sethostname(const char *name, size_t len);
@@ -841,6 +844,10 @@ extern size_t confstr(int name, char *buf, size_t len);
 #define _PC_FILESIZEBITS 13
 #endif
 extern char **environ;
+
+extern char *optarg;
+extern int optind, opterr, optopt;
+int getopt(int argc, char *const argv[], const char *optstring);
 extern int    gethostname(char *name, size_t size);
 extern char * getpass(const char *prompt);
 

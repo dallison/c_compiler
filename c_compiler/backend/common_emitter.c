@@ -994,6 +994,21 @@ void EmitAssemblyPreambleToModule(struct Compiler* compiler,
                    SHF(alloc) | SHF(execinstr), compiler->alignment);
 }
 
+void EmitToplevelAssemblyToModule(struct Compiler* compiler,
+                                  AsmModule* module) {
+  for (size_t i = 0; i < compiler->toplevel_asm.length; i++) {
+    String* text = compiler->toplevel_asm.value.p[i];
+    if (text->length != 0) {
+      AsmModuleText(module, "toplevel_asm", text->value, text->length);
+    }
+  }
+  if (compiler->toplevel_asm.length != 0) {
+    // The assembly may have left another section current.
+    AsmModuleSection(module, ".text", SHT(progbits),
+                     SHF(alloc) | SHF(execinstr), compiler->alignment);
+  }
+}
+
 static AssemblerSymbolBinding ModuleBinding(bool is_global, bool is_weak) {
   if (is_weak) {
     return SYM_BIND(weak);

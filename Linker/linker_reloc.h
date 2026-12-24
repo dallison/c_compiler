@@ -40,6 +40,8 @@ typedef struct Relocation {
   // only kind this linker used to emit for data, is a relative one: the whole
   // link-time value goes in the entry and the loader just rebases it.
   bool resolve_by_symbol;
+  // The slot holds a variable's offset in this module's TLS block.
+  bool is_tls_offset;
 } Relocation;
 
 Relocation* NewRelocation(const char* symbol_name,

@@ -943,14 +943,16 @@ static void ApplyFreeFunctionEqualScoreTie(Symbol* effective, Symbol** best,
   }
 }
 
-/* Compares template candidates per argument instead of by the aggregate numeric
- * score. A by-value exact match and a direct reference binding are both exact
+/* Compares candidates per argument instead of by the aggregate numeric score.
+ * A by-value exact match and a direct reference binding are both exact
  * conversion sequences; the score's internal +5 value marker must not prevent
- * template partial ordering from selecting a fixed overload over `Args&&...`. */
+ * template partial ordering from selecting a fixed overload over `Args&&...`,
+ * nor a non-template `f(const char*, const P&)` from beating a template
+ * `f(const T&, const P&)`. */
 static bool FunctionTemplateConversionSequencesTie(
     Symbol* left, Symbol* right, VectorASTNode* call) {
-  if (!SymbolIsTemplateFunction(left) || !SymbolIsTemplateFunction(right) ||
-      left->type == NULL || right->type == NULL ||
+  if (left == NULL || right == NULL || left->type == NULL ||
+      right->type == NULL ||
       !TypeIsFunction(left->type) || !TypeIsFunction(right->type) ||
       call == NULL || call->children == NULL) {
     return false;
@@ -1625,6 +1627,97 @@ static bool ResolveMemberFunctionPointerNode(ASTNode* from, TypeRecord* to) {
   return true;
 }
 
+// The static member function that a class-member name used as a pointer to
+// function selects: `cmp` or `T::cmp`, spelled `this->cmp` once analyzed, and
+// `&T::cmp`.  The name was bound to the first overload declared, which may be a
+// non-static one.  Stores the member-access node in `*access`.
+static StructMember* SelectStaticMemberFunctionForTarget(
+    ASTNode* from, TypeRecord* target_fn, StructMemberASTNode** access) {
+  ASTNode* node = from;
+  if (node != NULL &&
+      (node->op == AST_OP(member_ptr) || node->op == AST_OP(address))) {
+    node = ((UnaryASTNode*)node)->sub;
+  }
+  if (node != NULL && (node->op == AST_OP(arrow) || node->op == AST_OP(dot))) {
+    node = ((BinaryASTNode*)node)->right;
+  }
+  if (node == NULL || node->op != AST_OP(structmember)) {
+    return NULL;
+  }
+  StructMemberASTNode* member_node = (StructMemberASTNode*)node;
+  StructMember* current = member_node->member;
+  if (current == NULL || !current->is_member_function ||
+      current->symbol == NULL || current->symbol->type == NULL ||
+      !TypeIsFunction(current->symbol->type) ||
+      current->symbol->type->info.function.cxx_member_owner == NULL) {
+    return NULL;
+  }
+  StructMember* match = NULL;
+  for (StructMember* cand = FindStructMember(
+           current->symbol->type->info.function.cxx_member_owner,
+           &current->symbol->name);
+       cand != NULL; cand = cand->overload_next) {
+    if (!cand->is_static || !cand->is_member_function ||
+        cand->symbol == NULL || cand->symbol->type == NULL ||
+        cand->symbol->flags.is_template ||
+        !TypeEqualIgnoringQualifiers(cand->symbol->type, target_fn)) {
+      continue;
+    }
+    if (match != NULL && match != cand) {
+      return NULL;
+    }
+    match = cand;
+  }
+  *access = member_node;
+  return match;
+}
+
+// Read-only form of the resolution above, for overload ranking.
+bool CXXNamesStaticMemberFunctionForTarget(ASTNode* from,
+                                           TypeRecord* target_fn) {
+  StructMemberASTNode* access = NULL;
+  return SelectStaticMemberFunctionForTarget(from, target_fn, &access) != NULL;
+}
+
+static bool ResolveStaticMemberFunctionNode(ASTNode* from,
+                                            TypeRecord* target_fn) {
+  StructMemberASTNode* access = NULL;
+  StructMember* match =
+      SelectStaticMemberFunctionForTarget(from, target_fn, &access);
+  if (match == NULL || (match == access->member &&
+                        from->op != AST_OP(member_ptr))) {
+    return false;
+  }
+  match->symbol->flags.used = true;
+  TypeEnsureTemplateMemberFunctionDefinition(&compiler->syntax, match->symbol);
+  if (from->op == AST_OP(member_ptr)) {
+    // `&T::cmp` was typed as a pointer to member for the non-static overload.
+    ASTNode* function =
+        NewIdentifierASTNode(match->symbol, from->location);
+    ASTNodeReplaceChild(from, ((UnaryASTNode*)from)->sub->child_id, function,
+                        true);
+    SetNeedAddress(function);
+    function->flags |= kASTAnalyzed;
+    from->op = AST_OP(address);
+  } else {
+    access->member = match;
+    access->access = match->access;
+    ASTNodeSetType((ASTNode*)access, match->symbol->type);
+    for (ASTNode* node = access->base.parent; node != NULL && node != from;
+         node = node->parent) {
+      ASTNodeSetType(node, match->symbol->type);
+    }
+  }
+  if (from->op == AST_OP(address)) {
+    TypeRecord* pointer = NewPointerTypeRecord(kQualPlain);
+    TypeRecordChain(pointer, match->symbol->type);
+    ASTNodeSetType(from, pointer);
+  } else {
+    ASTNodeSetType(from, match->symbol->type);
+  }
+  return true;
+}
+
 bool CXXTryResolveFunctionAddressNode(ASTNode* from, TypeRecord* to) {
   if (!CompilerIsCXX() || from == NULL || to == NULL) {
     return false;
@@ -1644,6 +1737,9 @@ bool CXXTryResolveFunctionAddressNode(ASTNode* from, TypeRecord* to) {
     target_fn = to;
   } else {
     return false;
+  }
+  if (ResolveStaticMemberFunctionNode(from, target_fn)) {
+    return true;
   }
   // `&InvokeObject<F&, R, Args...>` is an address node whose operand names the
   // overload set.  The operand is analyzed before the destination type is
@@ -2689,11 +2785,11 @@ static void ApplyMemberTemplateEqualScoreTie(StructMember* effective,
   }
 }
 
+/* See FunctionTemplateConversionSequencesTie. */
 static bool MemberTemplateConversionSequencesTie(
     StructMember* left, StructMember* right, VectorASTNode* call) {
-  if (left == NULL || right == NULL ||
-      !SymbolIsTemplateFunction(left->symbol) ||
-      !SymbolIsTemplateFunction(right->symbol) ||
+  if (left == NULL || right == NULL || left->symbol == NULL ||
+      right->symbol == NULL ||
       left->symbol->type == NULL || right->symbol->type == NULL ||
       !TypeIsFunction(left->symbol->type) ||
       !TypeIsFunction(right->symbol->type) || call == NULL ||

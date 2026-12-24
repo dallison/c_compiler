@@ -643,8 +643,8 @@ static bool PrepareRelocs(AsmObject* object, MachOObject* macho) {
     if (RelocUsesAddendPair(type)) {
       if (reloc->addend != 0) {
         if (reloc->addend < -0x800000 || reloc->addend > 0x7fffff) {
-          fprintf(stderr, "Mach-O: relocation addend %#x does not fit\n",
-                  reloc->addend);
+          fprintf(stderr, "Mach-O: relocation addend %#llx does not fit\n",
+                  (unsigned long long)reloc->addend);
           return false;
         }
         MachOReloc* addend = malloc(sizeof(*addend));

@@ -1566,17 +1566,19 @@ bool ConceptsFunctionTemplateConstraintsSatisfied(Symbol* templ,
       templ != NULL && templ->type != NULL
           ? templ->type->template_arguments
           : NULL;
-  if (definition != templ &&
+  // Without the enclosing arguments the definition's constraint cannot be
+  // checked; the member's own copy already has them substituted.
+  bool enclosing_args_known =
+      enclosing_count <= 0 ||
+      (enclosing_args != NULL &&
+       enclosing_args->length >= (size_t)enclosing_count);
+  if (definition != templ && enclosing_args_known &&
       ConceptsFunctionTemplateHasAssociatedConstraint(definition)) {
     if (enclosing_count <= 0) {
       return ConceptsConstraintSatisfied(
           FunctionExtraOf(&definition->type->info.function)
               ->associated_constraint,
           arguments);
-    }
-    if (enclosing_args == NULL ||
-        enclosing_args->length < (size_t)enclosing_count) {
-      return false;
     }
     Vector combined;
     VectorInit(&combined);

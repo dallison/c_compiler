@@ -201,13 +201,13 @@ static bool IsPrintable(TargetInstruction* inst) {
 // +------------------------------+
 // |      saved frame pointer     |
 // +------------------------------+  <-- established x29
-// |                              |
-// |      saved varargs regs      |
-// |                              |
-// +------------------------------+ }-+ <-- effective x29 for varargs functions
+// |          header pad          |
+// +------------------------------+ }-+
 // |                              |   | Arguments passed in registers
 // |       saved args             |   | that are not assigned to registers
 // |                              |   | in the procedure
+// +------------------------------+ }-+
+// |      saved varargs regs      |   | VR (16-byte slots) above GP
 // +------------------------------+ }-+
 // |                              |   | emitter->g->base.stack_frame_size
 // |       local variables        |   | bytes long->base.  All local variables
@@ -222,41 +222,11 @@ static bool IsPrintable(TargetInstruction* inst) {
 // |                              |   |
 // +------------------------------+  <-- current sp
 //
-// For varargs procedures, all integer argument registers
-// other than those for declared arguments are saved into
-// the area above the saved return address and adjacent
-// to the previous sp.  This is to ensure a contiguous
-// address range for those arguments passed after the
-// last declared argument.
-//
 // All local variables are accessed as a negative offset from x29.
 //
 // Spilled register values are a negative offset from x29.
 // The only potentially large area is the space for
 // local variables.  The rest are small and bounded.
-
-// Size of the variadic register save area reserved immediately above the
-// frame pointer for a variadic function.  This follows AAPCS64: the unnamed
-// general-purpose argument registers (x_named..x7) form the GP save area and
-// the unnamed SIMD/FP registers (d_named..d7) form the VR save area, with each
-// VR slot occupying 16 bytes.  va_start records pointers/offsets into these two
-// regions (plus the on-stack overflow area) in the va_list structure.
-static int VarargsGpSaveSize(AARCH64Emitter* emitter) {
-  int n = AARCH64_NUM_INT_ARGS - emitter->g->num_int_arg_regs;
-  return n > 0 ? n * 8 : 0;
-}
-
-static int VarargsVrSaveSize(AARCH64Emitter* emitter) {
-  int n = AARCH64_NUM_FP_ARGS - emitter->g->num_fp_arg_regs;
-  return n > 0 ? n * 16 : 0;
-}
-
-static int VarargsSaveAreaSize(AARCH64Emitter* emitter) {
-  if (!emitter->g->base.varargs || AARCH64UsesDarwinVariadicABI()) {
-    return 0;
-  }
-  return VarargsGpSaveSize(emitter) + VarargsVrSaveSize(emitter);
-}
 
 static bool NeedsFrameHeaderPad(AARCH64Emitter* emitter) {
   return emitter->g->base.varargs ||
@@ -276,9 +246,6 @@ static int StackFrameSize(AARCH64Emitter* emitter) {
       emitter->g->base.stack_frame_size +
       (NeedsFrameHeaderPad(emitter) ? AARCH64_STACK_FRAME_HEADER_SIZE : 0);
 
-  // Reserve the AAPCS64 variadic register save area (GP + VR) above the frame
-  // pointer for a variadic function.
-  stack_frame_size += VarargsSaveAreaSize(emitter);
   // A non-leaf procedure saves register variables on the stack as these
   // will be in saved registers.
   // if (!is_leaf) {
@@ -430,8 +397,6 @@ static void SaveRegisters(AARCH64Emitter* emitter, FILE* fp) {
 
   bool is_leaf = emitter->g->base.num_calls == 0 && OptLevel1() &&
           !emitter->g->not_leaf;
-  bool varargs = emitter->g->base.varargs;
-  int space_above_frame_pointer = VarargsSaveAreaSize(emitter);
   if (is_leaf) {
     fprintf(fp, "\t// Leaf procedure, no stack frame generated\n");
   }
@@ -443,7 +408,7 @@ static void SaveRegisters(AARCH64Emitter* emitter, FILE* fp) {
   // Let's say that the stack_frame_size is 80 bytes.  This includes
   // 16 bytes for the saved x29 and x30.  There is one saved argument
   // register, 24 bytes of local variable space and 4 saved registers.
-  // Assume this not a varargs procedure so space_above_frame_pointer is zero.
+  // Assume this is not a variadic procedure.
   //
   // The return address register (ra) is stored 8 bytes below the previous
   // stack pointer.  The stack pointer points to the top of the current
@@ -548,33 +513,17 @@ static void SaveRegisters(AARCH64Emitter* emitter, FILE* fp) {
     fprintf(fp, "\tstp x29, x30, [sp, #-16]!\n");
     fprintf(fp, ".Leh_%s_after_push:\n", emitter->g->base.function_name.value);
     fprintf(fp, "\tmov x29, sp\n");
-    if (!varargs || space_above_frame_pointer == 0) {
-      fprintf(fp, ".Leh_%s_after_leaq:\n", emitter->g->base.function_name.value);
-    }
+    fprintf(fp, ".Leh_%s_after_leaq:\n", emitter->g->base.function_name.value);
     DecrementStackPointer(emitter, stack_frame_size, fp);
 
-    if (varargs && space_above_frame_pointer > 0) {
-      // AAPCS64 variadic register save area.  StackFrameSize() reserved
-      // space_above_frame_pointer bytes immediately above the frame pointer for
-      // it, so lower x29 to expose that region (the saved x29/x30 record stays
-      // at the top of the frame and is restored from sp in the epilogue,
-      // independent of x29).  Layout, low to high address from the lowered x29:
-      //   [x29 .. x29+gp_size)            GP save area: x_named..x7
-      //   [x29+gp_size .. x29+gp+vr_size) VR save area: d_named..d7 (16B slots)
-      // va_start records __gr_top, __vr_top, their negative offsets and the
-      // on-stack overflow pointer (__stack = x29 + 16 + space_above) so that
-      // va_arg can walk the three regions independently.
-      int gp_size = VarargsGpSaveSize(emitter);
+    if (emitter->g->varargs_save_offset != 0) {
       fprintf(fp, "\t// varargs function: %d named int / %d named fp args\n",
               emitter->g->num_int_arg_regs, emitter->g->num_fp_arg_regs);
-      fprintf(fp, "\tsub x29, x29, #%d\n", space_above_frame_pointer);
-      fprintf(fp, ".Leh_%s_after_leaq:\n", emitter->g->base.function_name.value);
-      int offset = 0;
+      int offset = emitter->g->varargs_save_offset;
       for (int i = emitter->g->num_int_arg_regs; i < AARCH64_NUM_INT_ARGS; i++) {
         fprintf(fp, "\tstr x%d, [x29, #%d]\n", i, offset);
         offset += 8;
       }
-      offset = gp_size;
       for (int i = emitter->g->num_fp_arg_regs; i < AARCH64_NUM_FP_ARGS; i++) {
         fprintf(fp, "\tfstr d%d, [x29, #%d]\n", i, offset);
         offset += 16;
@@ -689,10 +638,8 @@ static void RestoreRegisters(AARCH64Emitter* emitter, FILE* fp) {
     // A VLA or over-aligned local may have moved sp below the fixed frame.
     // Reconstruct the frame bottom from x29 before reading saved registers or
     // applying the ordinary fixed-size epilogue.
-    int frame_adjustment =
-        stack_frame_size - VarargsSaveAreaSize(emitter);
     AddSubImmediate(emitter, "sp", "x29", /*add=*/false,
-                    frame_adjustment, NULL, fp);
+                    stack_frame_size, NULL, fp);
   }
 
   int offset = emitter->saved_reg_offset;
@@ -768,12 +715,7 @@ static void RestoreRegisters(AARCH64Emitter* emitter, FILE* fp) {
 }
 
 static void RestoreExceptionLandingState(AARCH64Emitter* emitter, FILE* fp) {
-  int stack_frame_size = StackFrameSize(emitter);
-  // x29 points at the saved x29/x30 pair. Varargs functions lower x29 by
-  // their register-save area after establishing the frame, so exclude that
-  // area when reconstructing the current sp from x29.
-  int frame_adjustment =
-      stack_frame_size - VarargsSaveAreaSize(emitter);
+  int frame_adjustment = StackFrameSize(emitter);
   if (frame_adjustment <= 4095) {
     fprintf(fp, "\tsub sp, x29, #%d\n", frame_adjustment);
   } else {
@@ -2342,8 +2284,6 @@ static void ProgramSaveRegisters(AARCH64Emitter* emitter,
   int stack_frame_size = StackFrameSize(emitter);
   bool is_leaf = emitter->g->base.num_calls == 0 && OptLevel1() &&
                  !emitter->g->not_leaf;
-  bool varargs = emitter->g->base.varargs;
-  int space_above_frame_pointer = VarargsSaveAreaSize(emitter);
   int int_regs[AARCH64_NUM_INT_REGS];
   size_t num_int_regs = SavedIntRegisters(emitter, int_regs);
   size_t num_fp_regs = BitSetCount(&emitter->regs->used_float_regs);
@@ -2388,7 +2328,7 @@ static void ProgramSaveRegisters(AARCH64Emitter* emitter,
         StringDestruct(&label);
       }
       ProgramMoveRegister(module, 29, 31, true, false);
-      if (!varargs || space_above_frame_pointer == 0) {
+      {
         String label = {0};
         ProgramNamedFunctionLabel(&label, ".Leh_", label_stem, "_after_leaq");
         AsmModuleLabel(module, label.value);
@@ -2396,23 +2336,14 @@ static void ProgramSaveRegisters(AARCH64Emitter* emitter,
       }
       ProgramAddSubImmediate(module, 31, 31, true, false, stack_frame_size);
     }
-    if (varargs && space_above_frame_pointer > 0) {
+    if (emitter->g->varargs_save_offset != 0) {
       AsmModuleComment(module, "variadic argument register save area");
-      ProgramAddSubImmediate(module, 29, 29, true, false,
-                             space_above_frame_pointer);
-      {
-        String label = {0};
-        ProgramNamedFunctionLabel(&label, ".Leh_", label_stem, "_after_leaq");
-        AsmModuleLabel(module, label.value);
-        StringDestruct(&label);
-      }
-      int offset = 0;
+      int offset = emitter->g->varargs_save_offset;
       for (int i = emitter->g->num_int_arg_regs; i < AARCH64_NUM_INT_ARGS;
            i++) {
         ProgramLoadStore(module, false, false, 3, false, i, 29, offset);
         offset += 8;
       }
-      offset = VarargsGpSaveSize(emitter);
       for (int i = emitter->g->num_fp_arg_regs; i < AARCH64_NUM_FP_ARGS;
            i++) {
         ProgramLoadStore(module, false, true, 3, false, i, 29, offset);
@@ -2466,9 +2397,7 @@ static void ProgramRestoreRegisters(AARCH64Emitter* emitter,
     AsmModuleComment(module, "Restored registers.");
   }
   if (!EmptyStackFrame(emitter) && emitter->g->moves_sp) {
-    int frame_adjustment =
-        stack_frame_size - VarargsSaveAreaSize(emitter);
-    ProgramAddSubImmediate(module, 31, 29, true, false, frame_adjustment);
+    ProgramAddSubImmediate(module, 31, 29, true, false, stack_frame_size);
   }
   int int_regs[AARCH64_NUM_INT_REGS];
   size_t num_int_regs = SavedIntRegisters(emitter, int_regs);
@@ -2514,9 +2443,7 @@ static void ProgramRestoreRegisters(AARCH64Emitter* emitter,
 
 static void ProgramRestoreExceptionLandingState(AARCH64Emitter* emitter,
                                                 AsmModule* module) {
-  int frame_adjustment =
-      StackFrameSize(emitter) - VarargsSaveAreaSize(emitter);
-  ProgramAddSubImmediate(module, 31, 29, true, false, frame_adjustment);
+  ProgramAddSubImmediate(module, 31, 29, true, false, StackFrameSize(emitter));
 }
 
 static void ProgramEmitAtomic(AARCH64Emitter* emitter, TargetInstruction* inst,
@@ -4173,7 +4100,6 @@ static void AARCH64PrintEHMetadata(AARCH64Emitter* emitter, FILE* fp,
                                sizeof(saved_regs) / sizeof(saved_regs[0]));
   AARCH64FillLSDAInfo(emitter, func_name, lsda_ranges, &lsda_count);
   int stack_frame_size = StackFrameSize(emitter);
-  int space_above_frame_pointer = VarargsSaveAreaSize(emitter);
   int int_regs[AARCH64_NUM_INT_REGS];
   size_t num_int_regs = SavedIntRegisters(emitter, int_regs);
   bool fuse_sp = CanFuseSpWithSavedIntRegs(emitter, stack_frame_size,
@@ -4190,7 +4116,7 @@ static void AARCH64PrintEHMetadata(AARCH64Emitter* emitter, FILE* fp,
       .entry_cfa_offset = 0,
       .frame_cfa_offset =
           fuse_sp ? stack_frame_size + AARCH64_STACK_FRAME_HEADER_SIZE : 16,
-      .fp_cfa_offset = 16 + space_above_frame_pointer,
+      .fp_cfa_offset = 16,
       .saved_fp_offset = -16,
       .saved_ra_offset = -8,
       .saved_regs = saved_regs,
@@ -4212,7 +4138,6 @@ static void AARCH64EmitEHMetadata(AARCH64Emitter* emitter, AsmModule* module,
                                sizeof(saved_regs) / sizeof(saved_regs[0]));
   AARCH64FillLSDAInfo(emitter, function, ranges, &range_count);
   int stack_frame_size = StackFrameSize(emitter);
-  int space_above_frame_pointer = VarargsSaveAreaSize(emitter);
   int int_regs[AARCH64_NUM_INT_REGS];
   size_t num_int_regs = SavedIntRegisters(emitter, int_regs);
   bool fuse_sp = CanFuseSpWithSavedIntRegs(emitter, stack_frame_size,
@@ -4230,7 +4155,7 @@ static void AARCH64EmitEHMetadata(AARCH64Emitter* emitter, AsmModule* module,
       .entry_cfa_offset = 0,
       .frame_cfa_offset =
           fuse_sp ? stack_frame_size + AARCH64_STACK_FRAME_HEADER_SIZE : 16,
-      .fp_cfa_offset = 16 + space_above_frame_pointer,
+      .fp_cfa_offset = 16,
       .saved_fp_offset = -16,
       .saved_ra_offset = -8,
       .saved_regs = saved_regs,

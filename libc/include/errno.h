@@ -78,6 +78,8 @@
 #define EHOSTUNREACH 113
 #define EALREADY 114
 #define ECANCELED 125
+#define EOWNERDEAD 130
+#define ENOTRECOVERABLE 131
 #define ENOLCK 37
 #define ENOMSG 42
 #define EIDRM 43
@@ -90,6 +92,61 @@
 #define EBADFD 77
 #define ESTRPIPE 86
 #define EUNKNOWN 4095
+#define ENOTBLK 15
+#define ECHRNG 44
+#define EL2NSYNC 45
+#define EL3HLT 46
+#define EL3RST 47
+#define ELNRNG 48
+#define EUNATCH 49
+#define ENOCSI 50
+#define EL2HLT 51
+#define EBADE 52
+#define EBADR 53
+#define EXFULL 54
+#define ENOANO 55
+#define EBADRQC 56
+#define EBADSLT 57
+#define EBFONT 59
+#define ENODATA 61
+#define ENONET 64
+#define ENOPKG 65
+#define EREMOTE 66
+#define EADV 68
+#define ESRMNT 69
+#define ECOMM 70
+#define EMULTIHOP 72
+#define EDOTDOT 73
+#define ENOTUNIQ 76
+#define EREMCHG 78
+#define ELIBACC 79
+#define ELIBBAD 80
+#define ELIBSCN 81
+#define ELIBMAX 82
+#define ELIBEXEC 83
+#define ERESTART 85
+#define EUSERS 87
+#define EMSGSIZE 90
+#define ESOCKTNOSUPPORT 94
+#define ESHUTDOWN 108
+#define ETOOMANYREFS 109
+#define EHOSTDOWN 112
+#define EINPROGRESS 115
+#define ESTALE 116
+#define EUCLEAN 117
+#define ENOTNAM 118
+#define ENAVAIL 119
+#define EISNAM 120
+#define EREMOTEIO 121
+#define EDQUOT 122
+#define ENOMEDIUM 123
+#define EMEDIUMTYPE 124
+#define ENOKEY 126
+#define EKEYEXPIRED 127
+#define EKEYREVOKED 128
+#define EKEYREJECTED 129
+#define ERFKILL 132
+#define EHWPOISON 133
 #elif defined(__DAVECC_NATIVE_DARWIN__)
 /* Values match Darwin's <sys/errno.h>.  Native code sees libSystem's errno. */
 #define EPERM 1
@@ -196,6 +253,8 @@
 #define EPROTO 100
 #define ETIME 101
 #define EBADFD 102
+#define ENOTRECOVERABLE 104
+#define EOWNERDEAD 105
 #define ESTRPIPE 103
 #define EUNKNOWN 4095
 #else
@@ -282,6 +341,57 @@
 #define ENOSTR          76      /* Not a stream */
 #define EPROTO          77      /* Protocol error */
 #define ETIME           78      /* Timer expired */
+#define ENOTBLK         79      /* Block device required */
+#define ECHRNG          80      /* Channel number out of range */
+#define EL2NSYNC        81      /* Level 2 not synchronized */
+#define EL3HLT          82      /* Level 3 halted */
+#define EL3RST          83      /* Level 3 reset */
+#define ELNRNG          84      /* Link number out of range */
+#define EUNATCH         85      /* Protocol driver not attached */
+#define ENOCSI          86      /* No CSI structure available */
+#define EL2HLT          87      /* Level 2 halted */
+#define EBADE           88      /* Invalid exchange */
+#define EBADR           89      /* Invalid request descriptor */
+#define EXFULL          90      /* Exchange full */
+#define ENOANO          91      /* No anode */
+#define EBADRQC         92      /* Invalid request code */
+#define EBADSLT         93      /* Invalid slot */
+#define EBFONT          94      /* Bad font file format */
+#define ENONET          95      /* Machine is not on the network */
+#define ENOPKG          97      /* Package not installed */
+#define EREMOTE         98      /* Object is remote */
+#define EADV            99      /* Advertise error */
+#define ESRMNT          100     /* Srmount error */
+#define ECOMM           101     /* Communication error on send */
+#define EMULTIHOP       102     /* Multihop attempted */
+#define EDOTDOT         103     /* RFS specific error */
+#define ENOTUNIQ        104     /* Name not unique on network */
+#define EREMCHG         105     /* Remote address changed */
+#define ELIBACC         106     /* Can not access a needed shared library */
+#define ELIBBAD         107     /* Accessing a corrupted shared library */
+#define ELIBSCN         108     /* .lib section in a.out corrupted */
+#define ELIBMAX         109     /* Attempting to link in too many shared libraries */
+#define ELIBEXEC        110     /* Cannot exec a shared library directly */
+#define ERESTART        111     /* Interrupted system call should be restarted */
+#define EUSERS          112     /* Too many users */
+#define ESOCKTNOSUPPORT 113     /* Socket type not supported */
+#define ESHUTDOWN       114     /* Cannot send after transport endpoint shutdown */
+#define ETOOMANYREFS    115     /* Too many references: cannot splice */
+#define ESTALE          116     /* Stale file handle */
+#define EUCLEAN         117     /* Structure needs cleaning */
+#define ENOTNAM         118     /* Not a XENIX named type file */
+#define ENAVAIL         119     /* No XENIX semaphores available */
+#define EISNAM          120     /* Is a named type file */
+#define EREMOTEIO       121     /* Remote I/O error */
+#define EDQUOT          122     /* Disk quota exceeded */
+#define ENOMEDIUM       123     /* No medium found */
+#define EMEDIUMTYPE     124     /* Wrong medium type */
+#define ENOKEY          125     /* Required key not available */
+#define EKEYEXPIRED     126     /* Key has expired */
+#define EKEYREVOKED     127     /* Key has been revoked */
+#define EKEYREJECTED    128     /* Key was rejected by service */
+#define ERFKILL         129     /* Operation not possible due to RF-kill */
+#define EHWPOISON       130     /* Memory page has hardware error */
 #endif
 
 #if defined(__6502__)

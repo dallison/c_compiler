@@ -122,6 +122,62 @@ static void CopySymbolAliasTemplate(Symbol* dest, Symbol* source) {
   }
 }
 
+// Renumbers member alias template `alias`'s parameters from 0 after the
+// enclosing partial specialization has been instantiated with `class_args`.
+// A default argument may name the partial's own parameters (`U = R`), so those
+// are replaced first; afterwards the index would mean one of the alias's own.
+static void RebaseMemberAliasTemplateParameters(TypeParser* parser,
+                                                Symbol* alias,
+                                                Vector* class_args) {
+  int base = (int)class_args->length;
+  Vector* params = &SymbolExtraOf(alias)->alias_template->parameters;
+  bool saved_failed = parser->template_substitution_failed;
+  for (size_t i = 0; i < params->length; i++) {
+    TemplateParameter* param = params->value.p[i];
+    if (param == NULL) {
+      continue;
+    }
+    if (param->index >= base) {
+      param->index -= base;
+    }
+    TypeRecord** types[] = {&param->type, &param->default_type};
+    for (size_t t = 0; t < sizeof(types) / sizeof(types[0]); t++) {
+      if (*types[t] == NULL || !TypeContainsTemplateParameter(*types[t])) {
+        continue;
+      }
+      TypeRecord* substituted =
+          SubstituteTemplateParameters(parser, *types[t], class_args);
+      if (substituted != NULL) {
+        TypeRecordDelete(*types[t]);
+        *types[t] = TypeRecordAdopt(substituted);
+      }
+      RebaseTemplateParameterIndices(*types[t], base);
+    }
+    TemplateArgument* def = param->default_argument;
+    if (def != NULL && def->template_parameter_index >= base) {
+      def->template_parameter_index -= base;
+    } else if (def != NULL && def->template_parameter_index >= 0 &&
+               class_args->value.p[def->template_parameter_index] != NULL) {
+      param->default_argument = TemplateArgumentCopy(
+          class_args->value.p[def->template_parameter_index]);
+      TemplateArgumentDelete(def);
+    } else if (def != NULL && def->dependent_expr != NULL &&
+               parser->syntax != NULL) {
+      ASTNode* substituted = TypeSubstituteMemberTemplateExpressionAndRebase(
+          parser->syntax, def->dependent_expr, class_args, base,
+          def->dependent_expr->location, parser->template_substitution_source,
+          parser->template_substitution_target);
+      if (substituted != NULL) {
+        def->dependent_expr = substituted;
+      }
+    }
+    if (param->default_template_parameter_index >= base) {
+      param->default_template_parameter_index -= base;
+    }
+  }
+  parser->template_substitution_failed = saved_failed;
+}
+
 // Substitutes a member's declared type while instantiating class `source`.
 // A member alias template's pattern is marked so deferred ids of sibling
 // member alias templates are rebound to the instantiated class.
@@ -309,7 +365,6 @@ static TypeRecord* ClassTemplateConstraintFailureType(
     TypeParser* parser, Symbol* templ, ConstraintExpr* constraint,
     Vector* arguments, bool emit_constraint_error);
 
-void AppendTemplateInstantiationName(String* name, Symbol* templ, Vector* args);
 Vector* CompleteClassTemplateArguments(TypeParser* parser, Struct* template_struct,
                                        Vector* args);
 void AddClassTemplatePartialSpecialization(TypeParser* parser, Symbol* primary,
@@ -623,7 +678,8 @@ static bool nested_substitution_stack_ready = false;
 typedef struct {
   Struct* owner;
   Symbol* symbol;
-  Symbol* template_definition;
+  Symbol* template_definition;  // NULL until the member is defined.
+  Symbol* pattern;              // The member as declared in the pattern.
   Struct* substitution_source;
   Vector* args;
 } DeferredNestedMemberBody;
@@ -689,7 +745,7 @@ static void FlushDeferredNestedMemberBodiesImpl(TypeParser* parser,
       }
       LateMemberBody* late = calloc(1, sizeof(*late));
       late->symbol = body->symbol;
-      late->pattern = body->template_definition;
+      late->pattern = body->pattern;
       late->owner = body->owner;
       late->substitution_source = body->substitution_source;
       late->args = body->args;
@@ -764,6 +820,7 @@ static void DeferNestedMemberBody(Struct* owner, PendingMemberBody* pending,
   body->owner = owner;
   body->symbol = pending->symbol;
   body->template_definition = pending->template_definition;
+  body->pattern = pending->pattern;
   body->substitution_source = pending->substitution_source;
   body->args = TemplateArgumentVectorCopy(args);
   VectorAppend(&g_deferred_nested_member_bodies, body);
@@ -835,6 +892,17 @@ static bool TypeIsIncompleteClassArgument(TypeRecord* type) {
   return !TypeIsCompleteClass(type) || type->info.struct_info->being_defined;
 }
 
+bool TypeIsDeferredClassSpecialization(TypeRecord* type) {
+  return CompilerIsCXX() && type != NULL && TypeIsStructOrUnion(type) &&
+         type->info.struct_info != NULL &&
+         type->info.struct_info->is_template &&
+         type->template_origin != NULL && type->template_arguments != NULL &&
+         TypeDependentOf(type)->dependent_member_name == NULL &&
+         !TemplateArgumentVectorContainsTemplateParameter(
+             type->template_arguments) &&
+         !TemplateArgumentsNameClassTemplatePattern(type->template_arguments);
+}
+
 /* Returns true when an argument directly names a class that has only been
  * forward-declared, or whose definition is still being parsed.  Member bodies
  * of a specialization using such an argument must remain lazy: probing the
@@ -845,6 +913,13 @@ static bool TemplateArgumentNamesIncompleteClass(TemplateArgument* argument) {
     return false;
   }
   if (TypeIsIncompleteClassArgument(argument->type)) {
+    return true;
+  }
+  // `expected<unique_ptr<Fwd>, int>` waits for the same class that its
+  // argument waits for.
+  if (TypeIsDeferredClassSpecialization(argument->type) &&
+      TypeTemplateArgumentsNameIncompleteClass(
+          argument->type->template_arguments)) {
     return true;
   }
   for (size_t i = 0;
@@ -971,9 +1046,13 @@ void TypeInstantiateLateMemberBodies(Syntax* syntax, Vector* defined) {
                      syntax->context);
       parser.template_substitution_source = late->substitution_source;
       parser.template_substitution_target = late->owner;
+      // A late virtual definition is cloned eagerly, after the class's
+      // normal flush. Its local classes can themselves defer member bodies.
+      size_t mark = TypeDeferredNestedMemberBodyMark();
       CloneInstantiatedMemberFunctionBody(&parser, late->owner, late->symbol,
                                           definition, late->substitution_source,
                                           late->args);
+      TypeFlushDeferredNestedMemberBodiesOutsideClass(&parser, mark);
       TypeParserDestruct(&parser);
       VectorAppend(defined, late->symbol);
     }
@@ -1835,8 +1914,10 @@ TypeRecord* SubstituteNestedStructTemplateParameters(TypeParser* parser,
   // remember the instantiation, so a later call (from a different function
   // the lambda was passed into) can still substitute its parameters.
   if (parser != NULL && parser->body_clone_target_function != NULL &&
-      FunctionInstantiatesPattern(parser->body_clone_target_function,
-                                  from->access_enclosing_function)) {
+      from->access_enclosing_function != NULL &&
+      (parser->body_clone_source_function == from->access_enclosing_function ||
+       FunctionInstantiatesPattern(parser->body_clone_target_function,
+                                   from->access_enclosing_function))) {
     str->access_enclosing_function = parser->body_clone_target_function;
   } else if (CurrentFunctionInstantiates(from->access_enclosing_function)) {
     Symbol* current = compiler->current_function->info.function.symbol;
@@ -2369,6 +2450,14 @@ TypeRecord* SubstituteNestedStructTemplateParameters(TypeParser* parser,
       local_class_body_args != NULL ? local_class_body_args : args;
   for (size_t i = 0; i < pending_member_bodies.length; i++) {
     PendingMemberBody* pmb = pending_member_bodies.value.p[i];
+    // A nested class can be specialized before its out-of-line definitions
+    // have been parsed. Flushing at the end of the enclosing class is too
+    // early in that case; keep the pattern until the end of the TU.
+    if (pmb->template_definition == NULL) {
+      RecordLateMemberBody(str, pmb, body_args);
+      free(pmb);
+      continue;
+    }
     // A generic lambda in a class-template member is rebuilt with the class
     // arguments here.  Leaving operator() deferred makes the later call
     // instantiate it with only its own `auto` arguments, so
@@ -4595,6 +4684,9 @@ static Symbol* InstantiateSimpleFunctionTemplateUnchecked(
   // until the stack overflows.  Recording it first lets the recursive call
   // resolve to this in-progress symbol and terminate.
   AppendFunctionTemplateInstantiation(templ, symbol);
+  if (template_definition->type->info.function.body == NULL) {
+    VectorAppend(&compiler->cxx_undefined_function_instances, symbol);
+  }
   // A signature probe (`decltype(IsTrivial<A>())`) of a function with a
   // placeholder return type still needs the body to deduce that type, and a
   // constexpr function still needs it for a constant inside the probe
@@ -5827,6 +5919,66 @@ static void NoteEnclosingTemplateParameterInType(TypeRecord* type,
           depth + 1);
     }
   }
+}
+
+static bool FunctionTemplateNamesEnclosingParameter(TypeRecord* function) {
+  const FunctionInfoExtra* extra = FunctionExtraOf(&function->info.function);
+  int base = extra->template_parameter_base;
+  int limit = base + (int)extra->template_parameters.length;
+  if (base <= 0) {
+    return false;
+  }
+  bool found = false;
+  NoteEnclosingTemplateParameterInType(function->next, base, limit, &found, 0);
+  for (size_t i = 0; i < function->info.function.prototype.length; i++) {
+    Symbol* formal = function->info.function.prototype.value.p[i];
+    NoteEnclosingTemplateParameterInType(formal->type, base, limit, &found, 0);
+  }
+  for (size_t i = 0; i < extra->template_parameters.length; i++) {
+    TemplateParameter* parameter = extra->template_parameters.value.p[i];
+    NoteEnclosingTemplateParameterInType(parameter->type, base, limit, &found,
+                                         0);
+    NoteEnclosingTemplateParameterInType(parameter->default_type, base, limit,
+                                         &found, 0);
+    NoteEnclosingTemplateParameterInArgument(parameter->default_argument, base,
+                                             limit, &found, 0);
+    if (TemplateParameterIndexIsEnclosing(
+            parameter->default_template_parameter_index, base, limit)) {
+      found = true;
+    }
+  }
+  return found;
+}
+
+/* True when `symbol` names a member function of a class template pattern and
+ * overload resolution among the functions of that name needs the class
+ * arguments: `template <class I2 = I> static true_type impl(int)` is viable,
+ * and its default is a type, only once `I` is known. */
+bool MemberFunctionOverloadsNameClassParameter(Symbol* symbol) {
+  if (symbol == NULL || symbol->type == NULL || !TypeIsFunction(symbol->type)) {
+    return false;
+  }
+  Struct* owner = symbol->type->info.function.cxx_member_owner;
+  if (owner == NULL ||
+      (!owner->is_template && owner->defining_template_scope_count <= 0)) {
+    return false;
+  }
+  for (StructMember* member = FindStructMember(owner, &symbol->name);
+       member != NULL; member = member->overload_next) {
+    if (member->symbol == NULL || member->symbol->type == NULL ||
+        !TypeIsFunction(member->symbol->type)) {
+      continue;
+    }
+    TypeRecord* function = member->symbol->type;
+    bool is_template =
+        FunctionExtraOf(&function->info.function)->template_parameters.length >
+        0;
+    if (is_template ? FunctionTemplateNamesEnclosingParameter(function)
+                    : TypeContainsTemplateParameter(function)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 typedef struct {
@@ -8255,6 +8407,15 @@ Vector* TypeDeduceConversionOperatorTemplateArguments(Syntax* syntax,
   }
   TypeRecord* unqualified_target = NULL;
   if (pattern == NULL || deduction_target == NULL) {
+    return NULL;
+  }
+  // The conversion function's result still has to convert to the target, so a
+  // pointee may gain qualifiers but not lose them: `operator const C*()` does
+  // not convert to `void*`.
+  if (TypeIsPointer(pattern) && TypeIsPointer(deduction_target) &&
+      pattern->next != NULL && deduction_target->next != NULL &&
+      (GetQualifiers(pattern->next) & ~GetQualifiers(deduction_target->next)) !=
+          0) {
     return NULL;
   }
   if (GetQualifiers(deduction_target) != kQualPlain) {
@@ -12805,30 +12966,6 @@ static void InstantiateTemplateFriendFunctionsImpl(TypeParser* parser,
   }
 }
 
-static bool TemplateArgumentsNameClassTemplatePattern(Vector* args) {
-  for (size_t i = 0; args != NULL && i < args->length; i++) {
-    TemplateArgument* arg = args->value.p[i];
-    if (arg == NULL) {
-      continue;
-    }
-    if (TemplateArgumentsNameClassTemplatePattern(arg->pack_arguments)) {
-      return true;
-    }
-    for (TypeRecord* t = arg->type; t != NULL; t = t->next) {
-      if (TypeIsStructOrUnion(t) && t->info.struct_info != NULL &&
-          (t->info.struct_info->is_template ||
-           t->info.struct_info->defining_template_scope_count > 0) &&
-          t->template_arguments == NULL) {
-        return true;
-      }
-      if (TemplateArgumentsNameClassTemplatePattern(t->template_arguments)) {
-        return true;
-      }
-    }
-  }
-  return false;
-}
-
 static void InstantiateTemplateFriendFunctions(TypeParser* parser, Struct* str,
                                                Struct* source_struct,
                                                Vector* args) {
@@ -13241,6 +13378,18 @@ TypeRecord* InstantiateSimpleClassTemplate(TypeParser* parser,
                                             /*emit_constraint_error=*/true);
 }
 
+// For `X<Fwd>::member`: the specialization is needed now, and the member may
+// come from a partial specialization, so it must not be left naming the
+// primary template while Fwd is incomplete.
+TypeRecord* InstantiateClassTemplateForMemberLookup(TypeParser* parser,
+                                                    Symbol* templ,
+                                                    Vector* args) {
+  g_force_instantiate_incomplete_class_args++;
+  TypeRecord* type = InstantiateSimpleClassTemplate(parser, templ, args);
+  g_force_instantiate_incomplete_class_args--;
+  return type;
+}
+
 static TypeRecord* InstantiateSimpleClassTemplateUnchecked(
     TypeParser* parser, Symbol* templ, Vector* args,
     bool emit_constraint_error);
@@ -13267,6 +13416,16 @@ static bool IsExistingClassTemplateInstance(Symbol* existing) {
          TypeIsStructOrUnion(existing->type) &&
          existing->type->info.struct_info != NULL &&
          !existing->type->info.struct_info->is_template;
+}
+
+Symbol* FindExistingClassSpecialization(TypeParser* parser, Symbol* templ,
+                                        Vector* args) {
+  String name;
+  StringInit(&name, NULL);
+  AppendTemplateInstantiationName(&name, templ, args);
+  Symbol* existing = FindTemplateInstantiationTag(parser, templ, &name);
+  StringDestruct(&name);
+  return IsExistingClassTemplateInstance(existing) ? existing : NULL;
 }
 
 static TypeRecord* InstantiateSimpleClassTemplateUncached(
@@ -13411,13 +13570,9 @@ static TypeRecord* InstantiateSimpleClassTemplateUncached(
   // lookup force the instantiation when the complete type is required.
   if (g_force_instantiate_incomplete_class_args == 0 &&
       TypeTemplateArgumentsNameIncompleteClass(completed_args)) {
-    String existing_name;
-    StringInit(&existing_name, NULL);
-    AppendTemplateInstantiationName(&existing_name, templ, completed_args);
     Symbol* already_instantiated =
-        FindTemplateInstantiationTag(parser, templ, &existing_name);
-    StringDestruct(&existing_name);
-    if (IsExistingClassTemplateInstance(already_instantiated)) {
+        FindExistingClassSpecialization(parser, templ, completed_args);
+    if (already_instantiated != NULL) {
       *instance = already_instantiated;
       VectorDeleteWithContents(completed_args,
                                (VectorElementDestructor)TemplateArgumentDelete,
@@ -13435,6 +13590,9 @@ static TypeRecord* InstantiateSimpleClassTemplateUncached(
     return deferred;
   }
 
+  // Completing Outer<Inner<Fwd>> does not require Inner<Fwd> complete.
+  // The deferred template-id already has its specialization key; let uses
+  // such as a by-value member or member lookup request its definition.
   Vector* partial_args = NULL;
   ClassTemplatePartialSpecialization* partial =
       SelectClassTemplatePartialSpecialization(parser, templ, completed_args,
@@ -13854,25 +14012,8 @@ static TypeRecord* InstantiateSimpleClassTemplateUncached(
       if (rebase_partial_member_aliases && nested_symbol->flags.is_template &&
           SymbolExtraOf(nested_symbol)->alias_template != NULL &&
           source_args != NULL && source_args->length > 0) {
-        int alias_base = (int)source_args->length;
-        RebaseTemplateParameterIndices(nested_type, alias_base);
-        Vector* alias_params =
-            &SymbolExtraOf(nested_symbol)->alias_template->parameters;
-        for (size_t alias_index = 0; alias_index < alias_params->length;
-             alias_index++) {
-          TemplateParameter* alias_param = alias_params->value.p[alias_index];
-          if (alias_param == NULL) {
-            continue;
-          }
-          if (alias_param->index >= alias_base) {
-            alias_param->index -= alias_base;
-          }
-          RebaseTemplateParameterIndices(alias_param->type, alias_base);
-          RebaseTemplateParameterIndices(alias_param->default_type, alias_base);
-          if (alias_param->default_template_parameter_index >= alias_base) {
-            alias_param->default_template_parameter_index -= alias_base;
-          }
-        }
+        RebaseTemplateParameterIndices(nested_type, (int)source_args->length);
+        RebaseMemberAliasTemplateParameters(parser, nested_symbol, source_args);
       }
       StructMember* nested_member = NewStructMember(nested_symbol);
       nested_member->access = member->access;
@@ -13941,25 +14082,8 @@ static TypeRecord* InstantiateSimpleClassTemplateUncached(
     if (rebase_partial_member_aliases && member_symbol->flags.is_template &&
         SymbolExtraOf(member_symbol)->alias_template != NULL &&
         source_args != NULL && source_args->length > 0) {
-      int alias_base = (int)source_args->length;
-      RebaseTemplateParameterIndices(member_type, alias_base);
-      Vector* alias_params =
-          &SymbolExtraOf(member_symbol)->alias_template->parameters;
-      for (size_t alias_index = 0; alias_index < alias_params->length;
-           alias_index++) {
-        TemplateParameter* alias_param = alias_params->value.p[alias_index];
-        if (alias_param == NULL) {
-          continue;
-        }
-        if (alias_param->index >= alias_base) {
-          alias_param->index -= alias_base;
-        }
-        RebaseTemplateParameterIndices(alias_param->type, alias_base);
-        RebaseTemplateParameterIndices(alias_param->default_type, alias_base);
-        if (alias_param->default_template_parameter_index >= alias_base) {
-          alias_param->default_template_parameter_index -= alias_base;
-        }
-      }
+      RebaseTemplateParameterIndices(member_type, (int)source_args->length);
+      RebaseMemberAliasTemplateParameters(parser, member_symbol, source_args);
     }
     member_symbol->value = member->symbol->value;
     SymbolSetDependentValueTemplateParameterIndex(
@@ -14138,6 +14262,13 @@ static TypeRecord* InstantiateSimpleClassTemplateUncached(
       // on-demand cloning; the late-body pass also materializes any referenced
       // virtual or otherwise indirectly-used member at the end of the TU.
       RecordLateMemberBody(str, pmb, body_args);
+      // Until then a member template is still described by its source
+      // definition, whose constraint is written in terms of these arguments.
+      if (pmb->symbol->flags.is_template && pmb->template_definition != NULL &&
+          pmb->symbol->type->template_arguments == NULL) {
+        pmb->symbol->type->template_arguments =
+            TemplateArgumentVectorCopy(body_args);
+      }
       free(pmb);
       continue;
     }
@@ -14265,13 +14396,19 @@ TypeRecord* TypeMaterializeClassTemplateSpecialization(Syntax* syntax,
     }
     TypeRecordDelete(selected);
   }
-  if (TypeIsPointer(type) || TypeIsReference(type)) {
+  if (TypeIsPointer(type) || TypeIsReference(type) || TypeIsArray(type)) {
     // A pointer does not need the pointee complete.  Instantiating
     // `PaddedEnd<Foo>` while `Foo` is still incomplete would cache a layout
-    // computed from `sizeof(Foo) == 0`.
-    if (type->next != NULL && type->next->template_arguments != NULL &&
+    // computed from `sizeof(Foo) == 0`.  An array does need its elements
+    // complete.
+    TypeRecord* element = type->next;
+    while (element != NULL && TypeIsArray(element)) {
+      element = element->next;
+    }
+    if (!TypeIsArray(type) && element != NULL &&
+        element->template_arguments != NULL &&
         TypeTemplateArgumentsNameIncompleteClass(
-            type->next->template_arguments)) {
+            element->template_arguments)) {
       return type;
     }
     TypeRecord* next =
@@ -14829,14 +14966,15 @@ static Vector* AlignAliasArgumentsToParameterIndices(Symbol* alias,
       alias_args->length > params->length) {
     return NULL;
   }
-  size_t own_start = params->length - alias_args->length;
-  TemplateParameter* first_own = params->value.p[own_start];
+  // Trailing parameters can still be waiting for their defaults, so the
+  // arguments line up with the first parameters.
+  TemplateParameter* first_own = params->value.p[0];
   if (first_own == NULL || first_own->index <= 0) {
     return NULL;
   }
   int base = first_own->index;
   for (size_t i = 0; i < alias_args->length; i++) {
-    TemplateParameter* param = params->value.p[own_start + i];
+    TemplateParameter* param = params->value.p[i];
     if (param == NULL || param->index != base + (int)i) {
       return NULL;
     }
@@ -15043,14 +15181,11 @@ static Vector* PrefixMemberAliasPatternArguments(Symbol* alias,
   // already have had class parameters substituted and its own parameters
   // rebased to zero (`Storage<ElemT<I0>, I0, StorageTag<long>>`).  Prefixing
   // class arguments then rebinds `I` to the class pack.
-  if (alias_args->length == alias_param_count && alias->type != NULL) {
-    if (SymbolExtraOf(alias)->alias_template != NULL &&
-        SymbolExtraOf(alias)->alias_template->parameters.length > 0) {
-      TemplateParameter* first =
-          SymbolExtraOf(alias)->alias_template->parameters.value.p[0];
-      if (first != NULL && first->index == 0) {
-        return NULL;
-      }
+  if (alias_param_count > 0) {
+    TemplateParameter* first =
+        SymbolExtraOf(alias)->alias_template->parameters.value.p[0];
+    if (first != NULL && first->index == 0) {
+      return NULL;
     }
   }
   if (alias_param_count > 0 &&

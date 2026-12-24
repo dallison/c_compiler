@@ -283,6 +283,15 @@ static int OverloadBaseConversionRankMaterialized(TypeRecord* actual,
     if (TypeChar8IdentityDiffers(actual, target)) {
       return -1;
     }
+    // Array-to-pointer conversion is an lvalue transformation, which ranks as
+    // an exact match ([over.ics.scs]): given `"text"`, `f(const char*)` ties
+    // with, and as a non-template beats, `template <class T> f(const T&)`.
+    if (CompilerIsCXX() && TypeIsArray(actual) && TypeIsPointer(target) &&
+        actual->next != NULL && target->next != NULL &&
+        GetQualifiers(actual->next) == GetQualifiers(target->next) &&
+        TypeEqual(actual->next, target->next)) {
+      return 0;
+    }
     if (CompilerIsCXX() && TypeIsVoidPointer(actual) &&
         TypeIsPointer(target) && !TypeIsVoidPointer(target)) {
       return -1;
@@ -823,6 +832,11 @@ int CXXBracedInitTargetRank(ASTNode* actual, TypeRecord* target) {
 // suppressed since this is a speculative probe over every candidate parameter.
 // Contract: Speculative function-address resolution rank; no AST mutation.
 static int FuncAddrBaseRank(ASTNode* actual, TypeRecord* target) {
+  if (CompilerIsCXX() && TypeIsPointer(target) && target->next != NULL &&
+      TypeIsFunction(target->next) &&
+      CXXNamesStaticMemberFunctionForTarget(actual, target->next)) {
+    return 0;
+  }
   if (actual != NULL && actual->op == AST_OP(address)) {
     actual = ((UnaryASTNode*)actual)->sub;
   }

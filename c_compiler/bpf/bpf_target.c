@@ -57,6 +57,7 @@ CompilerTarget* NewBPFTarget(void) {
   target->long_double_format = kLongDoubleFormatFloat64;
   target->wchar_size = 4;
   target->stack_alignment = 8;
+  target->has_frame_record = false;
   target->code_preference = kCodeForSpeed;
   target->call_return_fixed_reg = true;
   target->keep_ssa = false;

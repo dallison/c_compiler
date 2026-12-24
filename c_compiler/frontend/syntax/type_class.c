@@ -535,6 +535,19 @@ void CheckFlexibleArrays(TypeParser* parser, Struct* str, bool is_union) {
   }
 }
 
+// ImportNamespace installs separate placeholders for the tag and the
+// ordinary name. A local declaration hides both, but must never modify
+// the target of the using-directive.
+void BindInjectedClassAlias(Symbol* alias, Symbol* tag) {
+  if (alias != NULL && alias->flags.is_using_directive &&
+      StorageIs(alias->storage, STO(typedef))) {
+    SymbolSetType(alias, tag->type);
+    alias->flags.is_using_alias = false;
+    alias->flags.is_using_directive = false;
+    SymbolMutableExtra(alias)->alias_target = NULL;
+  }
+}
+
 static void AddInjectedClassName(TypeParser* parser, Symbol* tag) {
   if (tag == NULL || tag->flags.invented || tag->type == NULL ||
       tag->type->info.struct_info == NULL) {
@@ -554,6 +567,7 @@ static void AddInjectedClassName(TypeParser* parser, Symbol* tag) {
   // once the member is instantiated.
   Symbol* shadowing =
       SyntaxFindTopScopeSymbol(parser->syntax, &tag->name);
+  BindInjectedClassAlias(shadowing, tag);
   if (shadowing != NULL && shadowing != tag &&
       !(shadowing->type != NULL && TypeIsStructOrUnion(shadowing->type) &&
         shadowing->type->info.struct_info == str)) {
@@ -628,6 +642,7 @@ static Struct* AttachNewStructToTag(Symbol* tag, bool is_union, bool is_class) {
   SymbolSetType(tag, type);
   tag->storage = STO(implicit);
   tag->flags.is_using_alias = false;
+  tag->flags.is_using_directive = false;
   if (SymbolExtraOf(tag)->alias_target != NULL) {
     SymbolMutableExtra(tag)->alias_target = NULL;
   }
@@ -911,16 +926,6 @@ static Symbol* ParseStructBody(TypeParser* parser, String* tag_name,
   if (str->lexical_parent == NULL && saved_member_owner != NULL) {
     str->lexical_parent = saved_member_owner;
   }
-  // An out-of-line member body parses with `cxx_member_owner` unset, so a
-  // local class defined there would otherwise have no enclosing class.
-  // Nested lookup (`ContainerPtr` in `G1CardSet::num_containers`) walks
-  // `lexical_parent` from the local class and must reach that member's class.
-  if (str->lexical_parent == NULL && str->access_enclosing_function != NULL &&
-      str->access_enclosing_function->type != NULL &&
-      TypeIsFunction(str->access_enclosing_function->type)) {
-    str->lexical_parent = str->access_enclosing_function->type->info.function
-                              .cxx_member_owner;
-  }
   // A specialization of a member class template is a member of the primary's
   // class, with its access, even when defined at namespace scope
   // (`template <> struct Outer::Inner<int> { ... };`).
@@ -959,10 +964,6 @@ static Symbol* ParseStructBody(TypeParser* parser, String* tag_name,
     LocalSymbolTableDelete(class_tag_scope);
   }
   UpdateCXXAbstractStatus(str);
-  AddCXXVPtrMember(parser, str);
-  AddCXXVBPtrMember(parser, str);
-  str->non_virtual_size = str->next_offset;
-  LayoutCXXVirtualBaseSpecifiers(str);
   RegisterCXXVTable(parser, str);
   RegisterCXXVBTables(parser, str);
   CXXFixupSpecialMemberTrivialityAfterLayout(str);
@@ -971,16 +972,8 @@ static Symbol* ParseStructBody(TypeParser* parser, String* tag_name,
   str->vtables_registered = true;
   SyntaxFlushPendingVPtrInitializers(str);
 
-  // Round the size of the struct up to its own alignment (the maximum
-  // alignment of its members, or an explicit aligned(N)), as required by the
-  // ABI.
-  FinalizeStructAlignment(str);
-  // Vptr/vbptr insertion and virtual-base layout above can grow the class
-  // after its tag TypeRecord last cached the size computed while parsing data
-  // members.  Refresh that cache for concrete classes just as the class-template
-  // instantiation path does.  Otherwise sizeof/global allocation can use the
-  // stale non-virtual size while constructors use the finalized virtual-base
-  // offsets, causing adjacent objects to overlap.
+  // ParseStructMembers finalized the layout before replaying inline bodies.
+  // Refresh the tag and any types whose layout depended on this definition.
   TypeRecordCalculateSize(tag->type);
   TypeRelayoutStructsAfterClassCompletion();
   SyntaxNeedBracket(parser->syntax, TOK(rbrace), TC(exprsep));
@@ -1368,6 +1361,7 @@ Symbol* TypeParserParseStruct(TypeParser* parser, bool is_union, bool is_class) 
       SymbolMergeAttributeCopies(tag, &attributes);
     } else if (tag->flags.is_using_alias || tag->type == NULL) {
       AttachNewStructToTag(tag, is_union, is_class);
+      AddInjectedClassName(parser, tag);
       SymbolMergeAttributeCopies(tag, &attributes);
     } else {
       // Tag already exists, make sure it's the same tag type.

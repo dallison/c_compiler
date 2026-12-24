@@ -67,6 +67,10 @@ typedef struct Assembler {
   bool replay_current_line;
   // .abort stops the rest of this pass.
   bool stop_assembly;
+  // Call frame information being collected by .cfi_* directives, or NULL.
+  struct AssemblerCfi* cfi;
+  // Assembling text the compiler produced, including inline assembly.
+  bool compiler_input;
 } Assembler;
 
 struct AsmModule;
@@ -124,7 +128,7 @@ void AssemblerAddRelocation(Assembler* assembler, AssemblerRelocation* reloc);
 void AssemblerAddRelocationForSymbol(Assembler* assembler,
                                      AssemblerSymbol* symbol, int32_t type,
                                      int32_t section, int32_t offset,
-                                     int32_t addend);
+                                     int64_t addend);
 
 void AssemblerRun(Assembler* assembler, void (*run_func)(Assembler*, String*));
 void AssemblerAssembleInput(Assembler* assembler, const char* name, String* input,
@@ -161,6 +165,10 @@ void AssemblerExtractSymbolSuffix(String* symbol, String* name, String* suffix);
 // may be written in double quotes (`.global "f"`, `"f":`, `call "f"`); such a
 // token is turned into the identifier it spells.
 bool AssemblerLookingAtSymbol(Assembler* assembler);
+
+// Defines the assembler-generated label `name` at the current address, or
+// refreshes it on a later pass.
+void AssemblerDefineLabelHere(Assembler* assembler, String* name);
 
 void AssemblerNoteNumericLocalLabel(Assembler* assembler, int number);
 AssemblerSymbol* AssemblerLookupNumericLocalLabel(Assembler* assembler,

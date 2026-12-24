@@ -2402,8 +2402,12 @@ static void GenerateWhileStatement(Generator* gen,
   if (OptLevel1() && ASTNodeIsIntConstant(node->cond)) {
     const_cond = (ConstantASTNode*)node->cond;
     if (const_cond->value.ivalue == 0) {
-      // This is while(false), omit the whole statement.
-      return;
+      // This is while(false), omit the whole statement unless a goto or switch
+      // can jump into the body.
+      if (!StatementContainsLabel(node->stmt)) {
+        return;
+      }
+      const_cond = NULL;
     }
   }
   IRNode* old_break = gen->break_label;
@@ -2670,30 +2674,26 @@ static void GenerateConstantSwitch(Generator* gen,
     }
   }
   
-  if (found_case != NULL) {
-    IRNode* label = NewIR(IR_OP(label));
-    found_case->label = label;
-    // Generate an unconditional branch to the label.
-    GeneratorEmit(gen, NewIR1(IR_OP(bra), label));
-  } else {
-    // No case found, look for default.
-    if (node->default_node == NULL) {
-      // No default, no statement is possible.
-      return;
-    }
-    IRNode* label = NewIR(IR_OP(label));
-    node->default_node->label = label;
-    // Generate an unconditional branch to the label.
-    GeneratorEmit(gen, NewIR1(IR_OP(bra), label));
+  CaseLabelASTNode* selected =
+      found_case != NULL ? found_case : node->default_node;
+  if (selected == NULL && !StatementContainsLabel(node->stmt)) {
+    return;
   }
-  
-  // There will be one label defined in the switch statement
-  // body.  We now generate the code for all the cases and
-  // anything that is unreachable will be eliminated later.
+
   IRNode* old_break = gen->break_label;
-  
   gen->break_label = NewIR(IR_OP(label));
 
+  // Branch to the selected label, or past the body when nothing matches: a
+  // goto elsewhere can still jump to a label in it.
+  if (selected != NULL) {
+    selected->label = NewIR(IR_OP(label));
+  }
+  GeneratorEmit(gen, NewIR1(IR_OP(bra), selected != NULL ? selected->label
+                                                         : gen->break_label));
+
+  // There is at most one case label defined in the switch statement body.  We
+  // now generate the code for all the cases and anything that is unreachable
+  // will be eliminated later.
   GenerateStatement(gen, node->stmt);
   
   // break_label:
@@ -2783,14 +2783,14 @@ static void GenerateForStatement(Generator* gen, ForStatementASTNode* node) {
   if (node->c2 != NULL) {
     if (OptLevel1() && ASTNodeIsIntConstant(node->c2)) {
       ConstantASTNode* c = (ConstantASTNode*)node->c2;
-      if (c->value.ivalue == 0) {
-        // Condition is false, omit whole statement as it will never
-        // be executed
+      constant_condition = c->value.ivalue != 0;
+      if (!constant_condition && !StatementContainsLabel(node->stmt)) {
+        // Condition is false and nothing can jump into the body, so omit the
+        // whole statement as it will never be executed.
         gen->break_label = old_break;
         gen->continue_label = old_continue;
         return;
       }
-      constant_condition = true;
     }
   }
   

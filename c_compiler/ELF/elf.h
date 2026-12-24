@@ -613,6 +613,10 @@ typedef enum {
   DT(preinit_arraysz) = 33,
   DT(maxpostags)  = 34,
   // OS extensions in here.
+  // DaveCC: the image's .eh_frame.  The symbols that bound it are private to
+  // each image, so a loader that registers unwind tables needs another way in.
+  DT(davecc_eh_frame)   = 0x6dcc0001,
+  DT(davecc_eh_framesz) = 0x6dcc0002,
   DT(checksum)    = 0x6ffffdf8,
   DT(pltpadsz)    = 0x6ffffdf9,
   DT(moveent)     = 0x6ffffdfa,

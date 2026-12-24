@@ -511,6 +511,33 @@ void AnalyzeBuiltinAlloca(VectorASTNode* node) {
                               NewTypeRecordWithSize(kTypeVoid, kQualPlain)));
 }
 
+// Contract: The level must be a non-negative integer constant; result type
+// void*.  The enclosing function becomes noinline: inlined, it would report
+// its caller's frame.
+void AnalyzeBuiltinFrameAddress(VectorASTNode* node) {
+  if (compiler->current_function != NULL &&
+      TypeIsFunction(compiler->current_function) &&
+      compiler->current_function->info.function.symbol != NULL) {
+    compiler->current_function->info.function.symbol->flags.noinline = true;
+  }
+  if (node->children->length == 1) {
+    ASTNode* level = AnalyzeExpression(node->children->value.p[0]);
+    node->children->value.p[0] = level;
+    int64_t value = -1;
+    if (!TypeContainsTemplateParameter(level->type) &&
+        (!TypeIsIntegral(level->type) ||
+         !EvaluateIntegerExpression(level, &value) || value < 0)) {
+      SemanticError(level, "%s level must be a non-negative integer constant",
+                    node->base.op == AST_OP(builtin_frame_address)
+                        ? "__builtin_frame_address"
+                        : "__builtin_return_address");
+    }
+  }
+  ASTNodeSetType(&node->base,
+                 NewPointerTo(kQualPlain,
+                              NewTypeRecordWithSize(kTypeVoid, kQualPlain)));
+}
+
 // Contract: Analyzes pointer operand; diagnoses complete implicit-lifetime
 // aggregate pointee. Result type void.
 void AnalyzeBuiltinStartLifetime(VectorASTNode* node) {

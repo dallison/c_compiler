@@ -30,6 +30,35 @@
 #include "set.h"
 #include "type_traits_semantics.h"
 
+bool TypeMentionsUninstantiatedClassTemplate(TypeRecord* type) {
+  for (TypeRecord* cur = type; cur != NULL; cur = cur->next) {
+    if (TypeIsStructOrUnion(cur) && cur->info.struct_info != NULL &&
+        (cur->info.struct_info->is_template ||
+         cur->info.struct_info->defining_template_scope_count > 0) &&
+        cur->template_arguments == NULL) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// A local or class-template static constant whose initializer depends on
+// template parameters has no value until it is instantiated
+// (`constexpr int n = sizeof(T);`).  A concrete static member may also lack a
+// value until its initializer is evaluated on demand; that is not dependent.
+bool SymbolIsValueDependentConstant(Symbol* symbol) {
+  if (symbol == NULL || symbol->flags.value_set || symbol->type == NULL ||
+      !TypeIsIntegral(symbol->type) ||
+      (!symbol->flags.is_constexpr && !TypeIsConst(symbol->type))) {
+    return false;
+  }
+  Struct* owner = SymbolExtraOf(symbol)->static_data_member_class;
+  return (symbol->flags.is_block_scope &&
+          (symbol->storage & (STO(static) | STO(extern))) == 0) ||
+         (owner != NULL &&
+          (owner->is_template || owner->defining_template_scope_count > 0));
+}
+
 static bool DependentExpressionNodeContainsParameter(ASTNode* node,
                                                      void* data) {
   (void)data;
@@ -56,26 +85,13 @@ static bool DependentExpressionNodeContainsParameter(ASTNode* node,
   bool function_template = id->symbol->flags.is_template &&
                            id->symbol->type != NULL &&
                            TypeIsFunction(id->symbol->type);
-  // A local or class-template static constant whose initializer depends on
-  // template parameters has no value until it is instantiated
-  // (`constexpr int n = sizeof(T);`).  A concrete static member may also lack
-  // a value until its initializer is evaluated on demand; that is not
-  // dependent.
-  Struct* owner = SymbolExtraOf(id->symbol)->static_data_member_class;
-  bool value_dependent_constant =
-      !id->symbol->flags.value_set && id->symbol->type != NULL &&
-      TypeIsIntegral(id->symbol->type) &&
-      (id->symbol->flags.is_constexpr || TypeIsConst(id->symbol->type)) &&
-      ((id->symbol->flags.is_block_scope &&
-        (id->symbol->storage & (STO(static) | STO(extern))) == 0) ||
-       (owner != NULL &&
-        (owner->is_template || owner->defining_template_scope_count > 0)));
   return (id->symbol->flags.is_template_parameter &&
           id->symbol->template_parameter_index >= 0) ||
          SymbolDependentValueTemplateParameterIndex(id->symbol) >= 0 ||
-         value_dependent_constant ||
+         SymbolIsValueDependentConstant(id->symbol) ||
          (!function_template &&
           TypeContainsTemplateParameter(id->symbol->type)) ||
+         MemberFunctionOverloadsNameClassParameter(id->symbol) ||
          TemplateArgumentVectorContainsTemplateParameter(
              id->template_arguments);
 }

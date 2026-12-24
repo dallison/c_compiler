@@ -388,7 +388,8 @@ Symbol* TypeParserParseCXXSpecialMemberDeclarator(TypeParser* parser) {
   // `Cord::InlineRep::InlineRep(CordRep*)` names a typedef of the enclosing
   // class.  Ordinary out-of-line members install that scope before their
   // parameter list; constructors are parsed here and otherwise would not.
-  TypeParserInstallClassScope(&proto_parser, parser->cxx_member_owner);
+  // The scope lasts through the body, like that of any other member.
+  TypeParserInstallClassScope(parser, parser->cxx_member_owner);
   TypeRecord* func = NewFunctionTypeRecord();
   func->info.function.is_inline =
       parser->is_inline || parser->is_constexpr || parser->is_consteval;
@@ -2279,7 +2280,13 @@ static bool CXXStructHasDeletedMemberSpecialMemberKindImpl(
       continue;
     }
     TypeRecord* type = member->symbol->type;
-    if (!TypeIsStructOrUnion(type) || type->info.struct_info == NULL) {
+    // An implicit special member operates on every array element. Check
+    // deletion before synthesizing calls to the element's operations.
+    while (type != NULL && TypeIsFixedArray(type)) {
+      type = type->next;
+    }
+    if (type == NULL || !TypeIsStructOrUnion(type) ||
+        type->info.struct_info == NULL) {
       continue;
     }
     Struct* member_struct = type->info.struct_info;

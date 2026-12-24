@@ -248,6 +248,7 @@ static struct {
 
   {IR_OP(decsp), "decsp"},
   {IR_OP(savesp), "savesp"},
+  {IR_OP(frameaddr), "frameaddr"},
   {IR_OP(restoresp), "restoresp"},
 
     {IR_OP(builtin_va_start), "builtin_va_start"},
@@ -1560,6 +1561,7 @@ bool IRHasSideEffects(IRNode* node) {
     case IR_OP(asm):
     case IR_OP(decsp):
     case IR_OP(savesp):
+    case IR_OP(frameaddr):
     case IR_OP(restoresp):
       return true;
     default:

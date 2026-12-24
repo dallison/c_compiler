@@ -61,7 +61,7 @@ void AssemblerSectionAlign(AssemblerSection* section, int alignment) {
 
 AssemblerRelocation* NewAssemblerRelocation(AssemblerSymbol* sym, int32_t type,
                                             int32_t section, int32_t offset,
-                                            int32_t addend) {
+                                            int64_t addend) {
   AssemblerRelocation* r = malloc(sizeof(AssemblerRelocation));
   r->symbol = sym;
   r->type = type;
@@ -642,7 +642,7 @@ void AsmObjectAddRelocation(AsmObject* object, AssemblerRelocation* reloc) {
 
 void AsmObjectAddRelocationForSymbol(AsmObject* object, AssemblerSymbol* symbol,
                                      int32_t type, int32_t section,
-                                     int32_t offset, int32_t addend) {
+                                     int32_t offset, int64_t addend) {
   if (object->pass != ASM_OBJECT_FINAL_PASS) {
     return;
   }

@@ -796,40 +796,12 @@ void PreprocessorDefineArchitectureMacros(Preprocessor* p) {
     // Real aarch64 kernel ABI: Dave guest syscall numbers over svc #0.
     DefineLinuxUserspaceMacros(p);
     PreprocessorDefineMacro(p, "__DAVECC_DAVEOS__", "1");
-    String frame_raw;
-    StringInitImmutable(&frame_raw, "((void*)0)");
-    String frame_tokens;
-    Tokenize(p, &frame_raw, &frame_tokens, 0, true, false, false);
-    Vector frame_args;
-    VectorInit(&frame_args);
-    VectorAppend(&frame_args, NewString("n"));
-    Macro* frame_macro =
-        NewMacro("__builtin_frame_address", true, false, &frame_args,
-                 &frame_tokens, SOURCE_LOCATION_COMMAND_LINE);
-    HashTableInsert(&p->macros, frame_macro);
-    VectorDestruct(&frame_args);
-    StringDestruct(&frame_tokens);
   } else {
     PreprocessorDefineMacro(p, "__DAVECC_INTERPRETER_ABI__", "1");
     // ELF interpreter guests are a Linux userspace on the DaveCC syscall ABI.
     // Native Linux syscall numbers stay behind __DAVECC_NATIVE_LINUX__.
     if (InterpreterTargetUsesLinuxUserspace(compiler->target_name)) {
       DefineLinuxUserspaceMacros(p);
-      // Abseil's stack walker calls this builtin. Interpreter targets have no
-      // frame-pointer builtin yet, and a null result makes the walker stop.
-      String frame_raw;
-      StringInitImmutable(&frame_raw, "((void*)0)");
-      String frame_tokens;
-      Tokenize(p, &frame_raw, &frame_tokens, 0, true, false, false);
-      Vector frame_args;
-      VectorInit(&frame_args);
-      VectorAppend(&frame_args, NewString("n"));
-      Macro* frame_macro =
-          NewMacro("__builtin_frame_address", true, false, &frame_args,
-                   &frame_tokens, SOURCE_LOCATION_COMMAND_LINE);
-      HashTableInsert(&p->macros, frame_macro);
-      VectorDestruct(&frame_args);
-      StringDestruct(&frame_tokens);
     }
   }
 }
@@ -4816,6 +4788,33 @@ static void HandlePackPragma(TokenIterator* ti) {
   }
 }
 
+// GNU #pragma weak uses assembler names. Emit at file scope so the
+// directive works on either side of the declaration, including an
+// undefined reference to an optional library.
+static void HandleWeakPragma(Preprocessor* p, TokenIterator* ti) {
+  String name = {0}, alias = {0};
+  bool valid = GetIdentifierToken(ti, &name);
+  SkipSpaceTokens(ti);
+  if (valid && ModuleTokenIsPunctuator(ti, "=")) {
+    MoveToNextToken(ti);
+    valid = GetIdentifierToken(ti, &alias);
+    SkipSpaceTokens(ti);
+  }
+  if (!valid || CurrentToken(ti) != PPTOK(end)) {
+    PreprocessorWarning(p, "pragmas", "invalid #pragma weak directive");
+  } else {
+    String* directive = NewString(".weak ");
+    StringAppendString(directive, &name);
+    if (alias.length != 0) {
+      StringPrintf(directive, "\n.set %s, %s", name.value, alias.value);
+    }
+    StringAppendChar(directive, '\n');
+    VectorAppend(&compiler->toplevel_asm, directive);
+  }
+  StringDestruct(&alias);
+  StringDestruct(&name);
+}
+
 static void Pragma(Preprocessor* p, String* line, size_t pos) {
   if (!p->is_compiled_in) {
     return;
@@ -4875,10 +4874,13 @@ static void Pragma(Preprocessor* p, String* line, size_t pos) {
       } else {
         HandleDiagnosticPragma(&ti, kDiagnosticVendorGcc);
       }
+    } else if (MatchIdentifierToken(&ti, "weak")) {
+      HandleWeakPragma(p, &ti);
+      break;
     } else if (MatchIdentifierToken(&ti, "pack")) {
       HandlePackPragma(&ti);
     } else if (MatchIdentifierToken(&ti, "warning")) {
-      String warning;
+      String warning = {0};
       if (GetIdentifierToken(&ti, &warning)) {
         bool on = MatchIdentifierToken(&ti, "on");
         if (on) {
@@ -5806,6 +5808,14 @@ static void ExpandedMacroArgumentsDestruct(Vector* expanded_args) {
   VectorDestruct(expanded_args);
 }
 
+static bool ExpansionIsRescannedIn(MacroExpansion* expansion,
+                                   MacroExpansion* outer) {
+  while (expansion != NULL && expansion != outer) {
+    expansion = expansion->rescanned_in;
+  }
+  return expansion != NULL;
+}
+
 static void ProcessFunctionLikeReplacementText(Preprocessor* p,
                                    Macro* macro,
                                    TokenIterator* ti,
@@ -5834,6 +5844,20 @@ static void ProcessFunctionLikeReplacementText(Preprocessor* p,
   }
   MacroExpansion* expansion =
       NewMacroExpansion(macro->name.value, definition, invocation, parent);
+  // `f(2)(9)` with `#define f(a) a*g` and `#define g(a) f(a)`: the rescan of
+  // f's replacement is over once g has read its arguments from the tokens
+  // after it, so f may be replaced again.
+  if (parent != NULL) {
+    size_t end = TokenOrdinalAt(ti->input, ti->curr);
+    MacroExpansion* closing =
+        end > 0 && end <= active_token_expansions->length
+            ? VectorGet(active_token_expansions, end - 1)
+            : NULL;
+    while (expansion->rescanned_in != NULL &&
+           !ExpansionIsRescannedIn(closing, expansion->rescanned_in)) {
+      expansion->rescanned_in = expansion->rescanned_in->rescanned_in;
+    }
+  }
   Vector rep_map;
   InitTokenExpansions(&rep_map, &rep, expansion);
   Vector* saved_map = SwapActiveTokenExpansions(&rep_map);
@@ -6284,10 +6308,14 @@ static MacroExpansion* ExpansionWithAncestor(MacroExpansion* child,
   if (ancestor == NULL || child == ancestor) {
     return child;
   }
-  return NewMacroExpansion(child->name, child->definition, child->invocation,
-                           child->parent != NULL
-                               ? ExpansionWithAncestor(child->parent, ancestor)
-                               : ancestor);
+  MacroExpansion* expansion = NewMacroExpansion(
+      child->name, child->definition, child->invocation,
+      ExpansionWithAncestor(child->parent, ancestor));
+  if (child->rescanned_in != child->parent) {
+    expansion->rescanned_in =
+        ExpansionWithAncestor(child->rescanned_in, ancestor);
+  }
+  return expansion;
 }
 
 static MacroExpansion* ExpansionForCurrentToken(TokenIterator* ti, Macro* macro,
@@ -6321,7 +6349,7 @@ static bool TokenPaintedForMacro(TokenIterator* ti, Macro* macro) {
     return false;
   }
   for (MacroExpansion* exp = VectorGet(active_token_expansions, ordinal);
-       exp != NULL; exp = exp->parent) {
+       exp != NULL; exp = exp->rescanned_in) {
     if (exp->name != NULL && StringEqual(&macro->name, exp->name)) {
       return true;
     }

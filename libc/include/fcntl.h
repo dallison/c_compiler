@@ -277,6 +277,9 @@ int fcntl(int fd, int cmd, ...);
 int posix_fadvise(int fd, off_t offset, off_t len, int advice);
 int posix_fadvise64(int fd, off_t offset, off_t len, int advice);
 int posix_fallocate(int fd, off_t offset, off_t len);
+#if defined(__DAVECC_DAVEOS__)
+int posix_fallocate64(int fd, long offset, long len);
+#endif
 
 #ifdef __cplusplus
 }

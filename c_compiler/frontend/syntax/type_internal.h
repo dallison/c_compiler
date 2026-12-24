@@ -66,6 +66,16 @@ void AppendFunctionTemplateInstantiation(Symbol* templ, Symbol* symbol);
 void FunctionTemplateInstantiationCacheDelete(
     struct FunctionTemplateInstantiationCache* cache);
 bool DependentExpressionContainsTemplateParameter(struct ASTNode* expr);
+bool SymbolIsValueDependentConstant(struct Symbol* symbol);
+// True for a concrete template-id that still names the primary class because it
+// was written while an argument class was incomplete (`unique_ptr<Fwd>`).
+bool TypeIsDeferredClassSpecialization(TypeRecord* type);
+Symbol* FindExistingClassSpecialization(TypeParser* parser, Symbol* templ,
+                                        Vector* args);
+void AppendTemplateInstantiationName(String* name, Symbol* templ, Vector* args);
+// True if an argument names the injected class of a template (or a class nested
+// in one) rather than a specialization, and so is dependent.
+bool TemplateArgumentsNameClassTemplatePattern(Vector* args);
 
 TypeRecord* NewDecltypeReference(TypeRecord* expr_type, bool rvalue);
 TypeRecord* NewDecltypePrvalueType(TypeRecord* expr_type);
@@ -77,6 +87,9 @@ void ParseCXXExceptionSpecifier(TypeParser* parser, TypeRecord* func);
 CXXRefQualifier ParseCXXRefQualifier(TypeParser* parser);
 
 bool CXXAliasTemplatePatternNamesClassTemplate(Symbol* alias);
+TypeRecord* InstantiateClassTemplateForMemberLookup(TypeParser* parser,
+                                                    Symbol* templ,
+                                                    Vector* args);
 TypeRecord* InstantiateSimpleClassTemplate(TypeParser* parser, Symbol* templ,
                                            Vector* args);
 TypeRecord* InstantiateAliasClassTemplate(TypeParser* parser, Symbol* alias,
@@ -112,6 +125,7 @@ bool StructContainsTemplateParameter(Struct* str);
 // True when a lambda call operator's body names a template parameter of an
 // enclosing template, rather than only the operator's own parameters.
 bool LambdaCallOperatorBodyDependsOnEnclosingTemplate(Symbol* call_operator);
+bool MemberFunctionOverloadsNameClassParameter(Symbol* symbol);
 void AppendTemplateInstantiationName(String* name, Symbol* templ, Vector* args);
 Vector* CompleteClassTemplateArguments(TypeParser* parser, Struct* template_struct,
                                        Vector* args);

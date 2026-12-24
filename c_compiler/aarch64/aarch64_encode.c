@@ -646,13 +646,13 @@ void AARCH64EmitUnconditionalBranchImmediate(AsmObject* object, int32_t offset,
 }
 
 void AARCH64EmitUnconditionalBranchToSymbol(Assembler* assembler,
-                                            AssemblerSymbol* sym, bool link,
+                                            AssemblerSymbol* sym, int64_t addend, bool link,
                                             bool pic) {
   AsmObject* object = &assembler->object;
   int32_t instruction_offset = (int32_t)AsmObjectCurrentAddress(object);
   bool known = sym->defined && sym->section == object->current_section &&
                sym->binding != SYM_BIND(weak);
-  int32_t offset = known ? (int32_t)(sym->value - instruction_offset) : 0;
+  int64_t offset = 0;
   if (!known) {
     /* PIC calls and tail-calls to global/weak symbols must go via the PLT.
      * Tail calls emit `b` (JUMP26); without a PLT reloc the linker patches
@@ -665,13 +665,13 @@ void AARCH64EmitUnconditionalBranchToSymbol(Assembler* assembler,
     }
     AsmObjectAddRelocationForSymbol(object, sym, reloc_type,
                                     object->current_section,
-                                    instruction_offset, 0);
+                                    instruction_offset, addend);
   } else {
-    int32_t off = offset < 0 ? -offset : offset;
-    if (off > (1 << 28) || (off & 3) != 0) {
+    offset = (int64_t)((uint64_t)sym->value + addend - instruction_offset);
+    if (offset < -(1 << 27) || offset >= (1 << 27) || (offset & 3) != 0) {
       AssemblerError(assembler, "Branch offset out of range");
       return;
     }
   }
-  AARCH64EmitUnconditionalBranchImmediate(object, offset, link);
+  AARCH64EmitUnconditionalBranchImmediate(object, (int32_t)offset, link);
 }

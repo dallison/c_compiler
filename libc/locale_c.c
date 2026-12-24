@@ -163,7 +163,13 @@ struct __davecc_locale {
 };
 
 static struct __davecc_locale global_locale = {"C"};
+// These targets have neither threads nor thread-local storage.
+#if defined(__6502__) || defined(__W65C02__) || defined(__p_code__) || \
+    defined(__wasm32__) || defined(__xtensa__)
+static locale_t thread_locale;
+#else
 static __thread locale_t thread_locale;
+#endif
 
 locale_t newlocale(int category_mask, const char* locale, locale_t base) {
   const char* name;

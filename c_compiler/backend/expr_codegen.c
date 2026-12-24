@@ -5964,8 +5964,15 @@ static IRNode* GenerateMemberReference(Generator* gen, BinaryASTNode* node) {
   }
   if (member->member->is_static) {
     Symbol* symbol = member->member->symbol;
+    // The object expression is evaluated even though its value is not used
+    // (`next().count`).
+    if (node->left != NULL && node->left->op != AST_OP(identifier)) {
+      GenerateExpression(gen, node->left);
+    }
     IRNode* var_ref = GeneratorGetVariable(gen, symbol);
-    if ((node->base.flags & kASTNeedAddress) != 0) {
+    // `obj.f` naming a static member function is the function's address.
+    if ((node->base.flags & kASTNeedAddress) != 0 ||
+        TypeIsFunction(symbol->type)) {
       return var_ref;
     }
     if (TypeIsArray(symbol->type) || TypeIsVector(symbol->type) ||
@@ -7680,6 +7687,63 @@ static IRNode* GenerateBuiltinAlloca(Generator* gen, VectorASTNode* node) {
   return GeneratorReloadSpilledValue(gen, holder, node->base.type);
 }
 
+// The frame record is the caller's frame pointer followed by the return
+// address, so each level up is one load.  Targets that keep no such record
+// answer null, as GCC does when it cannot walk the stack.
+static IRNode* GenerateBuiltinFrameAddress(Generator* gen,
+                                           VectorASTNode* node) {
+  if (gen->for_constant_evaluation || !compiler->target->has_frame_record) {
+    return GeneratorGetIntConstant(gen, node->base.type, 0);
+  }
+  int64_t level = 0;
+  EvaluateIntegerExpression(node->children->value.p[0], &level);
+  IRNode* raw =
+      IRSetType(GeneratorEmit(gen, NewIR(IR_OP(tmp))), node->base.type);
+  GeneratorEmit(gen, NewIR1(IR_OP(frameaddr), raw));
+  IRNode* holder = GeneratorSpillValueToTemp(gen, raw, node->base.type);
+  // Walk at run time. Even an arbitrarily large constant depth must not
+  // expand the IR, and the outermost frame may have a null predecessor.
+  IRNode* done = NULL;
+  if (level > 0) {
+    TypeRecord* depth = NewTypeRecordWithSize(kTypeLongLong, kQualPlain);
+    IRNode* remaining = GeneratorSpillValueToTemp(
+        gen, GeneratorGetIntConstant(gen, depth, level), depth);
+    IRNode* loop = GeneratorEmit(gen, NewIR(IR_OP(label)));
+    IRNode* current = GeneratorReloadSpilledValue(gen, holder, node->base.type);
+    IRNode* caller = IRSetType(
+        GeneratorEmit(gen, NewIR1(IR_OP(loada), current)), node->base.type);
+    GeneratorEmit(gen, NewIR2(IR_OP(storea), holder, caller));
+    done = NewIR(IR_OP(label));
+    GeneratorEmit(gen, NewIR2(IR_OP(bfalse),
+        GeneratorReloadSpilledValue(gen, holder, node->base.type), done));
+    IRNode* count = GeneratorReloadSpilledValue(gen, remaining, depth);
+    IRNode* next = IRSetType(GeneratorEmit(gen, NewIR2(
+        IR_OP(subi), count, GeneratorGetIntConstant(gen, depth, 1))), depth);
+    GeneratorEmit(gen, NewIR2(GetStoreOpcodeForType(depth), remaining, next));
+    GeneratorEmit(gen, NewIR2(IR_OP(btrue),
+        GeneratorReloadSpilledValue(gen, remaining, depth), loop));
+  }
+  IRNode* frame = GeneratorReloadSpilledValue(gen, holder, node->base.type);
+  if (node->base.op == AST_OP(builtin_return_address)) {
+    IRNode* slot = IRSetType(
+        GeneratorEmit(gen, NewIR2(IR_OP(adda), frame,
+                                  GeneratorGetIntConstant(
+                                      gen, NULL,
+                                      compiler->target->pointer_size))),
+        node->base.type);
+    frame = IRSetType(GeneratorEmit(gen, NewIR1(IR_OP(loada), slot)),
+                      node->base.type);
+    if (done != NULL) {
+      GeneratorEmit(gen, NewIR2(IR_OP(storea), holder, frame));
+    }
+  }
+  if (done != NULL) {
+    GeneratorEmit(gen, done);
+    return GeneratorReloadSpilledValue(gen, holder, node->base.type);
+  }
+  return frame;
+}
+
 static IRNode* GenerateBuiltinStartLifetime(Generator* gen,
                                             VectorASTNode* node) {
   if (!gen->for_constant_evaluation) {
@@ -8747,6 +8811,11 @@ IRNode* GenerateExpression(Generator* gen, ASTNode* node) {
 
     case AST_OP(builtin_alloca):
       result = GenerateBuiltinAlloca(gen, vector_node);
+      break;
+
+    case AST_OP(builtin_frame_address):
+    case AST_OP(builtin_return_address):
+      result = GenerateBuiltinFrameAddress(gen, vector_node);
       break;
 
     case AST_OP(builtin_observable_checkpoint):

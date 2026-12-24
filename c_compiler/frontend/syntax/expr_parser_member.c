@@ -397,13 +397,9 @@ ASTNode* NewStaticMemberReference(Syntax* syntax,
     if (member != NULL) {
       break;
     }
-    // A local class sees the names of the class whose member function it is
-    // defined in; only its static members are usable there ([class.local]).
-    Symbol* enclosing = owner->access_enclosing_function;
-    owner = enclosing != NULL && enclosing->type != NULL &&
-                    TypeIsFunction(enclosing->type)
-                ? enclosing->type->info.function.cxx_member_owner
-                : NULL;
+    // Only the static members of an enclosing class are usable without an
+    // object ([class.local], [class.nest]).
+    owner = StructScopeParent(owner);
     in_enclosing_class = true;
   }
   StringDestruct(&member_name);
@@ -487,7 +483,7 @@ Symbol* CurrentClassSelfTagSymbol(Syntax* syntax,
   // a nested class sees the enclosing classes' injected-class-names too
   // (`Spy<void>{}` inside `Spy<T>::Combiner`).
   const char* last = FullyQualifiedIdentifierLast(name);
-  for (; owner != NULL; owner = owner->lexical_parent) {
+  for (; owner != NULL; owner = StructScopeParent(owner)) {
     if (owner->tag_name != NULL && owner->tag_symbol != NULL &&
         strcmp(last, owner->tag_name->value) == 0) {
       return owner->tag_symbol;

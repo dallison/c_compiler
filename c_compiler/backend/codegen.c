@@ -3058,14 +3058,14 @@ static void GenerateFunctionIRImpl(Generator* gen) {
 
     GenerateNoexceptGuardLeave(gen, &noexcept_guard);
 
+    // Falling off main returns zero even when an earlier explicit return
+    // already created a shared epilogue. Only set the result on this path.
+    if (is_main) {
+      IRNode* zero = GeneratorEmitConstant(
+          gen, NewIntIRConstant(NewTypeRecordWithSize(kTypeInt, kQualPlain), 0));
+      GeneratorEmit(gen, NewIR1(IR_OP(resulti), zero));
+    }
     if (gen->return_label == NULL) {
-      if (strcmp(gen->func->info.function.symbol->name.value, "main") == 0) {
-        // main: add a resulti 0.
-        IRNode* zero = GeneratorEmitConstant(gen,
-                                             NewIntIRConstant(
-                                                              NewTypeRecordWithSize(kTypeInt, kQualPlain), 0));
-        GeneratorEmit(gen, NewIR1(IR_OP(resulti), zero));
-      }
       GeneratorEmit(gen, NewIR(IR_OP(leave)));
       GeneratorEmit(gen, NewIR(IR_OP(ret)));
     } else {

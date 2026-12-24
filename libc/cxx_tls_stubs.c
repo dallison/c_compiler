@@ -2,13 +2,7 @@
 //  cxx_tls_stubs.c
 //  libc
 //
-//  Archive fallbacks used when a C++ translation unit does not emit dynamic
-//  thread_local lifetime functions.
+//  Kept for runtime source lists that build this object separately. TLS
+//  callbacks are registered from .init_array; there are no process-wide
+//  weak symbols to supply when a program has no dynamic thread_local objects.
 //
-
-void __davecc_tls_thread_init_impl(void) __attribute__((weak));
-void __davecc_tls_thread_fini_impl(void) __attribute__((weak));
-
-void __davecc_tls_thread_init_impl(void) {}
-
-void __davecc_tls_thread_fini_impl(void) {}

@@ -126,6 +126,14 @@ static ASTNode* FoldConstantIdentifier(IdentifierASTNode* node) {
 // Contract: May replace `actual` in its parent with a scalar constant; otherwise
 // returns `actual` unchanged.
 ASTNode* FoldConstantArgument(ASTNode* actual) {
+  // Lowering a static member call through an object sequences the receiver
+  // before the first argument with a comma. The right operand was analyzed
+  // as a call argument, so its lvalue-to-rvalue conversion is still pending.
+  if (actual != NULL && actual->op == AST_OP(comma)) {
+    BinaryASTNode* comma = (BinaryASTNode*)actual;
+    comma->right = FoldConstantArgument(comma->right);
+    return actual;
+  }
   if (actual == NULL || actual->op != AST_OP(identifier) ||
       actual->type == NULL || TypeIsStructOrUnion(actual->type) ||
       TypeIsArray(actual->type) || TypeIsFunction(actual->type)) {

@@ -138,13 +138,13 @@ static ReservedWord reserved_words[] = {
 // C keywords introduced after C99.  Unlike the legacy table above, entries in
 // this table remain ordinary identifiers until their standard is selected.
 static CReservedWord c_reserved_words[] = {
-  {"_Alignas", TOK(alignas), kLanguageStandardC11},
-  {"_Alignof", TOK(alignof), kLanguageStandardC11},
-  {"_Atomic", TOK(atomic), kLanguageStandardC11},
+  {"_Alignas", TOK(alignas), kLanguageStandardC89},
+  {"_Alignof", TOK(alignof), kLanguageStandardC89},
+  {"_Atomic", TOK(atomic), kLanguageStandardC89},
   {"_BitInt", TOK(bitint), kLanguageStandardC23},
-  {"_Noreturn", TOK(noreturn), kLanguageStandardC11},
-  {"_Static_assert", TOK(static_assert), kLanguageStandardC11},
-  {"_Thread_local", TOK(thread_local), kLanguageStandardC11},
+  {"_Noreturn", TOK(noreturn), kLanguageStandardC89},
+  {"_Static_assert", TOK(static_assert), kLanguageStandardC89},
+  {"_Thread_local", TOK(thread_local), kLanguageStandardC89},
   {"alignas", TOK(alignas), kLanguageStandardC23},
   {"alignof", TOK(alignof), kLanguageStandardC23},
   {"bool", TOK(bool), kLanguageStandardC23},
@@ -2318,7 +2318,9 @@ static void CollectNumber(Lex* lex, char ch) {
   if (lex->assembler_mode && ch == '$') {
     lex->pos++;     // Skip $.
     CollectHex(lex);
-  } else if (compiler != NULL && compiler->preprocess_only) {
+  } else if (compiler != NULL && compiler->preprocess_only &&
+             !lex->preprocessor_mode) {
+    // A number in an `#if` expression is lexed below: it needs its value.
     // -E emits preprocessing tokens.  A pp-number is a digit or `.` digit,
     // then digits, `.`, identifier characters, and `+`/`-` after e/E/p/P.
     // The C lexer would split `0.9.0rc4` into `0.9.0` and `rc4`.

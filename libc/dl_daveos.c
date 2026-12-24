@@ -12,9 +12,14 @@
 
 #if defined(__DAVECC_DAVEOS__)
 #include <davecc_daveos_syscalls.h>
+#include <davecc_rtld.h>
 
-static char dl_error_buf[64];
-static int dl_error_set;
+void __davecc_finalize_range(uintptr_t start, uintptr_t end);
+
+/* POSIX allows dlerror state per thread, and one thread's failure must not
+ * overwrite the message another is about to read. */
+static __thread char dl_error_buf[256];
+static __thread int dl_error_set;
 
 static void dl_clear(void) { dl_error_set = 0; }
 
@@ -73,6 +78,16 @@ static void dl_run_fini(const struct daveos_dlclose_info* info) {
 void* dlopen(const char* path, int mode) {
   long h;
   dl_clear();
+  if (__davecc_rtld != NULL) {
+    /* A constructor, TLS initializer or finalizer may itself call dl*. */
+    char error[sizeof(dl_error_buf)] = {0};
+    void* handle = __davecc_rtld->open(
+        path, mode, __builtin_return_address(0), __davecc_finalize_range,
+        error, sizeof(error));
+    dl_clear();
+    if (handle == NULL) dl_set(error);
+    return handle;
+  }
   if (path == NULL) {
     errno = EINVAL;
     dl_set("invalid argument");
@@ -86,13 +101,21 @@ void* dlopen(const char* path, int mode) {
   return (void*)(uintptr_t)h;
 }
 
-void* dlsym(void* handle, const char* symbol) {
+static void* dl_lookup(void* handle, const char* symbol, const void* caller) {
   long addr;
   dl_clear();
   if (symbol == NULL) {
     errno = EINVAL;
     dl_set("invalid argument");
     return NULL;
+  }
+  if (__davecc_rtld != NULL) {
+    char error[sizeof(dl_error_buf)] = {0};
+    void* found = __davecc_rtld->sym(handle, symbol, caller, error, sizeof(error));
+    /* A symbol may legitimately have the value 0; only a message is failure. */
+    dl_clear();
+    if (error[0] != '\0') dl_set(error);
+    return found;
   }
   addr = syscall(DAVEOS_SYS_DLSYM, handle, symbol);
   if (addr < 0) {
@@ -107,10 +130,22 @@ void* dlsym(void* handle, const char* symbol) {
   return (void*)(uintptr_t)addr;
 }
 
+void* dlsym(void* handle, const char* symbol) {
+  return dl_lookup(handle, symbol, __builtin_return_address(0));
+}
+
 int dlclose(void* handle) {
   struct daveos_dlclose_info info;
   long r;
   dl_clear();
+  if (__davecc_rtld != NULL) {
+    char error[sizeof(dl_error_buf)] = {0};
+    int status = __davecc_rtld->close(handle, __davecc_finalize_range,
+                                      error, sizeof(error));
+    dl_clear();
+    if (status != 0) dl_set(error);
+    return status;
+  }
   if (handle == NULL) {
     errno = EINVAL;
     dl_set("invalid argument");
@@ -196,6 +231,9 @@ int dl_iterate_phdr(int (*callback)(struct dl_phdr_info* info, size_t size,
   if (callback == NULL) {
     return 0;
   }
+  if (__davecc_rtld != NULL) {
+    return __davecc_rtld->iterate(callback, data);
+  }
   for (int64_t index = 0;; index++) {
     struct DaveOsDlPhdr object;
     long rc = syscall(DAVEOS_SYS_DL_ITERATE, index, &object);
@@ -227,6 +265,9 @@ int dladdr(const void* address, Dl_info* info) {
   if (address == NULL || info == NULL) {
     return 0;
   }
+  if (__davecc_rtld != NULL) {
+    return __davecc_rtld->address(address, info);
+  }
   uintptr_t addr = (uintptr_t)address;
   for (int64_t index = 0;; index++) {
     struct DaveOsDlPhdr object;
@@ -250,13 +291,23 @@ int dladdr(const void* address, Dl_info* info) {
 
 void* dlvsym(void* handle, const char* symbol, const char* version) {
   (void)version;
-  return dlsym(handle, symbol);
+  return dl_lookup(handle, symbol, __builtin_return_address(0));
 }
 
 int dlinfo(void* handle, int request, void* info) {
   if (request != RTLD_DI_LINKMAP || info == NULL) {
     errno = EINVAL;
     return -1;
+  }
+  if (__davecc_rtld != NULL) {
+    struct link_map* map = __davecc_rtld->link_map(handle);
+    if (map == NULL) {
+      errno = EINVAL;
+      dl_set("bad handle");
+      return -1;
+    }
+    *(struct link_map**)info = map;
+    return 0;
   }
   uintptr_t want = (uintptr_t)handle;
   for (int64_t index = 0;; index++) {

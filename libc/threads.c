@@ -1525,6 +1525,7 @@ int pthread_attr_getscope(const pthread_attr_t* attr, int* scope) {
 }
 
 #if !defined(__DAVECC_NATIVE_DARWIN__)
+#if !defined(__DAVECC_DAVEOS__)
 static int ParseMapsHex(const char** p, unsigned long long* out) {
   unsigned long long value = 0;
   int digits = 0;
@@ -1607,9 +1608,27 @@ static int CurrentStackFromMaps(void** stackaddr, size_t* stacksize,
   close(fd);
   return -1;
 }
+#endif
 
 int pthread_getattr_np(pthread_t thread, pthread_attr_t* attr) {
   if (attr == NULL) return EINVAL;
+#if defined(__DAVECC_DAVEOS__)
+  // /proc/self/maps can merge an unguarded stack with adjacent TLS or
+  // other anonymous memory. Only the creator knows the allocation bounds.
+  struct daveos_thread_create info;
+  long result = syscall(SYS_THREAD_GETATTR, thread, &info);
+  if (result < 0) return (int)-result;
+  int rc = pthread_attr_init(attr);
+  if (rc != 0) return rc;
+  attr->stackaddr = (void*)(uintptr_t)info.stack_base;
+  attr->stacksize = (size_t)info.stack_size;
+  attr->guardsize = (size_t)info.guard_size;
+  attr->stack_set = 1;
+  if (info.flags & DAVEOS_THREAD_DETACHED) {
+    attr->detachstate = PTHREAD_CREATE_DETACHED;
+  }
+  return 0;
+#else
   if (thread != pthread_self()) return ESRCH;
   int rc = pthread_attr_init(attr);
   if (rc != 0) return rc;
@@ -1624,23 +1643,6 @@ int pthread_getattr_np(pthread_t thread, pthread_attr_t* attr) {
   }
 #endif
 
-#if defined(__DAVECC_DAVEOS__)
-  {
-    char marker;
-    uintptr_t sp = (uintptr_t)&marker;
-    const uintptr_t stack_top = (uintptr_t)1 << 48;
-    const uintptr_t stack_max = (uintptr_t)8 * 1024u * 1024u;
-    const uintptr_t stack_limit = stack_top - stack_max;
-    if (sp >= stack_limit && sp < stack_top) {
-      attr->stackaddr = (void*)stack_limit;
-      attr->stacksize = (size_t)stack_max;
-      attr->guardsize = 0;
-      attr->stack_set = 1;
-      return 0;
-    }
-  }
-#endif
-
   void* stackaddr = NULL;
   size_t stacksize = 0;
   size_t guardsize = 0;
@@ -1652,6 +1654,7 @@ int pthread_getattr_np(pthread_t thread, pthread_attr_t* attr) {
   attr->guardsize = guardsize;
   attr->stack_set = 1;
   return 0;
+#endif
 }
 #endif
 
@@ -2747,7 +2750,9 @@ static int SemCheck(sem_t* sem) {
 
 static int SemBlock(struct SemRep* sem, long long timeout_us) {
 #if defined(SEM_HAS_ADDR_WAIT)
-  int expected = __atomic_load_n(&sem->value, __ATOMIC_ACQUIRE);
+  // SemDown only blocks on zero. A post between its check and this wait
+  // must cause a mismatch, not become the new value to sleep on.
+  int expected = 0;
   int waited = __davecc_addr_wait(&sem->value, &expected, sizeof(expected),
                                   timeout_us);
   if (waited == thrd_timedout) return ETIMEDOUT;

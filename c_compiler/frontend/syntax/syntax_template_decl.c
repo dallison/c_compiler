@@ -446,24 +446,24 @@ static void MarkTemplateDeclaration(Syntax* syntax, ASTNode* node) {
                                    syntax->current_template_requires_clause);
       syntax->current_template_requires_clause = NULL;
     }
+    bool inserted = false;
     if (class_template->lexical_parent == NULL ||
         !already_class_template) {
       Symbol* alias = NewSymbol(syntax->last_parsed_tag->name.value,
                                 syntax->last_parsed_tag->type, STO(typedef));
       alias->namespace_ = syntax->last_parsed_tag->namespace_;
       alias->flags.is_template = true;
-      if (!SyntaxAddSymbol(syntax, alias)) {
+      inserted = SyntaxAddSymbol(syntax, alias);
+      if (!inserted) {
         SymbolDelete(alias);
-        Symbol* existing_alias =
-            SyntaxFindSymbol(syntax, &syntax->last_parsed_tag->name);
-        if (existing_alias != NULL &&
-            StorageIs(existing_alias->storage, STO(typedef))) {
-          existing_alias->flags.is_template = true;
-        }
       }
-    } else {
+    }
+    if (!inserted) {
+      // The template-parameter scope is now closed. Bind the ordinary
+      // name in the declaration's own scope, without following imports.
       Symbol* existing_alias =
           SyntaxFindTopScopeSymbol(syntax, &syntax->last_parsed_tag->name);
+      BindInjectedClassAlias(existing_alias, syntax->last_parsed_tag);
       if (existing_alias != NULL &&
           StorageIs(existing_alias->storage, STO(typedef)) &&
           existing_alias->type != NULL &&

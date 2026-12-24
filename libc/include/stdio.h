@@ -117,6 +117,9 @@ typedef struct FILE {
 #define FILENAME_MAX 256
 #endif
 #define L_tmpnam 16
+#if defined(__DAVECC_DAVEOS__)
+#define P_tmpdir "/tmp"
+#endif
 
 #define SEEK_SET 0
 #define SEEK_CUR 1
@@ -153,6 +156,18 @@ int remove(const char *filename);
 int rename(const char *old, const char *newpath);
 FILE *tmpfile(void);
 char *tmpnam(char *s);
+#if defined(__DAVECC_DAVEOS__)
+/* off_t is 64 bits wide, so these are the plain functions. */
+typedef fpos_t fpos64_t;
+FILE *fopen64(const char * restrict filename, const char * restrict mode);
+FILE *freopen64(const char * restrict filename, const char * restrict mode,
+     FILE * restrict stream);
+FILE *tmpfile64(void);
+int fseeko64(FILE *stream, long offset, int whence);
+long ftello64(FILE *stream);
+int fgetpos64(FILE * restrict stream, fpos64_t * restrict pos);
+int fsetpos64(FILE *stream, const fpos64_t *pos);
+#endif
 int fclose(FILE *stream);
 int fflush(FILE *stream);
 FILE *fopen(const char * restrict filename,

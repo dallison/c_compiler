@@ -817,7 +817,18 @@ static bool DependentTemplateExpressionVisitor(ASTNode* node, void* data,
     // `sizeof(T)` is value-dependent.  The node's own type is size_t; the
     // operand type lives on the sizeof node, not in a child expression.
     SizeofASTNode* sizeof_node = (SizeofASTNode*)node;
-    if (TypeContainsTemplateParameter(sizeof_node->type_operand)) {
+    if (TypeContainsTemplateParameter(sizeof_node->type_operand) ||
+        TypeMentionsUninstantiatedClassTemplate(sizeof_node->type_operand)) {
+      *(bool*)data = true;
+      return false;
+    }
+  }
+  if (node->op == AST_OP(cast)) {
+    // `static_cast<T>(1)`, and `offsetof(Box, m)` inside `Box<T>`, which is
+    // spelled as an access through a null `Box*`.
+    TypeRecord* cast_type = ((CastASTNode*)node)->cast_type;
+    if (TypeContainsTemplateParameter(cast_type) ||
+        TypeMentionsUninstantiatedClassTemplate(cast_type)) {
       *(bool*)data = true;
       return false;
     }
@@ -835,6 +846,10 @@ static bool DependentTemplateExpressionVisitor(ASTNode* node, void* data,
       (!function_template_id &&
        TypeContainsTemplateParameter(id->symbol->type)) ||
       TemplateArgumentVectorIsDependent(id->template_arguments)) {
+    *(bool*)data = true;
+    return false;
+  }
+  if (SymbolIsValueDependentConstant(id->symbol)) {
     *(bool*)data = true;
     return false;
   }

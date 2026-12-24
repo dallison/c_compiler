@@ -4674,10 +4674,17 @@ void ParseStructMembers(TypeParser* parser, Struct* str, bool is_union,
     AddImplicitCXXSpecialMembers(parser, str, str->tag_symbol);
     AddImplicitCXXDestructorIfNeeded(parser, str, str->tag_symbol);
   }
-  // Deferred inline bodies can call virtual members and need the implicit
-  // __vptr field (and adjusted member offsets) before they are re-parsed.
+  // Complete-class contexts can fold sizeof immediately. Finish the layout,
+  // including hidden pointers, virtual bases and tail padding, before replay.
   UpdateCXXAbstractStatus(str);
   AddCXXVPtrMember(parser, str);
+  AddCXXVBPtrMember(parser, str);
+  str->non_virtual_size = str->next_offset;
+  LayoutCXXVirtualBaseSpecifiers(str);
+  FinalizeStructAlignment(str);
+  // The class is complete from here on: what was deferred until the closing
+  // brace, including the return types below, may use it as such.
+  str->being_defined = false;
   MaterializeDeferredMemberReturnTypes(parser, str);
   // Re-parse the deferred inline bodies in complete-class context, then
   // restore this frame's collection pointer.  Bodies of a nested class stay

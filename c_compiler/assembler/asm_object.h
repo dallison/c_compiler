@@ -113,12 +113,12 @@ typedef struct AssemblerRelocation {
   int32_t type;
   int32_t section;
   int32_t offset;
-  int32_t addend;
+  int64_t addend;
 } AssemblerRelocation;
 
 AssemblerRelocation* NewAssemblerRelocation(AssemblerSymbol* sym, int32_t type,
                                             int32_t section, int32_t offset,
-                                            int32_t addend);
+                                            int64_t addend);
 void AssemblerRelocationDestruct(AssemblerRelocation* reloc);
 void AssemblerRelocationDelete(AssemblerRelocation* reloc);
 
@@ -238,7 +238,7 @@ void AsmObjectAlignCurrentSectionWithFill(AsmObject* object, int alignment,
 void AsmObjectAddRelocation(AsmObject* object, AssemblerRelocation* reloc);
 void AsmObjectAddRelocationForSymbol(AsmObject* object, AssemblerSymbol* symbol,
                                      int32_t type, int32_t section,
-                                     int32_t offset, int32_t addend);
+                                     int32_t offset, int64_t addend);
 
 AssemblerSymbol* AsmObjectDefineLabel(AsmObject* object, struct Assembler* assembler,
                                       String* spelling);

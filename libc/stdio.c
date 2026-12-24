@@ -91,7 +91,9 @@ void __davecc_stdio_fini(void) {
   fflush(NULL);
 }
 
-#if !defined(__6502__)
+#include <syscall.h>
+
+#if defined(__DAVECC_HAS_THREADS__)
 #include <pthread.h>
 
 static pthread_mutex_t stdio_file_lock;
@@ -121,6 +123,16 @@ void funlockfile(FILE* stream) {
   (void)stream;
   pthread_mutex_unlock(&stdio_file_lock);
 }
+#elif !defined(__6502__)
+// One thread, so the lock is always free.
+void flockfile(FILE* stream) { (void)stream; }
+
+int ftrylockfile(FILE* stream) {
+  (void)stream;
+  return 0;
+}
+
+void funlockfile(FILE* stream) { (void)stream; }
 #endif
 
 // setbuf/setvbuf are in stdio_setvbuf.c and feof/ferror/clearerr are in

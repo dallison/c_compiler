@@ -6,6 +6,7 @@ set -euo pipefail
 
 ROOT="${TEST_SRCDIR:-$(pwd)}/${TEST_WORKSPACE:-}"
 DAVECC="$ROOT/$1"
+export DAVECC_INCLUDE_DIR="$ROOT/libc/include"
 WORK="$(mktemp -d "${TEST_TMPDIR:-/tmp}/cxx-hotspot-frontend.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 
@@ -1308,27 +1309,156 @@ int count_range(const RangeBag& s) {
 
 // HarfBuzz: member-template default names the class parameter, and a
 // conversion operator template is used while a class argument is incomplete.
+template<int V> struct TraitResult { static constexpr int value = V; };
 template<typename Iter>
 struct SourceTrait {
   template<typename Iter2 = Iter>
-  static constexpr int impl(int) { return 1; }
-  static constexpr int impl(...) { return 0; }
+  static constexpr TraitResult<sizeof(Iter2)> impl(int) { return {}; }
+  static constexpr TraitResult<0> impl(...) { return {}; }
   static constexpr int value = decltype(impl(0))::value;
 };
-static_assert(SourceTrait<int>::value == 1, "source default");
+static_assert(SourceTrait<int>::value == sizeof(int), "source default");
 
 struct Accel { int x; };
 struct IncompleteFace;
 template<typename Data>
-struct LazyLoader {
+struct FaceLoader {
   const Accel* get() const { return nullptr; }
   template<typename C> operator const C*() const { return get(); }
 };
-const Accel* use_lazy(const LazyLoader<IncompleteFace>& loader) {
+const Accel* use_lazy(const FaceLoader<IncompleteFace>& loader) {
   return loader;
 }
 SRC
 "$DAVECC" -target aarch64-unknown-daveos-davecc -std=c++14 -c \
   -o "$WORK/harfbuzz_regressions.o" "$WORK/harfbuzz_regressions.cpp" ||
   fail "compile harfbuzz_regressions.cpp failed"
+
+# Exercise the ABI across TUs. A shared link permits unresolved references,
+# and a single TU can hide a nested class bound to the wrong specialization.
+cat >"$WORK/late.cpp" <<'SRC'
+extern "C" {
+  __attribute__((visibility("default"))) int create_vm(void**);
+}
+int create_vm(int);
+struct Interpreter {
+  template<bool A, bool B> static int run(int);
+  template<bool flag> int step(int);
+  int call();
+};
+template<class T> struct Data {
+  struct Printer {
+    static int summary(double);
+    static int summary(unsigned long);
+    static int details(Data<double>*);
+    static int details(Data<unsigned long>*);
+  };
+  int run(T v) { return Printer::summary(v) + Printer::details(this); }
+};
+#ifdef PROVIDER
+int create_vm(void** p) { return p != nullptr; }
+int create_vm(int n) { return n; }
+template int Interpreter::run<true, false>(int);
+int Interpreter::call() { return step<true>(2) + step<false>(3); }
+template<bool A, bool B> int Interpreter::run(int v) { return v + A + 2*B; }
+template<bool flag> int Interpreter::step(int v) { return v + flag; }
+template<> int Data<double>::Printer::summary(double) { return 1; }
+template<> int Data<unsigned long>::Printer::summary(unsigned long) { return 2; }
+template<> int Data<double>::Printer::details(Data<double>*) { return 3; }
+template<> int Data<unsigned long>::Printer::details(Data<unsigned long>*) { return 4; }
+#else
+extern "C" int _start() {
+  Interpreter i;
+  Data<double> a;
+  Data<unsigned long> b;
+  return create_vm(nullptr) + create_vm(1) + i.call() +
+         Interpreter::run<true, false>(5) + a.run(0.0) + b.run(0);
+}
+#endif
+SRC
+for side in PROVIDER CLIENT; do
+  "$DAVECC" -target aarch64-unknown-daveos-davecc -std=c++14 -O3 \
+    -fno-exceptions -D"$side" -c "$WORK/late.cpp" -o "$WORK/$side.o"
+done
+"$DAVECC" -target aarch64-unknown-daveos-davecc -nostdlib -static \
+  -Wl,-e -Wl,_start "$WORK/PROVIDER.o" "$WORK/CLIENT.o" -o "$WORK/late" ||
+  fail "missing explicit, late or nested specialization"
+
+# HotSpot links each log tag set into a list in its constructor. A second
+# initialization of the same object links the list back into itself.
+cat >"$WORK/tag.cpp" <<'SRC'
+#include <stdio.h>
+extern int count;
+struct Tag {
+  static Tag* first;
+  Tag* next;
+  int id;
+  Tag(int i) : next(first), id(i) { first = this; ++count; }
+  ~Tag() { printf("destroy %d\n", id); }
+};
+template<int I> struct Mapping { static Tag instance; };
+template<int I> Tag Mapping<I>::instance{I};
+inline int counter = ++count;
+#ifdef PROVIDER
+Tag* other() { return &Mapping<3>::instance; }
+#else
+int count;
+Tag* Tag::first;
+Tag* other();
+int main() {
+  Tag* tag = &Mapping<3>::instance;
+  if (tag != other() || tag != Tag::first || tag->next || count != 2 ||
+      counter < 1 || counter > 2) return 1;
+  puts("initialized");
+}
+#endif
+SRC
+export DAVECC_LIB_DIR="$(dirname "$ROOT/$3")"
+for side in PROVIDER CLIENT; do
+  "$DAVECC" -target aarch64 -std=c++17 -O2 -fno-exceptions -D"$side" \
+    -c "$WORK/tag.cpp" -o "$WORK/tag-$side.o"
+done
+"$DAVECC" -target aarch64 -Wl,-e -Wl,main "$WORK/tag-PROVIDER.o" \
+  "$WORK/tag-CLIENT.o" "$ROOT/$3" -o "$WORK/tag"
+output=$("$ROOT/$2" -i "$WORK/tag") || fail "shared tag initialized incorrectly"
+[[ "$output" == $'initialized\ndestroy 3' ]] || fail "tag lifetime: $output"
+
+cat >"$WORK/frames.c" <<'SRC'
+#include <stdarg.h>
+static void *caller, *parent, *ancestor;
+__attribute__((noinline)) static int leaf(void) {
+  return __builtin_frame_address(1) != parent ||
+         __builtin_return_address(1) != caller ||
+         __builtin_frame_address(2) != ancestor;
+}
+__attribute__((noinline)) static int middle(void) {
+  caller = __builtin_return_address(0);
+  parent = __builtin_frame_address(0);
+  // Keep both callers on the stack: a tail call removes its frame.
+  return 1 + leaf();
+}
+__attribute__((noinline)) static int variadic(int tag, ...) {
+  va_list ap;
+  va_start(ap, tag);
+  caller = __builtin_return_address(0);
+  parent = __builtin_frame_address(0);
+  int bad = leaf();
+  // The call must leave the GP, FP and overflow arguments accessible.
+  for (int i = 1; i <= 8; i++)
+    if (va_arg(ap, int) != i) bad = 1;
+  if (va_arg(ap, double) != 9.5) bad = 1;
+  va_end(ap);
+  return bad + tag;
+}
+int main(void) {
+  ancestor = __builtin_frame_address(0);
+  if (middle() != 1) return 1;
+  return variadic(42, 1, 2, 3, 4, 5, 6, 7, 8, 9.5) != 42;
+}
+SRC
+for opt in -O0 -O2; do
+  "$DAVECC" -target aarch64 "$opt" -Wl,-e -Wl,main "$WORK/frames.c" \
+    "$ROOT/$3" -o "$WORK/frames"
+  "$ROOT/$2" -i "$WORK/frames" || fail "incorrect frame chain at $opt"
+done
 

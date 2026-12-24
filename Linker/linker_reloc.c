@@ -33,6 +33,7 @@ Relocation* NewRelocation(const char* symbol_name,
   reloc->addend = addend;
   reloc->addend_in_place = false;
   reloc->resolve_by_symbol = false;
+  reloc->is_tls_offset = false;
   reloc->section = target_section;
   return reloc;
 }
@@ -49,6 +50,7 @@ Relocation* NewLinkerSymbolRelocation(LinkerSymbol* symbol, int64_t offset,
   reloc->addend = 0;
   reloc->addend_in_place = false;
   reloc->resolve_by_symbol = false;
+  reloc->is_tls_offset = false;
   reloc->section = NULL;
   return reloc;
 }
@@ -68,6 +70,7 @@ Relocation* NewRelativeRelocation(LinkerSymbol* symbol,
    reloc->addend = addend;
    reloc->addend_in_place = false;
    reloc->resolve_by_symbol = false;
+   reloc->is_tls_offset = false;
    reloc->section = target_section;
    return reloc;
 }

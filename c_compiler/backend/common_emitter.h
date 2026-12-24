@@ -55,6 +55,8 @@ bool EmitTranslationUnitRemainder(struct Compiler* compiler, FILE* asm_file);
 // Structured equivalents used by programmatic backends. The FILE-based
 // functions above remain the compatibility interface for legacy emitters.
 void EmitAssemblyPreambleToModule(struct Compiler* compiler, AsmModule* module);
+// File-scope `asm("...")` declarations, in source order.
+void EmitToplevelAssemblyToModule(struct Compiler* compiler, AsmModule* module);
 void EmitStaticVariableToModule(InitializedStaticVariable* var,
                                 AsmModule* module);
 void EmitBSSVariableToModule(UninitializedStaticVariable* var,

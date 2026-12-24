@@ -75,6 +75,9 @@ struct ucred {
 #define MSG_DONTWAIT 0x40
 #define MSG_EOR 0x80
 #define MSG_WAITALL 0x100
+#define MSG_FIN 0x200
+#define MSG_SYN 0x400
+#define MSG_RST 0x1000
 #define MSG_NOSIGNAL 0x4000
 
 #define SHUT_RD 0

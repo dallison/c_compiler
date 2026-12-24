@@ -80,6 +80,7 @@ MacroExpansion* NewMacroExpansion(const char* name, SourceLocation definition,
   expansion->definition = definition;
   expansion->invocation = invocation;
   expansion->parent = parent;
+  expansion->rescanned_in = parent;
   expansion->remembered_fileno = -1;
   expansion->remembered_lineno = -1;
   VectorAppend(&expansions, expansion);

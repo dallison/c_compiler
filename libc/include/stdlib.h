@@ -21,14 +21,6 @@ extern "C" {
 #define NULL ((void*)0)
 #endif
 
-#ifdef __cplusplus
-extern "C" {
-#endif
-void* __builtin_return_address(unsigned int __level);
-#ifdef __cplusplus
-}
-#endif
-
 #ifndef __SIZE_T
 #if defined(__LP64__)
 typedef unsigned long size_t;
@@ -116,6 +108,9 @@ void *aligned_alloc(size_t alignment, size_t size);
 size_t memalignment(const void *ptr);
 int posix_memalign(void **result, size_t alignment, size_t size);
 int mkstemp(char *template_name);
+#if defined(__DAVECC_DAVEOS__)
+int mkstemp64(char *template_name);
+#endif
 char *mkdtemp(char *template_name);
 #ifdef __cplusplus
 [[noreturn]] void abort(void);

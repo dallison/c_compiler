@@ -421,6 +421,10 @@ inline bool TypeIsUnknown(TypeRecord* type) {
 // (TemplateArgument.is_erroneous).
 bool TemplateArgumentVectorContainsErroneous(Vector* args);
 
+// True when `type` names a class template's pattern by its
+// injected-class-name (`Box` inside `Box<T>`).  Such a type has no template
+// arguments to find, but its layout and members depend on the parameters.
+bool TypeMentionsUninstantiatedClassTemplate(TypeRecord* type);
 bool TypeEqual(TypeRecord* t1, TypeRecord* t2);
 // C compatible types, ignoring only the top-level qualifiers of each operand.
 // Used by `__builtin_types_compatible_p`.

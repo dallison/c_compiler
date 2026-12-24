@@ -548,17 +548,20 @@ static bool QualifiedNameIsTemplate(Syntax* syntax,
 // When `<` at the current token opens a template-id for `component` in the
 // context of `name`, parses the argument list with `followers` and returns a
 // new vector of arguments; otherwise returns NULL without consuming tokens.
+// `after_template_keyword` says that `component` was written
+// `::template component`, where `<` always opens an argument list.
 static Vector* SyntaxConsumeOptionalTemplateId(Syntax* syntax,
                                                TokenClass followers,
                                                FullyQualifiedIdentifier* name,
-                                               String* component) {
+                                               String* component,
+                                               bool after_template_keyword) {
   if (!CompilerIsCXX() || !LexLookingAt(syntax->lex, TOK(less))) {
     return NULL;
   }
   // A qualified component can be hidden by an unqualified non-template of the
   // same name (`template <class FieldMatcher> ... internal::FieldMatcher<T>`).
   // The qualifier decides.
-  if (!NameMayBeTemplateId(syntax, component) &&
+  if (!after_template_keyword && !NameMayBeTemplateId(syntax, component) &&
       !QualifiedNameIsTemplate(syntax, name)) {
     return NULL;
   }
@@ -601,7 +604,8 @@ bool SyntaxParseFullyQualifiedIdentifierWithTemplateIds(
   FullyQualifiedIdentifierAppend(name, &component);
   FullyQualifiedIdentifierSetLastTemplateArguments(
       name, SyntaxConsumeOptionalTemplateId(syntax, followers, name,
-                                            &component));
+                                            &component,
+                                            /*after_template_keyword=*/false));
   StringDestruct(&component);
 
   while (LexLookingAt(lex, TOK(coloncolon)) &&
@@ -609,9 +613,8 @@ bool SyntaxParseFullyQualifiedIdentifierWithTemplateIds(
     LexMatch(lex, TOK(coloncolon));
     name->is_qualified = true;
     bool is_destructor = LexMatch(lex, TOK(tilde));
-    if (!is_destructor && CompilerIsCXX()) {
-      LexMatch(lex, TOK(template));
-    }
+    bool after_template_keyword =
+        !is_destructor && CompilerIsCXX() && LexMatch(lex, TOK(template));
     if (!ParseQualifiedIdentifierComponent(syntax, &component)) {
       SyntaxError(syntax, "Expected identifier after '::'");
       return true;
@@ -627,7 +630,8 @@ bool SyntaxParseFullyQualifiedIdentifierWithTemplateIds(
     }
     FullyQualifiedIdentifierSetLastTemplateArguments(
         name, SyntaxConsumeOptionalTemplateId(syntax, followers, name,
-                                              &component));
+                                              &component,
+                                              after_template_keyword));
     StringDestruct(&component);
   }
   return true;
@@ -1051,7 +1055,7 @@ static Symbol* FindEnclosingBaseClassTagSymbol(Syntax* syntax, String* base_name
       TypeIsFunction(compiler->current_function)) {
     scope = compiler->current_function->info.function.cxx_member_owner;
   }
-  for (; scope != NULL; scope = scope->lexical_parent) {
+  for (; scope != NULL; scope = StructScopeParent(scope)) {
     for (size_t i = 0; i < scope->bases.length; i++) {
       CXXBaseSpecifier* base = scope->bases.value.p[i];
       if (base == NULL || base->type == NULL ||
@@ -1190,7 +1194,7 @@ static StructMember* FindMemberOfEnclosingSpecialization(
     scope = compiler->current_function->info.function.cxx_member_owner;
   }
   for (; scope != NULL && member == NULL;
-       scope = scope->lexical_parent) {
+       scope = StructScopeParent(scope)) {
     if (!CurrentClassNameMatchesTypeName(scope, &prefix_name)) {
       continue;
     }
@@ -1477,7 +1481,7 @@ static Symbol* FindEnclosingBaseInjectedName(Syntax* syntax, String* name) {
     head = compiler->current_function->info.function.cxx_member_owner;
   }
   for (Struct* current = head; current != NULL;
-       current = current->lexical_parent) {
+       current = StructScopeParent(current)) {
     Symbol* found = FindInjectedClassNameSymbol(current, name);
     if (found == NULL) {
       continue;

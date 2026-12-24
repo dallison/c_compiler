@@ -465,6 +465,7 @@ typedef struct AARCH64Generator {
 
   int num_int_arg_regs;   // Number of args in int regs.
   int num_fp_arg_regs;    // Number of args in floating point regs.
+  int varargs_save_offset;  // Start of GP then VR saves relative to x29, or 0.
   int num_int_reg_vars;   // Number of int regs used for variables.
   int num_fp_reg_vars;    // Number of floating point regs for vars.
   int struct_return_reg;

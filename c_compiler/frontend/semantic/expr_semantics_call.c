@@ -404,6 +404,37 @@ static void RetargetSubstitutedDefaultArgumentCallee(ASTNode* expr) {
   call->left->flags &= ~kASTAnalyzed;
 }
 
+// A prototype can be used before the member body has been instantiated.
+// A static member's *type* need not be dependent even when its value is
+// (e.g. `static const int n = sizeof(T); C(int size = n)`). Bind the
+// default's copy to the actual specialization, not the template's storage.
+static bool BindDefaultMember(ASTNode* node, void* data, int child_id,
+                              VisitorMode mode) {
+  (void)child_id;
+  if (mode != kVisitPreChildren || node->op != AST_OP(identifier)) {
+    return true;
+  }
+  IdentifierASTNode* id = (IdentifierASTNode*)node;
+  Struct* source = id->symbol == NULL ? NULL :
+      SymbolExtraOf(id->symbol)->static_data_member_class;
+  if (source == NULL || !source->is_template) {
+    return true;
+  }
+  StructMember* member = FindStructMember(data, &id->symbol->name);
+  // The identifier can name a clone of the declaration, so compare the
+  // declaring class of the pattern as well as the member name.
+  Symbol* pattern = member != NULL && member->symbol != NULL
+                        ? SymbolExtraOf(member->symbol)->static_data_member_pattern
+                        : NULL;
+  if (pattern != NULL &&
+      SymbolExtraOf(pattern)->static_data_member_class == source) {
+    id->symbol = member->symbol;
+    node->flags &= ~kASTAnalyzed;
+    ASTNodeClearType(node);
+  }
+  return true;
+}
+
 // Appends analyzed default-argument expressions; returns false if any formal lacks a default.
 static bool AppendDefaultCallArguments(VectorASTNode* call, TypeRecord* func) {
   if (call == NULL || call->children == NULL || func == NULL ||
@@ -445,6 +476,17 @@ static bool AppendDefaultCallArguments(VectorASTNode* call, TypeRecord* func) {
     // is still being instantiated hits that window and would leave
     // `Allocator()` dependent through code generation.  Substitute the
     // specialization's template arguments first.
+    Struct* owner = func->info.function.cxx_member_owner;
+    // An inherited constructor's defaults are written against the base.
+    Symbol* inherited =
+        FunctionExtraOf(&func->info.function)->inherited_constructor;
+    if (inherited != NULL && inherited->type != NULL &&
+        TypeIsFunction(inherited->type)) {
+      owner = inherited->type->info.function.cxx_member_owner;
+    }
+    if (owner != NULL && !owner->is_template) {
+      ASTNodeVisit(default_arg, BindDefaultMember, 0, owner);
+    }
     if (ExpressionIsTemplateDependent(default_arg) &&
         !TypeContainsTemplateParameter(func)) {
       Vector* specialization_args = NULL;
@@ -452,15 +494,6 @@ static bool AppendDefaultCallArguments(VectorASTNode* call, TypeRecord* func) {
           !TemplateArgumentVectorContainsTemplateParameter(
               func->template_arguments)) {
         specialization_args = func->template_arguments;
-      }
-      Struct* owner = func->info.function.cxx_member_owner;
-      // An inherited constructor's defaults are its base constructor's,
-      // written against the base class.
-      Symbol* inherited =
-          FunctionExtraOf(&func->info.function)->inherited_constructor;
-      if (inherited != NULL && inherited->type != NULL &&
-          TypeIsFunction(inherited->type)) {
-        owner = inherited->type->info.function.cxx_member_owner;
       }
       if (specialization_args == NULL && owner != NULL && !owner->is_template &&
           owner->tag_symbol != NULL && owner->tag_symbol->type != NULL &&
@@ -1390,23 +1423,35 @@ static bool CurrentFunctionIsFriendOf(Struct* owner) {
   return FunctionIsFriendOf(compiler->current_function, owner);
 }
 
+// The function whose body defines the local class that `current` is a member
+// of, or NULL.  A class nested in a local class is itself local.
+static TypeRecord* FunctionEnclosingLocalClassOf(TypeRecord* current) {
+  for (Struct* owner = FunctionMemberOwner(current); owner != NULL;
+       owner = owner->lexical_parent) {
+    Symbol* enclosing = owner->access_enclosing_function;
+    if (enclosing != NULL) {
+      return enclosing->type != NULL && TypeIsFunction(enclosing->type) &&
+                     enclosing->type != current
+                 ? enclosing->type
+                 : NULL;
+    }
+  }
+  return NULL;
+}
+
 // A local class, including a lambda closure, has the same access as the
 // function it was defined in ([class.local]).  Nested lambdas walk out to
 // that function, so a lambda in a friend can use the friend's private access.
 static bool EnclosingFunctionIsFriendOf(TypeRecord* current, Struct* owner) {
   for (int depth = 0; depth < 32; depth++) {
-    Struct* member_owner = FunctionMemberOwner(current);
-    Symbol* enclosing = member_owner != NULL
-                            ? member_owner->access_enclosing_function
-                            : NULL;
-    if (enclosing == NULL || enclosing->type == NULL ||
-        !TypeIsFunction(enclosing->type) || enclosing->type == current) {
+    TypeRecord* enclosing = FunctionEnclosingLocalClassOf(current);
+    if (enclosing == NULL) {
       return false;
     }
-    if (FunctionIsFriendOf(enclosing->type, owner)) {
+    if (FunctionIsFriendOf(enclosing, owner)) {
       return true;
     }
-    current = enclosing->type;
+    current = enclosing;
   }
   return false;
 }
@@ -1417,22 +1462,30 @@ static bool EnclosingFunctionIsFriendOf(TypeRecord* current, Struct* owner) {
 static bool EnclosingFunctionHasClassAccess(TypeRecord* current,
                                             Struct* owner) {
   for (int depth = 0; depth < 32; depth++) {
-    Struct* member_owner = FunctionMemberOwner(current);
-    Symbol* enclosing = member_owner != NULL
-                            ? member_owner->access_enclosing_function
-                            : NULL;
-    if (enclosing == NULL || enclosing->type == NULL ||
-        !TypeIsFunction(enclosing->type) || enclosing->type == current) {
+    TypeRecord* enclosing = FunctionEnclosingLocalClassOf(current);
+    if (enclosing == NULL) {
       return false;
     }
-    Struct* enclosing_owner = FunctionMemberOwner(enclosing->type);
+    Struct* enclosing_owner = FunctionMemberOwner(enclosing);
     for (Struct* accessor = enclosing_owner; accessor != NULL;
          accessor = accessor->lexical_parent) {
       if (CXXSameAccessClass(accessor, owner)) {
         return true;
       }
     }
-    current = enclosing->type;
+    current = enclosing;
+  }
+  return false;
+}
+
+// True when `accessor` or a class enclosing it is `naming_class` or derives
+// from it, which is what lets its members name a protected member.
+static bool ClassHasProtectedAccess(Struct* accessor, Struct* naming_class) {
+  for (; accessor != NULL; accessor = accessor->lexical_parent) {
+    if (CXXSameAccessClass(accessor, naming_class) ||
+        StructIsDerivedFrom(accessor, naming_class, /*public_only=*/false)) {
+      return true;
+    }
   }
   return false;
 }
@@ -1559,11 +1612,18 @@ bool CurrentFunctionCanAccessMember(Struct* lookup_context,
   if (effective_access != kAccessProtected || lookup_context == NULL) {
     return false;
   }
-  for (Struct* accessor = current_owner; accessor != NULL;
-       accessor = accessor->lexical_parent) {
-    if (CXXSameAccessClass(accessor, lookup_context) ||
-        StructIsDerivedFrom(accessor, lookup_context,
-                            /*public_only=*/false)) {
+  if (ClassHasProtectedAccess(current_owner, lookup_context)) {
+    return true;
+  }
+  // A local class has the access of its enclosing function ([class.local]).
+  TypeRecord* enclosing = compiler->current_function;
+  for (int depth = 0; depth < 32; depth++) {
+    enclosing = FunctionEnclosingLocalClassOf(enclosing);
+    if (enclosing == NULL) {
+      return false;
+    }
+    if (ClassHasProtectedAccess(FunctionMemberOwner(enclosing),
+                                lookup_context)) {
       return true;
     }
   }
@@ -2430,7 +2490,8 @@ static ASTNode* AnalyzeCXXFunctionalClassConstruction(VectorASTNode* node) {
 
 
 // Materializes a class lvalue actual as a prvalue temporary when passed by value
-// to a matching class formal. Does not mutate the call node; returns `actual` when
+// to a matching class formal.  A derived-class actual of any category
+// initializes a base formal through its constructors ([dcl.init]/16.6.2). Does not mutate the call node; returns `actual` when
 // no materialization applies. Caller owns the returned subtree.
 static ASTNode* MaterializeCXXByValueClassArgument(ASTNode* actual,
                                                    TypeRecord* formal_type) {
@@ -2444,7 +2505,8 @@ static ASTNode* MaterializeCXXByValueClassArgument(ASTNode* actual,
   if (!CompilerIsCXX() || actual == NULL || formal_type == NULL ||
       !TypeIsStructOrUnion(formal_type) ||
       !TypeIsStructOrUnion(actual->type) ||
-      !TypeEqualIgnoringQualifiers(actual->type, formal_type) ||
+      (!TypeEqualIgnoringQualifiers(actual->type, formal_type) &&
+       !TypeIsDerivedFromInCurrentClass(actual->type, formal_type)) ||
       formal_type->info.struct_info == NULL ||
       formal_type->info.struct_info->tag_name == NULL) {
     return actual;
@@ -3831,7 +3893,8 @@ static void FunctionCallConvertOneFixedArgument(VectorASTNode* node,
       }
     }
     ASTNode* materialized =
-        actual->value_category != kValueCategoryPrvalue
+        actual->value_category != kValueCategoryPrvalue ||
+                TypeIsDerivedFromInCurrentClass(actual->type, formal->type)
             ? MaterializeCXXByValueClassArgument(actual, formal->type)
             : SemanticMaterializeClassPrvalue(actual);
     if (materialized != actual) {

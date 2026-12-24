@@ -2129,6 +2129,13 @@ static ASTNode* ParseForStatement(Syntax* syntax, TokenClass followers,
     stmt = NewCompoundStatementASTNode(loop_body, location);
     c2 = NULL;
   }
+  // A C++ init-declaration lives in a block surrounding the entire loop.
+  // Use the same scope as an if-init so break and normal exit destroy it
+  // once, continue keeps it alive, and return unwinds through it.
+  if (CompilerIsCXX() && c1 != NULL && c1->op == AST_OP(decl_list)) {
+    ASTNode* loop = NewForStatementASTNode(NULL, c2, c3, stmt, location);
+    return FinishInitScope(syntax, c1, true, loop, location);
+  }
   SyntaxCloseScope(syntax);
   return NewForStatementASTNode(c1, c2, c3, stmt, location);
 }

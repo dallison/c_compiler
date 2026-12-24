@@ -373,7 +373,7 @@ TypeRecord* MaterializeConversionClass(TypeRecord* type) {
 // Contract: On success returns a new analyzed glvalue for `referent`, consuming
 // `expr` via ASTNodeMove; on failure returns NULL and leaves `expr` untouched.
 // Materializes template class types internally and deletes any copies that differ
-// from the inputs; caller owns the returned tree. Requires HasAddress(expr).
+// from the inputs; caller owns the returned tree. Materializes a prvalue `expr`.
 ASTNode* TryBindReferenceToBaseSubobject(ASTNode* expr,
                                                 TypeRecord* referent) {
   if (!CompilerIsCXX() || expr == NULL || expr->type == NULL ||
@@ -386,17 +386,6 @@ ASTNode* TryBindReferenceToBaseSubobject(ASTNode* expr,
   bool materialized_to = to_type != referent;
   if (!TypeIsStructOrUnion(from_type) || !TypeIsStructOrUnion(to_type) ||
       TypeEqualIgnoringQualifiers(from_type, to_type)) {
-    if (materialized_from) {
-      TypeRecordDelete(from_type);
-    }
-    if (materialized_to) {
-      TypeRecordDelete(to_type);
-    }
-    return NULL;
-  }
-  // Only meaningful for an object that already has an address; a materialized
-  // temporary (no address) is handled separately by the caller.
-  if (!HasAddress(expr)) {
     if (materialized_from) {
       TypeRecordDelete(from_type);
     }
@@ -435,6 +424,11 @@ ASTNode* TryBindReferenceToBaseSubobject(ASTNode* expr,
   SourceLocation loc = expr->location;
   bool rvalue = expr->value_category != kValueCategoryLvalue;
   ASTNode* moved = ASTNodeMove(expr);
+  // A prvalue becomes an object before its base subobject can be named
+  // ([dcl.init.ref]/5.3).
+  if (!HasAddress(moved)) {
+    moved = MaterializeTemporary(moved, moved->type);
+  }
   ASTNode* addr = NewAnalyzedBuiltinAddressOf(moved, loc);
   TypeRecord* base_ptr = NewPointerTo(kQualPlain, TypeRecordCopy(referent));
   if (materialized_to) {

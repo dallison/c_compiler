@@ -98,6 +98,7 @@ CompilerTarget* New6502Target() {
   target->long_size = 4;
   target->long_long_size = 8;
   target->stack_alignment = 1;
+  target->has_frame_record = false;
   target->float_size = 4;
   target->double_size = 4;
   target->long_double_size = 4;

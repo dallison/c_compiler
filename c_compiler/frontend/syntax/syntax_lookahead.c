@@ -379,7 +379,7 @@ static Struct* FindEnclosingClassByInjectedName(Syntax* syntax, String* name) {
       TypeIsFunction(compiler->current_function)) {
     owner = compiler->current_function->info.function.cxx_member_owner;
   }
-  for (; owner != NULL; owner = owner->lexical_parent) {
+  for (; owner != NULL; owner = StructScopeParent(owner)) {
     if (CurrentClassNameMatchesTypeName(owner, name) &&
         owner->tag_symbol != NULL && owner->tag_symbol->type != NULL &&
         TypeIsStructOrUnion(owner->tag_symbol->type)) {

@@ -150,18 +150,6 @@ static bool ConstexprMemberBodyIsTemplateDependent(Symbol* symbol) {
   return dependent;
 }
 
-static bool TypeMentionsUninstantiatedClassTemplate(TypeRecord* type) {
-  for (TypeRecord* cur = type; cur != NULL; cur = cur->next) {
-    if (TypeIsStructOrUnion(cur) && cur->info.struct_info != NULL &&
-        (cur->info.struct_info->is_template ||
-         cur->info.struct_info->defining_template_scope_count > 0) &&
-        cur->template_arguments == NULL) {
-      return true;
-    }
-  }
-  return false;
-}
-
 // Visitor predicate: true when `node` is value-dependent for template
 // instantiation, including identifiers, sizeof operands, and constexpr calls.
 static bool ExpressionNodeIsTemplateDependent(ASTNode* node, void* data) {

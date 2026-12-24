@@ -396,7 +396,9 @@ static void ProcessPossibleDynamicRelocation(struct Linker* linker,
     return;
   }
   LinkerSymbol* symbol = ObjectFileFindSymbol(file, reloc->symbol_name.value);
-  bool no_resolver = linker->fully_static;
+  // A hidden function has no .dynsym entry for a PLT slot to name, and nothing
+  // can interpose it, so calls go straight to the definition.
+  bool no_resolver = linker->fully_static || LinkerSymbolBindsLocally(symbol);
   linker->arch->handle_pic_relocation(linker->dynamic_linker,
                                         symbol,
                                         reloc,
@@ -552,16 +554,20 @@ static void StoreAddressRelocation(Linker* linker, Buffer* contents,
     // addend stays whatever the source relocation asked for.  Nothing sets
     // resolve_by_symbol without a symbol to name.
     assert(reloc->symbol != NULL);
-    int symbol_index = reloc->symbol->dynamic_index != -1
-                           ? reloc->symbol->dynamic_index
-                           : reloc->symbol->index;
+    int symbol_index = reloc->symbol->dynamic_index;
+    int64_t addend = reloc->addend;
     if (symbol_index == -1) {
-      // TLS GOT slots for a definition in this image do not need a dynsym
-      // entry: symbol index 0 means "this object" to the loader.
+      // Only a thread-local definition private to this image gets here without
+      // a dynsym entry.  Symbol index 0 means "this object" to the loader, so
+      // the variable's offset in the TLS block has to be in the addend.
+      // (LinkerSymbol.index is the static symbol table's and never applies.)
       symbol_index = 0;
+      if (reloc->is_tls_offset) {
+        addend += (int64_t)reloc->symbol->address;
+      }
     }
     StoreDynamicRelocation(linker, contents, index, offset, symbol_index,
-                           reloc->addend, reloc->type);
+                           addend, reloc->type);
     return;
   }
   // The whole link-time value goes in the entry for the loader to rebase.
@@ -598,8 +604,15 @@ void DynamicLinkerBuildDynamicRelocations(struct Linker* linker) {
       if (reloc->resolve_by_symbol != want_by_symbol) {
         continue;
       }
+      uint64_t section_address = reloc->section->address;
+      if (linker->arch->machine_type == ELF_MACHINE_TYPE_AARCH64 &&
+          (reloc->section->header->flags & SHF(tls)) != 0) {
+        // This word is in the TLS template, and the section's address is its
+        // offset there.
+        section_address += linker->tls_image_address;
+      }
       StoreAddressRelocation(linker, contents, (size_t)index,
-                             reloc->offset + reloc->section->address, reloc);
+                             reloc->offset + section_address, reloc);
       index++;
     }
     // GOT slots are the same kind of word, just in a section whose address the
@@ -630,12 +643,7 @@ void DynamicLinkerBuildPLTRelocations(struct Linker* linker) {
   Vector* fixups = &dynamic->dynamic_symbol_fixups;
   for (size_t i = 0; i < dynamic->plt_relocations.length; i++) {
     Relocation* reloc = dynamic->plt_relocations.value.p[i];
-    int symbol_index;
-    if (reloc->symbol->dynamic_index == -1) {
-      symbol_index = reloc->symbol->index;
-    } else {
-      symbol_index = reloc->symbol->dynamic_index;
-    }
+    int symbol_index = reloc->symbol->dynamic_index;
     /*
      * PLT/JUMP_SLOT must name a .dynsym entry. Duplicate LinkerSymbol
      * objects (COMDAT / invented templates) can leave the PLT's copy
@@ -668,12 +676,10 @@ void DynamicLinkerBuildPLTRelocations(struct Linker* linker) {
             (int64_t)reloc->symbol->address, R_AARCH64_RELATIVE);
         continue;
       }
-      fprintf(stderr,
-              "daveld: warning: PLT reloc for '%s' has no dynsym index\n",
-              reloc->symbol != NULL && reloc->symbol->name.value != NULL
-                  ? reloc->symbol->name.value
-                  : "?");
-      symbol_index = 0;
+      LinkerError(NULL, "PLT relocation for '%s' has no dynsym index",
+                  reloc->symbol->name.value);
+      linker->num_errors++;  // No input file for LinkerError to charge.
+      continue;
     }
     StoreDynamicRelocation(
         linker, contents, i,
@@ -1009,6 +1015,12 @@ static void CreateDynamicSectionContents(Linker* linker, Buffer* buffer) {
     }
   }
 
+  SectionGroup* eh_frame = LinkerFindSectionGroup(linker, ".eh_frame");
+  if (eh_frame != NULL && LinkerSectionGroupSize(eh_frame) > 0) {
+    WriteDynamicSectionEntryWithValue(linker, buffer, DT(davecc_eh_frame), 0);
+    WriteDynamicSectionEntryWithValue(linker, buffer, DT(davecc_eh_framesz), 0);
+  }
+
   // TODO: STATIC_TLS flag
   // TODO: text relocations flag.
   
@@ -1153,6 +1165,8 @@ void DynamicLinkerFixupDynamicSectionContents(ELFWriterFile* elf) {
                         DT(init_array), DT(init_arraysz));
   FixupArrayDynamicTags(elf, buffer, ".fini_array",
                         DT(fini_array), DT(fini_arraysz));
+  FixupArrayDynamicTags(elf, buffer, ".eh_frame",
+                        DT(davecc_eh_frame), DT(davecc_eh_framesz));
 }
 
 static SectionGroup* AddDynamicSection(Linker* linker) {
@@ -1289,7 +1303,7 @@ static void AddSymbolListToDynamicSymbolTable(void* entry, void* data) {
       continue;
     }
     // A version script hides symbols by giving them hidden visibility.
-    if (sym->defined && sym->header != NULL &&
+    if (!LinkerSymbolNeedsRuntimeLookup(sym) && sym->header != NULL &&
         (sym->header->other & 3) == 2) {
       continue;
     }

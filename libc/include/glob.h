@@ -9,6 +9,8 @@ typedef struct {
   size_t gl_offs;
 } glob_t;
 
+typedef glob_t glob64_t;
+
 #define GLOB_ERR 0x0001
 #define GLOB_MARK 0x0002
 #define GLOB_NOSORT 0x0004
@@ -28,6 +30,11 @@ extern "C" {
 int glob(const char* pattern, int flags, int (*errfunc)(const char*, int),
          glob_t* pglob);
 void globfree(glob_t* pglob);
+#if defined(__DAVECC_DAVEOS__)
+int glob64(const char* pattern, int flags, int (*errfunc)(const char*, int),
+           glob64_t* pglob);
+void globfree64(glob64_t* pglob);
+#endif
 
 #ifdef __cplusplus
 }

@@ -88,6 +88,7 @@ static CompilerTarget* NewX86TargetWithProfile(const char* name,
                                                  : kLongDoubleFormatFloat64;
   target->wchar_size = 4;
   target->stack_alignment = profile->stack_alignment;
+  target->has_frame_record = false;
   target->code_preference = kCodeForSpeed;
   target->call_return_fixed_reg = true;
   target->keep_ssa = false;

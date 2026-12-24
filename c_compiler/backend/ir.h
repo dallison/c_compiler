@@ -255,6 +255,7 @@ typedef enum {
   
   IR_OP(decsp),
   IR_OP(savesp),
+  IR_OP(frameaddr),  // op0 = address of the saved frame pointer / return address
   IR_OP(restoresp),
 
   // stdarg builtins.

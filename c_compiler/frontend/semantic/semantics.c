@@ -219,6 +219,8 @@ static bool NodeIsCompilerGenerated(ASTNode* node) {
     case AST_OP(builtin_unreachable):
     case AST_OP(builtin_is_constant_evaluated):
     case AST_OP(builtin_alloca):
+    case AST_OP(builtin_frame_address):
+    case AST_OP(builtin_return_address):
     case AST_OP(builtin_types_compatible_p):
       return true;
     case AST_OP(label): {
@@ -2700,6 +2702,20 @@ void SemanticConvertType(ASTNode* from, TypeRecord* to, ConversionContext ctx) {
   }
   if (CXXTryConvertStdVectorToPointeePointer(from, to)) {
     return;
+  }
+
+  // `Base b = derived;` converts from the base subobject, which is not at the
+  // derived object's address unless it is the first one.
+  if (CompilerIsCXX() && from->parent != NULL &&
+      TypeIsStructOrUnion(from->type) && TypeIsStructOrUnion(to) &&
+      !CXXSameClassTypeIgnoringQualifiers(from->type, to)) {
+    ASTNode* parent = from->parent;
+    int child_id = from->child_id;
+    ASTNode* base_bound = TryBindReferenceToBaseSubobject(from, to);
+    if (base_bound != NULL) {
+      ASTNodeReplaceChild(parent, child_id, base_bound, false);
+      return;
+    }
   }
 
   if (CXXStructLayoutCompatibleShortcut(from->type, to)) {

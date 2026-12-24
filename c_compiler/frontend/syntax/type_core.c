@@ -3331,6 +3331,17 @@ static int CompareStructMember(const void* a, const void* b) {
   return StringCompareString(key1->key.p, key2->key.p);
 }
 
+Struct* StructScopeParent(Struct* str) {
+  if (str == NULL || str->lexical_parent != NULL) {
+    return str != NULL ? str->lexical_parent : NULL;
+  }
+  Symbol* function = str->access_enclosing_function;
+  return function != NULL && function->type != NULL &&
+                 TypeIsFunction(function->type)
+             ? function->type->info.function.cxx_member_owner
+             : NULL;
+}
+
 Struct* NewStruct(bool is_union) {
   Struct* s = malloc(sizeof(Struct));
   s->refs = 1;

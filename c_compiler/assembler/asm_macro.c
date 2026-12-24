@@ -20,6 +20,7 @@
 #include <strings.h>
 #include <sys/stat.h>
 
+#include "asm_cfi.h"
 #include "source.h"
 
 #define ASM_MAX_MACRO_DEPTH 256
@@ -1257,6 +1258,14 @@ static void CaptureLineTail(Assembler* assembler, String* pending) {
                       assembler->lex.line.length - at);
 }
 
+void AssemblerReplayText(Assembler* assembler, String* text) {
+  String pending;
+  StringInit(&pending, NULL);
+  CaptureLineTail(assembler, &pending);
+  PushExpansion(assembler, text, &pending);
+  StringDestruct(&pending);
+}
+
 void HandleDirective_rept(Assembler* assembler) {
   if (!AssemblerCondActive(assembler)) {
     AssemblerSkipInactiveStatement(assembler);
@@ -1827,6 +1836,8 @@ void AssemblerMacroInit(Assembler* assembler) {
   assembler->previous_subsection = 0;
   assembler->replay_current_line = false;
   assembler->stop_assembly = false;
+  assembler->cfi = NULL;
+  assembler->compiler_input = false;
 }
 
 void AssemblerMacroReset(Assembler* assembler) {
@@ -1845,6 +1856,7 @@ void AssemblerMacroReset(Assembler* assembler) {
   assembler->macro_local_count = 0;
   assembler->replay_current_line = false;
   assembler->stop_assembly = false;
+  AssemblerCfiReset(assembler);
 }
 
 void AssemblerMacroShutdown(Assembler* assembler) {

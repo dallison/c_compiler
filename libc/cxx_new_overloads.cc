@@ -20,14 +20,22 @@ __attribute__((weak)) void operator delete[](void* ptr, size_t) noexcept {
 
 __attribute__((weak)) void* operator new(size_t size,
                                          const std::nothrow_t&) noexcept {
-  // Must not call the throwing operator new: that may run a new_handler or
-  // throw.  Nothrow forms return null on failure.
-  return malloc(size == 0 ? 1 : size);
+  // [new.delete.single]: calls the throwing form, which the program may have
+  // replaced, and returns null if that throws.
+  __DAVECC_TRY {
+    return ::operator new(size);
+  }
+  __DAVECC_CATCH_ALL {}
+  return nullptr;
 }
 
 __attribute__((weak)) void* operator new[](size_t size,
                                            const std::nothrow_t&) noexcept {
-  return malloc(size == 0 ? 1 : size);
+  __DAVECC_TRY {
+    return ::operator new[](size);
+  }
+  __DAVECC_CATCH_ALL {}
+  return nullptr;
 }
 
 __attribute__((weak)) void operator delete(void* ptr,

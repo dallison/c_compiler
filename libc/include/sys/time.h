@@ -38,6 +38,13 @@ struct timeval {
     }                                                \
   } while (0)
 
+/* Obsolete: the second argument of gettimeofday().  Time zones come from
+   the TZ database. */
+struct timezone {
+  int tz_minuteswest;
+  int tz_dsttime;
+};
+
 #ifdef __cplusplus
 extern "C" {
 #endif

@@ -217,7 +217,7 @@ void AARCH64EmitConditionalBranch(AsmObject* object, int32_t offset,
 void AARCH64EmitUnconditionalBranchImmediate(AsmObject* object, int32_t offset,
                                              bool link);
 void AARCH64EmitUnconditionalBranchToSymbol(Assembler* assembler,
-                                            AssemblerSymbol* sym, bool link,
+                                            AssemblerSymbol* sym, int64_t addend, bool link,
                                             bool pic);
 
 bool AARCH64CanDirectEncodeFunction(struct AARCH64Generator* generator);

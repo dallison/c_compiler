@@ -206,32 +206,10 @@ static void SetCXXInlineLocalStaticGuardAsmName(TypeRecord* func, Symbol* guard,
                                     guarded->location, "guard");
 }
 
-// Queues a thread-local destructor for `sym` on `compiler`, run only when
-// `guard` is non-zero, for non-local thread-local objects with destructors.
-static void RegisterCXXThreadLocalDestructor(Symbol* sym, Symbol* guard) {
-  ASTNode* destructor = NewCXXDestructorCallIfNeeded(sym);
-  if (destructor == NULL) {
-    return;
-  }
-  SourceLocation location = sym->location;
-  if (sym->flags.is_local) {
-    return;
-  }
-  ASTNode* condition = NewBinaryASTNode(
-      AST_OP(noteq), NULL, location, NewIdentifierASTNode(guard, location),
-      NewIntConstantASTNode(0, NewTypeRecordWithSize(kTypeInt, kQualPlain),
-                            location));
-  Vector* destructor_statements = NewVector();
-  VectorAppend(destructor_statements, destructor);
-  ASTNode* guarded_destructor = NewIfStatementASTNode(
-      condition, NewCompoundStatementASTNode(destructor_statements, location),
-      NULL, false, location);
-  VectorAppend(&compiler->cxx_thread_destructor_calls, guarded_destructor);
-}
-
 // Defines a static thunk that destroys `sym` and records it in
 // `compiler->cxx_tls_block_dtor_thunks`; returns the thunk symbol.
-static Symbol* RegisterCXXTlsBlockDtorThunk(Syntax* syntax, Symbol* sym) {
+static Symbol* RegisterCXXTlsBlockDtorThunk(Syntax* syntax, Symbol* sym,
+                                             ASTNode* destructor) {
   SourceLocation location = sym->location;
   TypeRecord* void_type = NewTypeRecordWithSize(kTypeVoid, kQualPlain);
   TypeRecord* void_ptr = NewPointerTo(kQualPlain, void_type);
@@ -261,9 +239,6 @@ static Symbol* RegisterCXXTlsBlockDtorThunk(Syntax* syntax, Symbol* sym) {
   StringDestruct(&name);
 
   Vector* body_statements = NewVector();
-  ASTNode* destructor =
-      NewCXXDestructorCallOnReceiver(NewIdentifierASTNode(sym, location),
-                                     sym->type, location);
   if (destructor != NULL) {
     VectorAppend(body_statements, destructor);
   }
@@ -369,8 +344,9 @@ static Symbol* MappedOrNewDtorThunk(ClonedThreadLocalRetarget* retarget,
   if (replacement != NULL) {
     return replacement;
   }
-  replacement =
-      RegisterCXXTlsBlockDtorThunk(retarget->syntax, retarget->new_object);
+  replacement = RegisterCXXTlsBlockDtorThunk(
+      retarget->syntax, retarget->new_object,
+      NewCXXDestructorCallIfNeeded(retarget->new_object));
   MapKeyValue kv;
   kv.key.p = old_thunk;
   kv.value.p = replacement;
@@ -507,11 +483,12 @@ ASTNode* NewCXXThreadLocalGuardedInit(Syntax* syntax, Symbol* sym,
   VectorAppend(&syntax->local_statics,
                NewVariableDeclarationASTNode(guard, NULL, location));
 
+  // An inline function's block static can have weak, non-local linkage.
+  // Its lifetime still starts here, not when its TU is initialized.
   Symbol* block_dtor_thunk = NULL;
-  if (sym->flags.is_local && NewCXXDestructorCallIfNeeded(sym) != NULL) {
-    block_dtor_thunk = RegisterCXXTlsBlockDtorThunk(syntax, sym);
-  } else {
-    RegisterCXXThreadLocalDestructor(sym, guard);
+  ASTNode* destructor = NewCXXDestructorCallIfNeeded(sym);
+  if (destructor != NULL) {
+    block_dtor_thunk = RegisterCXXTlsBlockDtorThunk(syntax, sym, destructor);
   }
 
   Vector* guarded_statements = NewVector();

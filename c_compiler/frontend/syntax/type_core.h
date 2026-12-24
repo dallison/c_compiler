@@ -214,6 +214,11 @@ void TypeRecordAddCXXThisParameter(TypeRecord* func, Struct* owner,
 
 StructMember* NewStructMember(Symbol* symbol);
 Struct* NewStruct(bool is_union);
+// The class whose scope encloses `str`: the class it is nested in, or, for a
+// local class, the class of the member function it is defined in
+// ([basic.scope.class]).  `lexical_parent` alone is the nesting used for
+// naming and layout, and is NULL for a local class.
+Struct* StructScopeParent(Struct* str);
 void StructDelete(Struct* s);
 void StructMemberDelete(StructMember* member);
 

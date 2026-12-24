@@ -800,7 +800,18 @@ void TypeRecordToTemplateKeyString(TypeRecord* type, String* result) {
           }
           bool has_stable_lexical_path =
               AppendNamedLexicalStructPath(str->lexical_parent, result);
-          if (str->tag_name->value[0] != '<') {
+          if (TypeIsDeferredClassSpecialization(type)) {
+            // Its struct is the primary's.  Spell the name the instantiated
+            // class will have, or `Box<unique_ptr<A>>` and
+            // `Box<unique_ptr<B>>` would share one instantiation.
+            String specialization_name;
+            StringInit(&specialization_name, NULL);
+            AppendTemplateInstantiationName(&specialization_name,
+                                            type->template_origin,
+                                            type->template_arguments);
+            StringAppendString(result, &specialization_name);
+            StringDestruct(&specialization_name);
+          } else if (str->tag_name->value[0] != '<') {
             StringAppendString(result, str->tag_name);
           }
           // The per-struct suffix disambiguates types whose tag *name* is not
@@ -927,7 +938,19 @@ void TypeRecordToTemplateKeyString(TypeRecord* type, String* result) {
       break;
 
     case kDeclFunction:
-      TypeRecordToString(type, result);
+      // The return and parameter types need key spellings of their own:
+      // `function<Box<A>()>` and `function<Box<B>()>` are different types even
+      // when their display names agree.
+      TypeRecordToTemplateKeyString(type->next, result);
+      StringAppendChar(result, '(');
+      for (size_t i = 0; i < type->info.function.prototype.length; i++) {
+        Symbol* formal = type->info.function.prototype.value.p[i];
+        if (i != 0) {
+          StringAppendChar(result, ',');
+        }
+        TypeRecordToTemplateKeyString(formal->type, result);
+      }
+      StringAppend(result, type->info.function.varargs ? "...)" : ")");
       if (type->info.function.is_const_member) {
         StringAppend(result, "$const");
       }

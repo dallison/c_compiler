@@ -2393,6 +2393,24 @@ int scandir(const char* dir, struct dirent*** namelist,
   return (int)count;
 }
 
+int alphasort64(const struct dirent64** a, const struct dirent64** b) {
+  return strcmp((*a)->d_name, (*b)->d_name);
+}
+
+int versionsort64(const struct dirent64** a, const struct dirent64** b) {
+  return strverscmp((*a)->d_name, (*b)->d_name);
+}
+
+// struct dirent and struct dirent64 have the same layout.
+int scandir64(const char* dir, struct dirent64*** namelist,
+              int (*filter)(const struct dirent64*),
+              int (*compar)(const struct dirent64**,
+                            const struct dirent64**)) {
+  return scandir(
+      dir, (struct dirent***)namelist, (int (*)(const struct dirent*))filter,
+      (int (*)(const struct dirent**, const struct dirent**))compar);
+}
+
 struct __res_state _res;
 
 static void ResolverCopyName(char* dst, size_t cap, const char* src) {

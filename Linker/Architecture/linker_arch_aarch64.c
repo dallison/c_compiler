@@ -187,18 +187,6 @@ static void HandlePICRelocation(
       break;
 
     case R_AARCH64_ABS64: {
-      /*
-       * A pointer stored in the TLS template. ApplyRelocation has already
-       * written the link-time address into that image, and ld-daveos copies
-       * the template before it applies dynamic relocations. A TLS section's
-       * address is its offset in the template, not a load address, so a
-       * RELATIVE entry would store that offset as r_offset and fault.
-       * Fixed ET_EXEC addresses in the template are already final.
-       */
-      if (reloc->section != NULL && reloc->section->header != NULL &&
-          (reloc->section->header->flags & SHF(tls)) != 0) {
-        break;
-      }
       Relocation* rel_reloc = NewDataAddressRelocation(
           symbol, reloc, R_AARCH64_RELATIVE, R_AARCH64_GLOB_DAT);
       VectorAppend(&dynamic->data_relocations, rel_reloc);
@@ -208,7 +196,8 @@ static void HandlePICRelocation(
 }
 
 // Places the word offset of a PC-relative branch or literal load in its
-// `bits`-wide field at bit 5, rejecting a target the field can't reach.
+// `bits`-wide field, rejecting a target the field can't reach. B/BL use
+// bits 0..25; conditional branches and literal loads start at bit 5.
 static void PatchPcRelativeWordField(ObjectFile* file, const char* kind,
                                      char* target_address, int64_t offset,
                                      int bits) {
@@ -218,10 +207,11 @@ static void PatchPcRelativeWordField(ObjectFile* file, const char* kind,
                 kind, (long long)offset);
     return;
   }
+  unsigned shift = bits == 26 ? 0 : 5;
   uint32_t mask = (1u << bits) - 1;
   uint32_t instruction = *(uint32_t*)target_address;
-  instruction &= ~(mask << 5);
-  instruction |= ((uint32_t)(offset >> 2) & mask) << 5;
+  instruction &= ~(mask << shift);
+  instruction |= ((uint32_t)(offset >> 2) & mask) << shift;
   *(uint32_t*)target_address = instruction;
 }
 
@@ -481,42 +471,22 @@ static void ApplyRelocation(Linker* linker, ObjectFile* file, Relocation* reloc,
                                (int64_t)(S + A - P), 14);
       return;
 
-    case R_AARCH64_JUMP26: {
-      int64_t offset = (int64_t)(S + A - P);
-      uint32_t instruction = *(uint32_t*)target_address;
-      instruction &= ~0x03ffffffu;
-      instruction |= (uint32_t)((offset >> 2) & 0x03ffffff);
-      *(uint32_t*)target_address = instruction;
-      return;
-    }
-
-    case R_AARCH64_CALL26: {
-      int64_t offset = (int64_t)(S + A - P);
-      uint32_t instruction = *(uint32_t*)target_address;
-      instruction &= ~0x03ffffffu;
-      instruction |= (uint32_t)((offset >> 2) & 0x03ffffff);
-      *(uint32_t*)target_address = instruction;
-      return;
-    }
-
+    case R_AARCH64_JUMP26:
+    case R_AARCH64_CALL26:
     case R_AARCH64_CALL_PLT: {
-      // A fully static link builds no PLT because there is no runtime resolver
-      // for a trampoline to reach; the callee's address is final, so the call
-      // goes straight to it.
-      uint64_t addr;
-      if (linker->dynamic_linker == NULL || symbol == NULL ||
-          symbol->plt_index < 0 ||
-          linker->dynamic_linker->plt_group == NULL) {
-        addr = S + (uint64_t)A;
-      } else {
+      uint64_t addr = S + (uint64_t)A;
+      if (reloc->type == R_AARCH64_CALL_PLT &&
+          linker->dynamic_linker != NULL && symbol != NULL &&
+          symbol->plt_index >= 0 && linker->dynamic_linker->plt_group != NULL) {
         addr = linker->dynamic_linker->plt_group->address +
                (uint64_t)symbol->plt_index * 16 + (uint64_t)A;
+      } else if (LinkerSymbolIsUndefinedWeak(symbol)) {
+        // Without a PLT, a missing weak call falls through. Address zero
+        // is not a branch target and may be far outside the 26-bit range.
+        addr = P + 4;
       }
-      int64_t offset = (int64_t)(addr - P);
-      uint32_t instruction = *(uint32_t*)target_address;
-      instruction &= ~0x03ffffffu;
-      instruction |= (uint32_t)((offset >> 2) & 0x03ffffff);
-      *(uint32_t*)target_address = instruction;
+      PatchPcRelativeWordField(file, "Branch", target_address,
+                               (int64_t)(addr - P), 26);
       return;
     }
 
@@ -865,6 +835,7 @@ static void AddGOTEntry(Linker* linker, LinkerSymbol* symbol,
   // Add relocation.
   Relocation* reloc = NewLinkerSymbolRelocation(symbol, offset, reloc_type, 0);
   reloc->resolve_by_symbol = by_symbol;
+  reloc->is_tls_offset = relocation_type == kGOTRelocationTLSOffset;
   VectorAppend(relocs, reloc);
 }
 
@@ -886,8 +857,11 @@ static void AddPLTEntry(Linker* linker, LinkerSymbol* symbol,
                      EncodeAdrp(AARCH64_IP1_REG, 0, 0));
   BufferAppendWordLE(&contents->data.buffered,
                      EncodeLdr64Imm(AARCH64_IP2_REG, AARCH64_IP1_REG, 0));
+  // The ABI leaves the slot's address in IP0, which is how a resolver or a
+  // stub for an unresolved function learns which slot was called.
+  BufferAppendWordLE(&contents->data.buffered,
+                     EncodeAddImm(AARCH64_IP1_REG, AARCH64_IP1_REG, 0));
   BufferAppendWordLE(&contents->data.buffered, EncodeBr(AARCH64_IP2_REG));
-  BufferAppendWordLE(&contents->data.buffered, 0xD503201Fu);  // nop
 }
 
 static void SetupResolverPLTEntry(Linker* linker, ProcedureLinkageTable* plt,
@@ -921,6 +895,8 @@ static void FixupPLTEntry(ProcedureLinkageTable* plt, GlobalOffsetTable* got,
   p[0] = EncodeAdrp(AARCH64_IP1_REG, trampoline_address, entry_address);
   p[1] = EncodeLdr64Imm(AARCH64_IP2_REG, AARCH64_IP1_REG,
                          (int32_t)((entry_address & 0xfff) / 8));
+  p[2] = EncodeAddImm(AARCH64_IP1_REG, AARCH64_IP1_REG,
+                       (int32_t)(entry_address & 0xfff));
 }
 
 static void CheckOptions(Linker* linker) {}

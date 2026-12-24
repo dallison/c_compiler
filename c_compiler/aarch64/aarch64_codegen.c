@@ -954,6 +954,7 @@ void AARCH64GeneratorInit(AARCH64Generator* g, Generator* gen) {
 
   g->num_int_arg_regs = 0;
   g->num_fp_arg_regs = 0;
+  g->varargs_save_offset = 0;
   g->num_int_reg_vars = 0;
   g->num_fp_reg_vars = 0;
   g->struct_return_reg = -1;
@@ -1296,6 +1297,13 @@ static TargetInstruction* FloatingPointVariableRegister(AARCH64Generator* g, int
   TargetInitInstruction(&inst->base, TARGET_OP(fvarreg));
   inst->symbol = sym;
   var->inst = &inst->base;
+  // Register-resident variables have no load instruction to carry their
+  // precision. Conversions read the source width from this register, not
+  // the result width (e.g. fcvtzs x0, s8 for float -> long).
+  if (sym != NULL && sym->type != NULL) {
+    SetInstructionSize(var->inst, TypeUsesFloat64Representation(sym->type)
+                                      ? kSize64Bit : kSize32Bit);
+  }
   var->is_fp = true;
   VectorAppend(&g->var_regs, var);
   return EmitSymbol(g, var->inst);
@@ -2281,11 +2289,10 @@ static TargetInstruction* Materialize(AARCH64Generator* g, IRNode* node) {
     // emit an out-of-range shift (e.g. asr w, w, #48).
     return inst;
   }
-  if (node->opcode == IR_OP(cast)) {
-    // A cast lowers to the (already correctly sized) instruction of its input;
-    // it shares that instruction, so resizing it here to the cast's own type
-    // would corrupt the producer (e.g. shrinking a 64-bit shift used by an
-    // enclosing widening sign-extend down to a 32-bit, out-of-range shift).
+  if (node->opcode == IR_OP(cast) || node->opcode == IR_OP(pusharg)) {
+    // Both wrappers share their input's instruction. Resizing it here can
+    // truncate a value still live after a call, e.g. f((int)wide); use(wide).
+    // LowerCall sizes the outgoing argument copy separately.
     return inst;
   }
   if (IRIsLoadOnly(node)) {
@@ -4824,9 +4831,13 @@ static TargetInstruction* PushArg(AARCH64Generator* g, IRNode* node,
   if (TypeUsesHardwareFloatRegister(node->type)) {
     opcode = AARCH64_OP(fstr);
   }
-  return Emit(g, CopyInstructionSize(NewInstruction3(
-                      opcode, inst, StackPointer(g),
-                      GetIntConstant(g, NULL, kTargetType64Bit, offset)), 0));
+  // Like a register argument, the stack copy has the argument's width,
+  // not the producer's. A null pointer can share a 32-bit zero constant;
+  // str wzr would leave the top half of its stack slot uninitialized.
+  TargetInstruction* store = NewInstruction3(
+      opcode, inst, StackPointer(g),
+      GetIntConstant(g, NULL, kTargetType64Bit, offset));
+  return Emit(g, CopyOrSetInstructionSize(node, store));
 }
 
 static TargetInstruction* PopArg(AARCH64Generator* g, IRNode* node, size_t offset) {
@@ -4848,9 +4859,10 @@ static TargetInstruction* PopArg(AARCH64Generator* g, IRNode* node, size_t offse
   if (TypeUsesHardwareFloatRegister(node->type)) {
     opcode = AARCH64_OP(fldr);
   }
-  return Emit(g, CopyInstructionSize(NewInstruction2(
-                      opcode, FramePointer(g),
-                      GetIntConstant(g, NULL, kTargetType64Bit, fp_offset)), 0));
+  TargetInstruction* load = NewInstruction2(
+      opcode, FramePointer(g),
+      GetIntConstant(g, NULL, kTargetType64Bit, fp_offset));
+  return Emit(g, CopyOrSetInstructionSize(node, load));
 }
 
 
@@ -6077,7 +6089,42 @@ static void VaStore(AARCH64Generator* g, TargetInstruction* value,
               size));
 }
 
-static int NamedArgumentStackBytes(Vector* args);
+typedef struct {
+  int gp;
+  int fp;
+  int stack;
+} ArgumentUsage;
+
+// Use the prototype, not the variable pool: even a completely unused named
+// parameter occupies its ABI slot. Each pushed argument uses an 8-byte slot
+// (two for a member-function pointer), just as in LowerCall.
+static ArgumentUsage ArgumentPrefix(Vector* args, size_t count) {
+  ArgumentUsage used = {0};
+  for (size_t i = 0; i < count; ++i) {
+    Symbol* arg = args->value.p[i];
+    if (TypeUsesAArch64FpArgReg(arg->type)) {
+      if (used.fp < AARCH64_NUM_FP_ARGS) {
+        used.fp++;
+      } else {
+        used.stack += 8;
+      }
+    } else {
+      int slots = TypeIsMemberPointerAggregate(arg->type) ? 2 : 1;
+      if (used.gp + slots <= AARCH64_NUM_INT_ARGS) {
+        used.gp += slots;
+      } else {
+        used.stack += slots * 8;
+      }
+    }
+  }
+  return used;
+}
+
+static int RegisterSaveAreaSize(AARCH64Generator* g) {
+  if (!g->base.varargs || AARCH64UsesDarwinVariadicABI()) return 0;
+  return (AARCH64_NUM_INT_ARGS - g->num_int_arg_regs) * 8 +
+         (AARCH64_NUM_FP_ARGS - g->num_fp_arg_regs) * 16;
+}
 
 // Darwin va_start: the unnamed arguments follow the named stack arguments
 // above the saved x29/x30 pair.
@@ -6087,8 +6134,8 @@ static TargetInstruction* LowerDarwinVaStart(AARCH64Generator* g,
   TargetInstruction* ap = VaListAddress(g, node->inputs.value.p[0]);
   TargetInstruction* x29 =
       Emit(g, SetInstructionSize(NewInstruction(AARCH64_OP(fp)), kSize64Bit));
-  int named_bytes = NamedArgumentStackBytes(
-      &compiler->current_function->info.function.prototype);
+  Vector* args = &compiler->current_function->info.function.prototype;
+  int named_bytes = ArgumentPrefix(args, args->length).stack;
   VaStore(g, AddImmediate(g, x29, 16 + named_bytes), ap, 0, kSize64Bit);
   return SetLoweredNode(node, x29);
 }
@@ -6125,10 +6172,8 @@ static TargetInstruction* LowerDarwinVaArg(AARCH64Generator* g, IRNode* node) {
   return SetLoweredNode(node, result);
 }
 
-// va_start initialises the AAPCS64 va_list.  The prologue (see
-// aarch64_emitter.c) lowered x29 so the GP and VR register save areas sit
-// immediately above it; the caller's on-stack overflow arguments sit above
-// those plus the saved x29/x30 pair (16 bytes).
+// The GP and VR areas sit below x29. The caller's stack arguments start
+// immediately above the saved x29/x30 pair, as in a non-variadic function.
 static TargetInstruction* LowerBuiltinVaStart(AARCH64Generator* g, IRNode* node) {
   if (AARCH64UsesDarwinVariadicABI()) {
     return LowerDarwinVaStart(g, node);
@@ -6143,13 +6188,14 @@ static TargetInstruction* LowerBuiltinVaStart(AARCH64Generator* g, IRNode* node)
   TargetInstruction* x29 =
       Emit(g, SetInstructionSize(NewInstruction(AARCH64_OP(fp)), kSize64Bit));
 
-  // __stack = x29 + 16 + gp_size + vr_size  (start of the overflow area).
-  VaStore(g, AddImmediate(g, x29, 16 + gp_size + vr_size), ap, AARCH64_VA_STACK,
+  // Skip the named stack arguments as well as the frame record.
+  Vector* args = &compiler->current_function->info.function.prototype;
+  int stack = 16 + ArgumentPrefix(args, args->length).stack;
+  VaStore(g, AddImmediate(g, x29, stack), ap, AARCH64_VA_STACK,
           kSize64Bit);
-  // __gr_top = x29 + gp_size  (one past the GP save area).
-  VaStore(g, AddImmediate(g, x29, gp_size), ap, AARCH64_VA_GR_TOP, kSize64Bit);
-  // __vr_top = x29 + gp_size + vr_size  (one past the VR save area).
-  VaStore(g, AddImmediate(g, x29, gp_size + vr_size), ap, AARCH64_VA_VR_TOP,
+  int gp_top = g->varargs_save_offset + gp_size;
+  VaStore(g, AddImmediate(g, x29, gp_top), ap, AARCH64_VA_GR_TOP, kSize64Bit);
+  VaStore(g, AddImmediate(g, x29, gp_top + vr_size), ap, AARCH64_VA_VR_TOP,
           kSize64Bit);
   // __gr_offs = -gp_size, __vr_offs = -vr_size (negative until exhausted).
   VaStore(g,
@@ -6315,6 +6361,18 @@ static TargetInstruction* LowerStackPointerOps(AARCH64Generator* g, IRNode* node
       assert(false);
       return NULL;
   }
+}
+
+// The address of the saved x29/x30 pair, including in variadic functions.
+static TargetInstruction* LowerFrameAddress(AARCH64Generator* g, IRNode* node) {
+  g->not_leaf = true;
+  TargetInstruction* tmp = Materialize(g, node->inputs.value.p[0]);
+  TargetInstruction* fp =
+      Emit(g, SetInstructionSize(NewInstruction(AARCH64_OP(fp)), kSize64Bit));
+  TargetInstruction* value = Emit(
+      g, SetInstructionSize(NewInstruction1(AARCH64_OP(mov), fp), kSize64Bit));
+  value->dest = tmp;
+  return tmp;
 }
 
 static int AtomicIRConstant(IRNode* node) {
@@ -6835,6 +6893,8 @@ static TargetInstruction* LowerIRNode(AARCH64Generator* g, Generator* gen,
     case IR_OP(savesp):
     case IR_OP(restoresp):
       return LowerStackPointerOps(g, node);
+    case IR_OP(frameaddr):
+      return LowerFrameAddress(g, node);
   }
 
   // If we get here we've failed to handle the IR node.
@@ -6888,110 +6948,29 @@ static ArgLocation ArgumentLocation(PoolEntry* arg, Vector* args) {
   TypeRecord* arg_type =
       var->symbol != NULL ? var->symbol->type : arg->pooled->type;
   size_t arg_num = var->symbol->value.arg_number;
-  int int_reg = AARCH64_INT_ARG_START;
-  int fp_reg = AARCH64_FP_ARG_START;
-  // Offset (from the start of the caller-pushed argument area) of the next
-  // argument that does not fit in a register.  The caller (see the call-site
-  // lowering) allocates a uniform 8-byte slot per pushed argument, so the
-  // callee must use the same stride here or incoming stack arguments will be
-  // read from the wrong place.
-  int stack_offset = 0;
-  for (size_t i = 0; i < args->length; i++) {
-    if (i == arg_num) {
-      ArgLocation location = {0};
-      if (TypeIsMemberPointerAggregate(arg_type)) {
-        if (int_reg + 1 <= AARCH64_INT_ARG_END) {
-          location.type = kArgLocationRegisterPair;
-          location.location.offset = int_reg;
-          location.second_offset = int_reg + 1;
-        } else {
-          location.type = kArgLocationPushedPair;
-          location.location.offset = stack_offset;
-          location.second_offset = stack_offset + 8;
-        }
-      } else if (TypeUsesAArch64FpArgReg(arg_type)) {
-        if (fp_reg <= AARCH64_FP_ARG_END) {
-          // Arg is in a floating point register.
-          location.type = kArgLocationRegister;
-          location.location.offset = fp_reg;
-        } else {
-          location.type = kArgLocationPushed;
-          location.location.offset = stack_offset;
-        }
-      } else {
-        if (int_reg <= AARCH64_INT_ARG_END) {
-          // Arg is in an integer register.
-          location.type = kArgLocationRegister;
-          location.location.offset = int_reg;
-        } else {
-          location.type = kArgLocationPushed;
-          location.location.offset = stack_offset;
-        }
-      }
-      return location;
-    }
-
-    // Advance the per-type register counter (or the stack offset once the
-    // argument registers are exhausted) for each preceding argument.  This
-    // must use the *argument*-register limits (x0..x7 / d0..d7), the same
-    // bounds the per-argument decision above uses; using the wider
-    // callee-saved range here would keep incrementing the register counter
-    // past x7 and never advance stack_offset, so every stacked argument would
-    // be read from the same (first) stack slot.
-    Symbol* arg_symbol = args->value.p[i];
-    if (TypeIsMemberPointerAggregate(arg_symbol->type)) {
-      if (int_reg + 1 <= AARCH64_INT_ARG_END) {
-        int_reg += 2;
-      } else {
-        stack_offset += 16;
-      }
-    } else if (TypeUsesAArch64FpArgReg(arg_symbol->type)) {
-      if (fp_reg <= AARCH64_FP_ARG_END) {
-        fp_reg++;
-      } else {
-        stack_offset += 8;
-      }
+  assert(arg_num < args->length);
+  ArgumentUsage used = ArgumentPrefix(args, arg_num);
+  int stack_offset = used.stack;
+  ArgLocation location = {0};
+  if (TypeIsMemberPointerAggregate(arg_type)) {
+    if (used.gp + 2 <= AARCH64_NUM_INT_ARGS) {
+      location.type = kArgLocationRegisterPair;
+      location.location.offset = AARCH64_INT_ARG_START + used.gp;
+      location.second_offset = location.location.offset + 1;
     } else {
-      if (int_reg <= AARCH64_INT_ARG_END) {
-        int_reg++;
-      } else {
-        stack_offset += 8;
-      }
+      location.type = kArgLocationPushedPair;
+      location.location.offset = stack_offset;
+      location.second_offset = stack_offset + 8;
     }
+  } else {
+    bool fp = TypeUsesAArch64FpArgReg(arg_type);
+    bool in_reg = fp ? used.fp < AARCH64_NUM_FP_ARGS
+                     : used.gp < AARCH64_NUM_INT_ARGS;
+    location.type = in_reg ? kArgLocationRegister : kArgLocationPushed;
+    location.location.offset = !in_reg ? stack_offset :
+        fp ? AARCH64_FP_ARG_START + used.fp : AARCH64_INT_ARG_START + used.gp;
   }
-  // Can't find argument.
-  assert(false);
-  ArgLocation error = {0};
-  return error;
-}
-
-// Bytes of the caller-pushed argument area taken by the named arguments, using
-// the same slot assignment as ArgumentLocation.
-static int NamedArgumentStackBytes(Vector* args) {
-  int int_reg = AARCH64_INT_ARG_START;
-  int fp_reg = AARCH64_FP_ARG_START;
-  int stack_offset = 0;
-  for (size_t i = 0; i < args->length; i++) {
-    Symbol* arg_symbol = args->value.p[i];
-    if (TypeIsMemberPointerAggregate(arg_symbol->type)) {
-      if (int_reg + 1 <= AARCH64_INT_ARG_END) {
-        int_reg += 2;
-      } else {
-        stack_offset += 16;
-      }
-    } else if (TypeUsesAArch64FpArgReg(arg_symbol->type)) {
-      if (fp_reg <= AARCH64_FP_ARG_END) {
-        fp_reg++;
-      } else {
-        stack_offset += 8;
-      }
-    } else if (int_reg <= AARCH64_INT_ARG_END) {
-      int_reg++;
-    } else {
-      stack_offset += 8;
-    }
-  }
-  return stack_offset;
+  return location;
 }
 
 static void AlignOffset(PoolEntry* entry, int* offset) {
@@ -7226,7 +7205,6 @@ static void AssignRegisterOrOffset(AARCH64Generator* g, PoolEntry* entry,
             (int)location.location.offset, AARCH64_FP_REG, offset, true);
         entry->pooled->data.ivalue = offset;
         VectorAppend(&g->saved_regs, saved);
-        g->num_fp_arg_regs++;
         SetDebugStackLocation(entry, offset);
       } else {
         g->not_leaf = true;
@@ -7243,10 +7221,6 @@ static void AssignRegisterOrOffset(AARCH64Generator* g, PoolEntry* entry,
       if (is_arg) {
         ArgLocation location = ArgumentLocation(entry, args);
         LoadFpArgumentIntoRegisterVariable(g, reg, location, entry->pooled);
-        if (location.type == kArgLocationRegister) {
-          // See the integer case below for why this is counted here too.
-          g->num_fp_arg_regs++;
-        }
       }
     } else {
       if (is_arg) {
@@ -7257,7 +7231,6 @@ static void AssignRegisterOrOffset(AARCH64Generator* g, PoolEntry* entry,
               (int)location.location.offset, AARCH64_FP_REG, offset, true);
           entry->pooled->data.ivalue = offset;
           VectorAppend(&g->saved_regs, saved);
-          g->num_fp_arg_regs++;  // Named fp argument passed in a register.
           SetDebugStackLocation(entry, entry->pooled->data.ivalue);
         } else {
           // Passed on the stack: lives at [x29, #16 + pushed_offset].
@@ -7286,7 +7259,6 @@ static void AssignRegisterOrOffset(AARCH64Generator* g, PoolEntry* entry,
             &g->saved_regs,
             NewSavedArgumentRegister((int)location.second_offset,
                                      AARCH64_FP_REG, offset + 8, false));
-        g->num_int_arg_regs += 2;
       } else {
         g->not_leaf = true;
         entry->pooled->data.ivalue =
@@ -7382,17 +7354,6 @@ static void AssignRegisterOrOffset(AARCH64Generator* g, PoolEntry* entry,
         ArgLocation location = ArgumentLocation(entry, args);
         LoadIntArgumentIntoRegisterVariable(g,
                                             reg, location, entry->pooled);
-        if (location.type == kArgLocationRegister) {
-          // A named argument arriving in a register counts whether or not it
-          // goes on to live in one.  The count is what divides the named
-          // argument registers from the variadic save area the prologue writes
-          // and va_start describes, and when optimizing, only the last named
-          // argument fails UseRegisterForVariable, because va_start takes its
-          // address.  Counting just that one put the save area on top of the
-          // earlier named registers, so the first va_arg returned a named
-          // argument.
-          g->num_int_arg_regs++;
-        }
       }
     } else {
       if (is_arg) {
@@ -7410,7 +7371,6 @@ static void AssignRegisterOrOffset(AARCH64Generator* g, PoolEntry* entry,
               (int)location.location.offset, AARCH64_FP_REG, offset, false);
           entry->pooled->data.ivalue = offset;
           VectorAppend(&g->saved_regs, saved);
-          g->num_int_arg_regs++;  // Argument was passed in a register.
           SetDebugStackLocation(entry, entry->pooled->data.ivalue);
         } else {
           // Argument was passed on the stack by the caller.  It lives just
@@ -7453,6 +7413,11 @@ static void FinalizeDebugStackLocations(AARCH64Generator* g, Vector* vars) {
 
 static void AssignRegisterVars(AARCH64Generator* g, Generator* gen, Vector* vars,
                                Vector* args) {
+  if (g->base.varargs) {
+    ArgumentUsage used = ArgumentPrefix(args, args->length);
+    g->num_int_arg_regs = used.gp;
+    g->num_fp_arg_regs = used.fp;
+  }
   // Variables are allocated below the frame, arguments are above or in
   // registers.
   // If the argument is in a register, the top bit of the data.ivalue is
@@ -7474,10 +7439,16 @@ static void AssignRegisterVars(AARCH64Generator* g, Generator* gen, Vector* vars
 
   AssignAnonymousUnionMemberOffsets(gen);
   
-  // We now know the stack frame size.  This includes the length of the saved
-  // registers.
-  g->base.stack_frame_size =
-      (int32_t)var_offset + (int)g->saved_regs.length * 8;
+  // Put the variadic save area below the named register homes and above
+  // locals. Keep the VR end aligned and x29 pointing at the frame record:
+  // a callee walking the chain cannot know its caller's save area size.
+  int homes = (int)g->saved_regs.length * 8;
+  int save_size = RegisterSaveAreaSize(g);
+  if (save_size != 0) {
+    homes = ((homes + 15) & ~15) + save_size;
+    g->varargs_save_offset = -AARCH64_STACK_FRAME_HEADER_SIZE - homes;
+  }
+  g->base.stack_frame_size = (int32_t)var_offset + homes;
   // Align to 16 byte boundary.
   g->base.stack_frame_size = (g->base.stack_frame_size + 15) & ~15;
   FinalizeDebugStackLocations(g, vars);

@@ -54,3 +54,6 @@ write
 strnlen
 memalignment
 putc
+creat64
+open64
+strsep

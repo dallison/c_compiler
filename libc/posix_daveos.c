@@ -3,6 +3,7 @@
  * Built only when compiling with -target aarch64-unknown-daveos-davecc.
  */
 
+#include <davecc_rtld.h>
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -94,8 +95,20 @@ static sigset_t DaveToSigset(unsigned long long mask) {
   return (sigset_t)mask;
 }
 
+void __davecc_exit_fork_prepare(void);
+void __davecc_exit_fork_done(void);
+
 pid_t fork(void) {
+  const struct DaveRtld* rtld = __davecc_rtld;
+  if (rtld != NULL) {
+    rtld->fork_prepare();
+  }
+  __davecc_exit_fork_prepare();
   long result = syscall(SYS_clone, (long)SIGCHLD, 0, 0, 0, 0);
+  __davecc_exit_fork_done();
+  if (rtld != NULL) {
+    rtld->fork_done(result == 0);
+  }
   if (result == 0) {
     __davecc_cancel_fork_child();
   }
@@ -507,9 +520,12 @@ int timerfd_gettime(int fd, struct itimerspec* curr_value) {
 }
 
 int gettimeofday(struct timeval* tv, void* tz) {
+  if (tz != NULL) {
+    // The kernel keeps UTC only.
+    memset(tz, 0, sizeof(struct timezone));
+  }
   if (tv == NULL) {
-    errno = EFAULT;
-    return -1;
+    return 0;
   }
   {
     int host_rc = __daveos_host_gettimeofday(tv, tz);
@@ -1046,6 +1062,10 @@ int msync(const void* address, size_t length, int flags) {
 
 int madvise(const void* address, size_t length, int advice) {
   return Fail(syscall(SYS_madvise, address, length, advice));
+}
+
+int mincore(void* address, size_t length, unsigned char* vec) {
+  return Fail(syscall(SYS_mincore, address, length, vec));
 }
 
 int posix_madvise(void* address, size_t length, int advice) {

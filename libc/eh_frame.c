@@ -11,6 +11,10 @@ extern char __eh_frame_start[];
 extern char __eh_frame_end[];
 #endif
 
+#if defined(__DAVECC_DAVEOS__)
+#include <davecc_rtld.h>
+#endif
+
 #define DAVECC_EH_MAX_MODULES 32
 #define DAVECC_EH_MAX_FOREIGN 32
 #define DAVECC_EH_CFI_STACK 8
@@ -1167,6 +1171,16 @@ int DaveEHFrameFindFDE(uintptr_t pc, DaveEHFDE* out) {
       FindFDEInPrimaryRange(pc, range.start, range.end, out)) {
     return 1;
   }
+#if defined(__DAVECC_DAVEOS__)
+  if (__davecc_rtld != 0) {
+    uintptr_t start;
+    uintptr_t end;
+    if (__davecc_rtld->find_eh(pc, &start, &end) &&
+        FindFDEInRange(pc, (const uint8_t*)start, (const uint8_t*)end, out)) {
+      return 1;
+    }
+  }
+#endif
   if (__davecc_eh_module_count > DAVECC_EH_MAX_MODULES) {
     return 0;
   }

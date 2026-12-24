@@ -1119,7 +1119,7 @@ static bool CXXBareTemplateNameIsPlaceholder(TypeParser* parser,
     return false;
   }
   for (Struct* owner = CurrentClassBeingParsed(parser); owner != NULL;
-       owner = owner->lexical_parent) {
+       owner = StructScopeParent(owner)) {
     if (owner->tag_symbol == symbol ||
         (owner->tag_symbol != NULL && owner->tag_symbol->type != NULL &&
          owner->tag_symbol->type->template_origin == symbol)) {
@@ -1138,7 +1138,7 @@ static Symbol* FindCurrentClassNestedType(TypeParser* parser, String* name) {
     return NULL;
   }
   for (Struct* owner = CurrentClassBeingParsed(parser); owner != NULL;
-       owner = owner->lexical_parent) {
+       owner = StructScopeParent(owner)) {
     StructMember* member = FindStructMember(owner, name);
     if (member != NULL && member->symbol != NULL &&
         member->symbol->type != NULL &&
@@ -1185,7 +1185,7 @@ TypeRecord* ParseCurrentClassTemplateType(TypeParser* parser,
         TypeIsStructOrUnion(owner->tag_symbol->type)) {
       break;
     }
-    owner = owner->lexical_parent;
+    owner = StructScopeParent(owner);
   }
   if (owner == NULL) {
     return NULL;
@@ -1259,7 +1259,7 @@ static bool CurrentClassTemplateNameStartsType(TypeParser* parser) {
       StringDestruct(&name);
       return true;
     }
-    owner = owner->lexical_parent;
+    owner = StructScopeParent(owner);
   }
   StringDestruct(&name);
   return false;
@@ -1584,7 +1584,7 @@ static bool QualifiedNameClassBeforeAlias(Syntax* syntax,
 
 static bool ParsingWithinClass(TypeParser* parser, Struct* str) {
   for (Struct* owner = CurrentClassBeingParsed(parser); owner != NULL;
-       owner = owner->lexical_parent) {
+       owner = StructScopeParent(owner)) {
     if (owner == str) {
       return true;
     }
@@ -1671,7 +1671,7 @@ static TypeRecord* TryBuildDependentTemplateIdMemberType(
     // `W<char>::type` inside `W<T>`, whose name is not yet a template.
     String* prefix_name = name->components.value.p[0];
     for (Struct* owner = CurrentClassBeingParsed(parser); owner != NULL;
-         owner = owner->lexical_parent) {
+         owner = StructScopeParent(owner)) {
       if (CurrentClassNameMatchesTypeName(owner, prefix_name)) {
         base = EnclosingClassTemplateForOtherSpecialization(owner,
                                                             parsed_args);
@@ -1972,7 +1972,6 @@ static bool StructIsWithinClassTemplatePattern(Struct* str) {
   return false;
 }
 
-static bool TemplateArgumentsNameClassTemplatePattern(Vector* args);
 
 // The injected-class-name of a class template being defined
 // (`__flat_map_iterator<__flat_map_base, false>` in `__flat_map_base`'s body)
@@ -1980,9 +1979,15 @@ static bool TemplateArgumentsNameClassTemplatePattern(Vector* args);
 // the dependent `__flat_map_base<Key, …>`.
 static bool TypeNamesClassTemplatePattern(TypeRecord* type) {
   for (TypeRecord* t = type; t != NULL; t = t->next) {
-    if (TypeIsStructOrUnion(t) &&
-        StructIsWithinClassTemplatePattern(t->info.struct_info)) {
-      return true;
+    if (TypeIsStructOrUnion(t) && t->info.struct_info != NULL) {
+      // A template-id deferred because an argument class is incomplete
+      // (`unique_ptr<Fwd>`) carries the primary's struct with its own
+      // arguments.  It names a specialization, not the pattern.
+      Struct* str = t->info.struct_info;
+      if (StructIsWithinClassTemplatePattern(
+              t->template_arguments != NULL ? str->lexical_parent : str)) {
+        return true;
+      }
     }
     if (TemplateArgumentsNameClassTemplatePattern(t->template_arguments)) {
       return true;
@@ -1999,11 +2004,17 @@ static bool TypeNamesClassTemplatePattern(TypeRecord* type) {
   return false;
 }
 
-static bool TemplateArgumentsNameClassTemplatePattern(Vector* args) {
+bool TemplateArgumentsNameClassTemplatePattern(Vector* args) {
   for (size_t i = 0; args != NULL && i < args->length; i++) {
     TemplateArgument* arg = args->value.p[i];
-    if (arg != NULL && arg->kind == kTemplateParameterType &&
+    if (arg == NULL) {
+      continue;
+    }
+    if (arg->kind == kTemplateParameterType &&
         TypeNamesClassTemplatePattern(arg->type)) {
+      return true;
+    }
+    if (TemplateArgumentsNameClassTemplatePattern(arg->pack_arguments)) {
       return true;
     }
   }
@@ -2389,7 +2400,7 @@ static void ParseTypeSpecifier(TypeParser* parser, bool allow_typedef,
               // instantiation's member and silently drop the arguments.
               String* prefix_name = typename_name.components.value.p[0];
               for (Struct* owner = CurrentClassBeingParsed(parser);
-                   owner != NULL; owner = owner->lexical_parent) {
+                   owner != NULL; owner = StructScopeParent(owner)) {
                 bool owner_is_template =
                     owner->is_template || owner->template_parameter_count > 0 ||
                     owner->defining_template_scope_count > 0;
@@ -2592,7 +2603,7 @@ static void ParseTypeSpecifier(TypeParser* parser, bool allow_typedef,
             if (base_symbol != NULL && base_symbol->flags.is_template &&
                 base_args != NULL && TypeIsStructOrUnion(base_symbol->type)) {
               Vector* copied_base = TemplateArgumentVectorCopy(base_args);
-              base_type = InstantiateSimpleClassTemplate(
+              base_type = InstantiateClassTemplateForMemberLookup(
                   parser, base_symbol, copied_base);
               VectorDeleteWithContents(
                   copied_base, (VectorElementDestructor)TemplateArgumentDelete,
@@ -3065,7 +3076,7 @@ static void ParseTypeSpecifier(TypeParser* parser, bool allow_typedef,
                     base_args != NULL &&
                     TypeIsStructOrUnion(base_symbol->type)) {
                   Vector* copied_base = TemplateArgumentVectorCopy(base_args);
-                  base_type = InstantiateSimpleClassTemplate(
+                  base_type = InstantiateClassTemplateForMemberLookup(
                       parser, base_symbol, copied_base);
                   VectorDeleteWithContents(
                       copied_base,

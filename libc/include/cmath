@@ -3,8 +3,7 @@
 //  c_compiler
 //
 //  C++ wrapper for <math.h>: brings the C math names into namespace std
-//  for DaveCC.  Classification macros from <math.h> are undefined so
-//  `std::fpclassify(x)` is a function call, not `std::` plus a macro body.
+//  for DaveCC.
 //
 
 #ifndef cmath_h
@@ -13,13 +12,6 @@
 #include <math.h>
 #include <cstdlib>
 #include <type_traits>
-
-#undef fpclassify
-#undef signbit
-#undef isfinite
-#undef isinf
-#undef isnan
-#undef isnormal
 
 namespace std {
 
@@ -92,63 +84,12 @@ inline float frexp(float x, int* exp) { return ::frexpf(x, exp); }
 inline double frexp(double x, int* exp) { return ::frexp(x, exp); }
 inline long double frexp(long double x, int* exp) { return ::frexpl(x, exp); }
 
-inline int fpclassify(float x) {
-  return ::__davecc_fpclassify((double)x);
-}
-inline int fpclassify(double x) { return ::__davecc_fpclassify(x); }
-inline int fpclassify(long double x) { return ::__davecc_fpclassifyl(x); }
-
-template <class T>
-inline typename enable_if<is_integral<T>::value, int>::type fpclassify(T x) {
-  return x == T(0) ? FP_ZERO : FP_NORMAL;
-}
-
-inline bool signbit(float x) {
-  return ::__davecc_signbit((double)x) != 0;
-}
-inline bool signbit(double x) { return ::__davecc_signbit(x) != 0; }
-inline bool signbit(long double x) { return ::__davecc_signbitl(x) != 0; }
-
-template <class T>
-inline typename enable_if<is_integral<T>::value, bool>::type signbit(T x) {
-  return x < T(0);
-}
-
-inline bool isfinite(float x) { return fpclassify(x) > FP_INFINITE; }
-inline bool isfinite(double x) { return fpclassify(x) > FP_INFINITE; }
-inline bool isfinite(long double x) { return fpclassify(x) > FP_INFINITE; }
-
-template <class T>
-inline typename enable_if<is_integral<T>::value, bool>::type isfinite(T) {
-  return true;
-}
-
-inline bool isinf(float x) { return fpclassify(x) == FP_INFINITE; }
-inline bool isinf(double x) { return fpclassify(x) == FP_INFINITE; }
-inline bool isinf(long double x) { return fpclassify(x) == FP_INFINITE; }
-
-template <class T>
-inline typename enable_if<is_integral<T>::value, bool>::type isinf(T) {
-  return false;
-}
-
-inline bool isnan(float x) { return fpclassify(x) == FP_NAN; }
-inline bool isnan(double x) { return fpclassify(x) == FP_NAN; }
-inline bool isnan(long double x) { return fpclassify(x) == FP_NAN; }
-
-template <class T>
-inline typename enable_if<is_integral<T>::value, bool>::type isnan(T) {
-  return false;
-}
-
-inline bool isnormal(float x) { return fpclassify(x) == FP_NORMAL; }
-inline bool isnormal(double x) { return fpclassify(x) == FP_NORMAL; }
-inline bool isnormal(long double x) { return fpclassify(x) == FP_NORMAL; }
-
-template <class T>
-inline typename enable_if<is_integral<T>::value, bool>::type isnormal(T x) {
-  return x != T(0);
-}
+using ::fpclassify;
+using ::signbit;
+using ::isfinite;
+using ::isinf;
+using ::isnan;
+using ::isnormal;
 
 #if __cplusplus >= 202002L
 template <class T>
@@ -169,14 +110,5 @@ constexpr typename enable_if<is_floating_point<T>::value, T>::type lerp(
 #endif
 
 }  // namespace std
-
-// The <math.h> classification macros were undefined above; keep the global
-// names usable as C programs expect.
-using std::fpclassify;
-using std::signbit;
-using std::isfinite;
-using std::isinf;
-using std::isnan;
-using std::isnormal;
 
 #endif /* cmath_h */

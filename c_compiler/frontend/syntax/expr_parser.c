@@ -1186,7 +1186,8 @@ ASTNode* ParsePostfixExpression(Syntax* syntax, TokenClass followers) {
   if (syntax->compound_literal_type != NULL && LexLookingAt(syntax->lex, TOK(lbrace))) {
     TypeRecord* type = syntax->compound_literal_type;
     syntax->compound_literal_type = NULL;
-    return ParseCompoundLiteral(syntax, type);
+    return ParsePostfixOperators(syntax, ParseCompoundLiteral(syntax, type),
+                                 followers);
   }
   ASTNode* result = ParsePrimaryExpression(syntax, followers);
   if (syntax->lex->assembler_mode) {
@@ -1404,6 +1405,8 @@ static ASTNode* ParseSizeof(Syntax* syntax, TokenClass followers) {
     SyntaxNeedBracket(syntax, TOK(rparen), followers);
     return NewSizeofPackASTNode(id, location);
   }
+  LexCheckpoint operand_start;
+  LexCheckpointSave(syntax->lex, &operand_start);
   bool has_brackets = LexMatch(syntax->lex, TOK(lparen));
   ASTNode* result = NULL;
   bool sizeof_type_name = false;
@@ -1439,6 +1442,7 @@ static ASTNode* ParseSizeof(Syntax* syntax, TokenClass followers) {
     ASTNode* nested_member = TryParseSizeofNestedMember(syntax, location);
     if (nested_member != NULL) {
       SyntaxNeedBracket(syntax, TOK(rparen), followers);
+      LexCheckpointDestruct(&operand_start);
       return nested_member;
     }
   }
@@ -1485,6 +1489,11 @@ static ASTNode* ParseSizeof(Syntax* syntax, TokenClass followers) {
     syntax->parsing_sizeof_operand++;
     ASTNode* expr =
         SyntaxParseExpression(syntax, followers | TC(closebra));
+    // `sizeof (a)[0]`: the parentheses are part of the operand, which goes on
+    // after them.
+    SyntaxNeedBracket(syntax, TOK(rparen), followers);
+    has_brackets = false;
+    expr = ParsePostfixOperators(syntax, expr, followers);
     syntax->parsing_sizeof_operand--;
     result = NewSizeofASTNodeWithExpression(expr,
                                             syntax->lex->current_token_location);
@@ -1498,7 +1507,18 @@ static ASTNode* ParseSizeof(Syntax* syntax, TokenClass followers) {
 done:
   if (has_brackets) {
     SyntaxNeedBracket(syntax, TOK(rparen), followers);
+    if (sizeof_type_name && LexLookingAt(syntax->lex, TOK(lbrace))) {
+      // `sizeof (int[]){1, 2}`: the operand is a compound literal.
+      ASTNodeDelete(result);
+      LexCheckpointRestore(syntax->lex, &operand_start);
+      syntax->parsing_sizeof_operand++;
+      ASTNode* expr = ParseCastExpression(syntax, followers);
+      syntax->parsing_sizeof_operand--;
+      result = NewSizeofASTNodeWithExpression(
+          expr, syntax->lex->current_token_location);
+    }
   }
+  LexCheckpointDestruct(&operand_start);
   return result;
 }
 
@@ -1545,6 +1565,9 @@ static ASTNode* ParseAlignof(Syntax* syntax, TokenClass followers) {
     // alignof closing parenthesis.
     ASTNode* expr =
         SyntaxParseExpression(syntax, followers | TC(closebra));
+    SyntaxNeedBracket(syntax, TOK(rparen), followers);
+    has_brackets = false;
+    expr = ParsePostfixOperators(syntax, expr, followers);
     result = NewAlignofASTNodeWithExpression(
         expr, syntax->lex->current_token_location);
   } else {

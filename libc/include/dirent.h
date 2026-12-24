@@ -52,6 +52,11 @@ int scandir(const char* dir, struct dirent*** namelist,
             int (*compar)(const struct dirent**, const struct dirent**));
 int alphasort(const struct dirent** a, const struct dirent** b);
 int versionsort(const struct dirent** a, const struct dirent** b);
+int scandir64(const char* dir, struct dirent64*** namelist,
+              int (*filter)(const struct dirent64*),
+              int (*compar)(const struct dirent64**, const struct dirent64**));
+int alphasort64(const struct dirent64** a, const struct dirent64** b);
+int versionsort64(const struct dirent64** a, const struct dirent64** b);
 
 #ifdef __cplusplus
 }

@@ -2943,16 +2943,6 @@ static void AnalyzeStaticDataMemberLifetimeCall(Symbol* object, ASTNode* stmt) {
   compiler->current_class_access_context = saved_access;
 }
 
-static void AppendCXXThreadLifetimeCall(Vector* calls, Symbol* sym,
-                                        bool destructor) {
-  ASTNode* call = NewCXXGlobalSpecialMemberCall(sym, destructor);
-  if (call == NULL) {
-    return;
-  }
-  AnalyzeStaticDataMemberLifetimeCall(sym, call);
-  VectorAppend(calls, call);
-}
-
 // An initialized object (an aggregate's members, an array's elements) was
 // constructed by its initializer, so only an object without one is
 // default-constructed here.
@@ -2979,25 +2969,30 @@ static ASTNode* CXXGlobalDefaultConstructorCall(Symbol* sym) {
   return SyntaxNewCXXDefaultConstructorCallIfNeeded(&compiler->syntax, sym);
 }
 
-static void RegisterCXXThreadLocalObject(Symbol* sym, bool initialized) {
-  if (CXXGlobalObjectNeedsDefaultConstruction(sym, initialized)) {
-    AppendCXXThreadLifetimeCall(&compiler->cxx_thread_constructor_calls, sym,
-                                false);
-  }
-  if (FindCXXSpecialMemberForGlobal(sym, true) != NULL) {
-    AppendCXXThreadLifetimeCall(&compiler->cxx_thread_destructor_calls, sym,
-                                true);
-  }
-}
+typedef struct CXXThreadObject {
+  Symbol* symbol;
+  ASTNode* init;
+  ASTNode* destroy;
+} CXXThreadObject;
 
-static void RegisterCXXGlobalObject(Symbol* sym, bool initialized) {
-  if (SymbolIsThreadLocal(sym)) {
-    RegisterCXXThreadLocalObject(sym, initialized);
+static void RegisterCXXThreadLocalObject(Symbol* sym, ASTNode* init) {
+  ASTNode* destroy = NULL;
+  if (FindCXXSpecialMemberForGlobal(sym, true) != NULL) {
+    destroy = NewCXXGlobalSpecialMemberCall(sym, true);
+  }
+  if (init == NULL && destroy == NULL) {
     return;
   }
-  ASTNode* call = NULL;
-  if (CXXGlobalObjectNeedsDefaultConstruction(sym, initialized)) {
-    call = NewCXXGlobalSpecialMemberCall(sym, false);
+  AnalyzeStaticDataMemberLifetimeCall(sym, destroy);
+  CXXThreadObject* object = malloc(sizeof(*object));
+  *object = (CXXThreadObject){sym, init, destroy};
+  VectorAppend(&compiler->cxx_thread_objects, object);
+}
+
+static void RegisterCXXGlobalInitialization(Symbol* sym, ASTNode* call) {
+  if (SymbolIsThreadLocal(sym)) {
+    RegisterCXXThreadLocalObject(sym, call);
+    return;
   }
   bool has_destructor = FindCXXSpecialMemberForGlobal(sym, true) != NULL;
   // Objects are constructed, and their destructors registered, in declaration
@@ -3011,40 +3006,31 @@ static void RegisterCXXGlobalObject(Symbol* sym, bool initialized) {
   }
 }
 
-static void RegisterCXXGlobalDestructor(Symbol* sym) {
-  if (SymbolIsThreadLocal(sym)) {
-    if (FindCXXSpecialMemberForGlobal(sym, true) != NULL) {
-      AppendCXXThreadLifetimeCall(&compiler->cxx_thread_destructor_calls, sym,
-                                  true);
-    }
-    return;
+static void RegisterCXXGlobalObject(Symbol* sym, bool initialized) {
+  ASTNode* call = NULL;
+  if (CXXGlobalObjectNeedsDefaultConstruction(sym, initialized)) {
+    call = NewCXXGlobalSpecialMemberCall(sym, false);
   }
-  if (FindCXXSpecialMemberForGlobal(sym, true) != NULL) {
-    VectorAppend(&compiler->cxx_global_destructors, sym);
-  }
+  RegisterCXXGlobalInitialization(sym, call);
 }
 
-static ASTNode* NewCXXRuntimeVoidCallStatement(const char* name,
-                                               SourceLocation location) {
-  TypeRecord* void_type = NewTypeRecordWithSize(kTypeVoid, kQualPlain);
-  TypeRecord* func_type = NewFunctionTypeRecord();
-  TypeRecordChain(func_type, void_type);
-  Symbol* func_sym = NewSymbol(name, func_type, STO(extern));
+static ASTNode* NewCXXTlsRuntimeCall(const char* name, Symbol* callback) {
+  SourceLocation location = {0};
+  String runtime_name;
+  StringInit(&runtime_name, name);
+  Symbol* func_sym = FindGlobalSymbol(&runtime_name);
+  StringDestruct(&runtime_name);
+  Vector* args = NewVector();
+  if (callback != NULL) {
+    callback->flags.address_taken = true;
+    ASTNode* address = NewIdentifierASTNode(callback, location);
+    address->flags |= kASTNeedAddress;
+    VectorAppend(args, address);
+  }
   ASTNode* call = NewVectorASTNode(
       AST_OP(call), NULL, location, NewIdentifierASTNode(func_sym, location),
-      NewVector());
+      args);
   return NewExpressionStatementASTNode(call, location);
-}
-
-static bool CXXProcessNeedsMainThreadTlsInit(void) {
-  return compiler->cxx_thread_constructor_calls.length != 0 ||
-         compiler->cxx_tls_block_dtor_thunks.length != 0;
-}
-
-static bool CXXProcessNeedsGlobalInitFunction(void) {
-  return compiler->cxx_global_constructor_calls.length != 0 ||
-         compiler->cxx_global_destructors.length != 0 ||
-         CXXProcessNeedsMainThreadTlsInit();
 }
 
 void CXXInitFiniArrayEntryDelete(CXXInitFiniArrayEntry* entry) {
@@ -3070,20 +3056,83 @@ static bool CXXGlobalObjectAlreadyRegistered(Set* registered, Symbol* sym) {
   return false;
 }
 
-static void AppendCXXGlobalAtexitRegistration(Vector* statements, Symbol* sym,
-                                              Set* registered) {
-  if (CXXGlobalObjectAlreadyRegistered(registered, sym)) {
+// A template static or inline variable has one weak definition, but every
+// TU contributes an init-array entry. Coalesce its guard just like its data.
+// Startup calls are serialized per storage instance: a thread_local object
+// needs a coalesced thread_local guard, never a process-wide one.
+static ASTNode* GuardCXXGlobalInitialization(Symbol* object, Vector* body) {
+  SourceLocation loc = object->location;
+  const char* name = SymbolAsmNameOrName(object);
+  String label;
+  StringInit(&label, compiler->prepend_underscore ? "__ZGV" : "_ZGV");
+  if (compiler->prepend_underscore && *name == '_') name++;
+  if (strncmp(name, "_Z", 2) == 0) {
+    StringAppend(&label, name + 2);
+  } else {
+    StringPrintf(&label, "%zu%s", strlen(name), name);
+  }
+  Symbol* guard = NewSymbol(label.value,
+      NewTypeRecordWithSize(kTypeLongLong | kTypeUnsigned, kQualPlain),
+      SymbolIsThreadLocal(object) ? STO(thread) : STO(implicit));
+  SymbolSetAsmName(guard, &label);
+  StringDestruct(&label);
+  guard->flags.invented = true;
+  guard->flags.is_defined = true;
+  guard->flags.is_weak = true;
+  guard->location = loc;
+  SymbolSetAlignment(guard, 8);
+  Attribute* visibility = AttributeListFind(SymbolAttributes(object), "visibility");
+  if (visibility != NULL) {
+    SymbolAddAttribute(guard, AttributeClone(visibility));
+  }
+  VectorAppend(&compiler->syntax.all_local_symbols, guard);
+  AddUninitializedLocalStatic(guard);
+
+  ASTNode* destination = NewIdentifierASTNode(guard, loc);
+  destination->flags |= kASTNeedAddress;
+  ASTNode* done = NewBinaryASTNode(
+      AST_OP(assign), TypeRecordCopy(guard->type), loc, destination,
+      NewIntConstantASTNode(1, NewTypeRecordWithSize(kTypeInt, kQualPlain), loc));
+  VectorAppend(body, NewExpressionStatementASTNode(done, loc));
+  ASTNode* condition = NewBinaryASTNode(
+      AST_OP(equal), NULL, loc, NewIdentifierASTNode(guard, loc),
+      NewIntConstantASTNode(0, NewTypeRecordWithSize(kTypeInt, kQualPlain), loc));
+  return NewIfStatementASTNode(condition, NewCompoundStatementASTNode(body, loc),
+                               NULL, false, loc);
+}
+
+static void AppendCXXObjectInitialization(Vector* statements, Symbol* sym,
+                                           ASTNode* call, ASTNode* registration) {
+  if (call == NULL && registration == NULL) {
     return;
   }
-  ASTNode* registration = SyntaxNewCXXGlobalAtexitStatement(sym, sym->location);
+  bool shared =
+      SymbolHasWeakBinding(sym) && !StorageIs(sym->storage, STO(static));
+  Vector* body = shared ? NewVector() : statements;
+  if (call != NULL) {
+    AnalyzeStaticDataMemberLifetimeCall(sym, call);
+    VectorAppend(body, call);
+  }
   if (registration != NULL) {
-    VectorAppend(statements, registration);
+    VectorAppend(body, registration);
+  }
+  if (shared) {
+    VectorAppend(statements, GuardCXXGlobalInitialization(sym, body));
   }
 }
 
+static void AppendCXXGlobalInitialization(Vector* statements, Symbol* sym,
+                                           ASTNode* call, Set* registered) {
+  if (CXXGlobalObjectAlreadyRegistered(registered, sym)) {
+    ASTNodeDelete(call);
+    return;
+  }
+  AppendCXXObjectInitialization(
+      statements, sym, call, SyntaxNewCXXGlobalAtexitStatement(sym, sym->location));
+}
+
 static Symbol* CompileCXXThreadLifetimeFunction(Syntax* syntax, const char* name,
-                                                Vector* statements,
-                                                bool local);
+                                                Vector* statements);
 
 // GCC init_priority on a namespace-scope variable.  Absent or rejected
 // values use the default priority, which is emitted in plain .init_array.
@@ -3125,20 +3174,22 @@ static CXXInitPriorityGroup* CXXInitPriorityGroupFind(Vector* groups,
 // One init function per init_priority.  A single function would run every
 // dynamic initializer at priority 65535, so a priority-101 constructor could
 // observe a later variable still zero (protobuf FileOptions.optimize_for).
-static void CompileCXXProcessInitFunction(Syntax* syntax) {
-  if (!CompilerIsCXX() || !CXXProcessNeedsGlobalInitFunction()) {
+static void CompileCXXProcessInitFunction(Syntax* syntax, Symbol* tls_init) {
+  if (!CompilerIsCXX() ||
+      (tls_init == NULL && compiler->cxx_global_constructor_calls.length == 0 &&
+       compiler->cxx_global_destructors.length == 0)) {
     return;
   }
 
   Vector groups = {0};
   VectorInit(&groups);
-  if (CXXProcessNeedsMainThreadTlsInit()) {
-    SourceLocation location = {0};
-    CXXInitPriorityGroup* group =
-        CXXInitPriorityGroupFind(&groups, kCXXInitFiniPriorityDefault);
-    VectorAppend(group->statements,
-                 NewCXXRuntimeVoidCallStatement("__davecc_tls_thread_init",
-                                                location));
+  if (tls_init != NULL) {
+    // Publish every TU before any user code, including the TLS constructors
+    // themselves, can start and join a worker. Priorities 0-100 are reserved.
+    VectorAppend(CXXInitPriorityGroupFind(&groups, 0)->statements,
+                 NewCXXTlsRuntimeCall("__davecc_tls_register", tls_init));
+    VectorAppend(CXXInitPriorityGroupFind(&groups, 1)->statements,
+                 NewCXXTlsRuntimeCall("__davecc_tls_thread_init", NULL));
   }
 
   Set registered = {0};
@@ -3148,17 +3199,13 @@ static void CompileCXXProcessInitFunction(Syntax* syntax) {
     Symbol* object = compiler->cxx_global_constructor_objects.value.p[i];
     CXXInitPriorityGroup* group = CXXInitPriorityGroupFind(
         &groups, CXXObjectInitPriority(object));
-    if (call != NULL) {
-      AnalyzeStaticDataMemberLifetimeCall(object, call);
-      VectorAppend(group->statements, call);
-    }
-    AppendCXXGlobalAtexitRegistration(group->statements, object, &registered);
+    AppendCXXGlobalInitialization(group->statements, object, call, &registered);
   }
   for (size_t i = 0; i < compiler->cxx_global_destructors.length; i++) {
     Symbol* object = compiler->cxx_global_destructors.value.p[i];
     CXXInitPriorityGroup* group = CXXInitPriorityGroupFind(
         &groups, CXXObjectInitPriority(object));
-    AppendCXXGlobalAtexitRegistration(group->statements, object, &registered);
+    AppendCXXGlobalInitialization(group->statements, object, NULL, &registered);
   }
   SetDestruct(&registered);
 
@@ -3177,7 +3224,7 @@ static void CompileCXXProcessInitFunction(Syntax* syntax) {
                group->priority);
     }
     Symbol* sym = CompileCXXThreadLifetimeFunction(syntax, name,
-                                                   group->statements, true);
+                                                   group->statements);
     if (sym != NULL) {
       if (group->priority != kCXXInitFiniPriorityDefault) {
         Attribute* attr = NewAttribute("constructor");
@@ -3471,7 +3518,7 @@ static bool StaticFunctionIsDiscardable(Symbol* symbol, TypeRecord* type) {
       symbol->flags.is_template ||
       type->info.function.cxx_member_owner != NULL ||
       FunctionDefinitionIsTemplatePattern(symbol, type) ||
-      compiler->lto_ir_only || compiler->toplevel_asm.length != 0) {
+      compiler->lto_ir_only) {
     return false;
   }
   if (SymbolHasAttribute(symbol, "used") ||
@@ -3489,6 +3536,23 @@ static bool StaticFunctionIsDiscardable(Symbol* symbol, TypeRecord* type) {
 static bool FunctionDefinitionIsDiscardable(Symbol* symbol, TypeRecord* type) {
   return FunctionDefinitionIsODRDiscardable(type) ||
          StaticFunctionIsDiscardable(symbol, type);
+}
+
+// File-scope assembly can refer to a static function that nothing else uses.
+// The assembly may follow the function, so this is settled only at the end of
+// the translation unit, when the deferred definitions are considered.
+static bool ToplevelAsmNamesFunction(Symbol* symbol) {
+  if (!StorageIs(symbol->storage, STO(static))) {
+    return false;
+  }
+  const char* name = FunctionEmitName(symbol);
+  for (size_t i = 0; name != NULL && i < compiler->toplevel_asm.length; i++) {
+    String* text = compiler->toplevel_asm.value.p[i];
+    if (strstr(text->value, name) != NULL) {
+      return true;
+    }
+  }
+  return false;
 }
 
 static bool FunctionDefinitionNeedsNativeCode(Symbol* symbol,
@@ -3515,7 +3579,8 @@ static bool FunctionDefinitionNeedsNativeCode(Symbol* symbol,
   if (symbol->flags.is_exported || compiler->module_header) {
     return !FunctionDefinitionIsTemplatePattern(symbol, type);
   }
-  return SymbolNameIsIn(compiler->referenced_function_name_index, symbol);
+  return SymbolNameIsIn(compiler->referenced_function_name_index, symbol) ||
+         ToplevelAsmNamesFunction(symbol);
 }
 
 static bool VariableDefinitionIsODRDiscardable(Symbol* symbol) {
@@ -4189,19 +4254,9 @@ static void CompileDeclarationNode(Syntax* syntax, ASTNode* node) {
                   }
                   ASTNode* constructor = decl->initializer;
                   decl->initializer = NULL;
-                  if (SymbolIsThreadLocal(decl->symbol)) {
-                    VectorAppend(&compiler->cxx_thread_constructor_calls,
-                                 NewExpressionStatementASTNode(
-                                     constructor, constructor->location));
-                    RegisterCXXGlobalDestructor(decl->symbol);
-                  } else {
-                    VectorAppend(&compiler->cxx_global_constructor_calls,
-                                 NewExpressionStatementASTNode(
-                                     constructor, constructor->location));
-                    VectorAppend(&compiler->cxx_global_constructor_objects,
-                                 decl->symbol);
-                    RegisterCXXGlobalDestructor(decl->symbol);
-                  }
+                  ASTNode* call = NewExpressionStatementASTNode(
+                      constructor, constructor->location);
+                  RegisterCXXGlobalInitialization(decl->symbol, call);
                   compiler->current_class_access_context =
                       saved_static_member_access;
                   continue;
@@ -4229,9 +4284,7 @@ static void CompileDeclarationNode(Syntax* syntax, ASTNode* node) {
                       CXXThreadLocalDynamicInitStatement(decl->symbol,
                                                          decl->initializer);
                   decl->initializer = NULL;
-                  VectorAppend(&compiler->cxx_thread_constructor_calls,
-                               dynamic_init);
-                  RegisterCXXGlobalObject(decl->symbol, true);
+                  RegisterCXXThreadLocalObject(decl->symbol, dynamic_init);
                   compiler->current_class_access_context =
                       saved_static_member_access;
                   continue;
@@ -4282,7 +4335,7 @@ static void CompileDeclarationNode(Syntax* syntax, ASTNode* node) {
                     var->is_weak = SymbolHasWeakBinding(decl->symbol);
                     var->size = decl->symbol->type->size;
                     var->alignment = SymbolEffectiveAlignment(decl->symbol);
-                    var->is_tls = false;
+                    var->is_tls = SymbolIsThreadLocal(decl->symbol);
                     var->is_local = decl->symbol->flags.is_local;
                     VectorAppend(&compiler->uninitialized_static_variables,
                                  var);
@@ -4292,11 +4345,7 @@ static void CompileDeclarationNode(Syntax* syntax, ASTNode* node) {
                       CXXThreadLocalDynamicInitStatement(decl->symbol,
                                                          decl->initializer);
                   decl->initializer = NULL;
-                  VectorAppend(&compiler->cxx_global_constructor_calls,
-                               dynamic_init);
-                  VectorAppend(&compiler->cxx_global_constructor_objects,
-                               decl->symbol);
-                  RegisterCXXGlobalDestructor(decl->symbol);
+                  RegisterCXXGlobalInitialization(decl->symbol, dynamic_init);
                   compiler->current_class_access_context =
                       saved_static_member_access;
                   continue;
@@ -4708,6 +4757,17 @@ static void CompileReferencedInlineFunctionsWithClosure(
 static void DefineLateTemplateMembers(Syntax* syntax) {
   Vector defined;
   VectorInit(&defined);
+  // A call or explicit instantiation can precede the definition of its
+  // function template. Only retry cached signatures needed by this TU;
+  // a speculative overload candidate need not have a valid body.
+  Vector* pending = &compiler->cxx_undefined_function_instances;
+  for (size_t i = 0; i < pending->length; ++i) {
+    Symbol* instance = pending->value.p[i];
+    if (instance->type->info.function.body == NULL &&
+        FunctionSymbolIsReferenced(instance)) {
+      TypeEnsureTemplateMemberFunctionDefinition(syntax, instance);
+    }
+  }
   TypeInstantiateLateMemberBodies(syntax, &defined);
   TypeReleaseLateMemberBodies();
   for (size_t i = 0; i < defined.length; i++) {
@@ -4809,8 +4869,7 @@ static bool CompileDeferredCXXStaticMembers(Syntax* syntax) {
 }
 
 static Symbol* CompileCXXThreadLifetimeFunction(Syntax* syntax, const char* name,
-                                                Vector* statements,
-                                                bool local) {
+                                                Vector* statements) {
   if (statements->length == 0) {
     return NULL;
   }
@@ -4818,15 +4877,9 @@ static Symbol* CompileCXXThreadLifetimeFunction(Syntax* syntax, const char* name
   SourceLocation location = {0};
   TypeRecord* void_type = NewTypeRecordWithSize(kTypeVoid, kQualPlain);
   TypeRecord* func_type = NewFunctionTypeRecord();
-  Symbol* sym =
-      NewSymbol(name, func_type, local ? STO(static) : STO(extern));
+  Symbol* sym = NewSymbol(name, func_type, STO(static));
   sym->flags.is_defined = true;
-  sym->flags.is_local = local;
-  /* Match cxx_tls.c: impls are weakly referenced so multiple TUs that emit
-   * thread_local inits can link (daveld keeps one weak definition). */
-  if (!local) {
-    sym->flags.is_weak = true;
-  }
+  sym->flags.is_local = true;
   TypeRecordChain(func_type, void_type);
   func_type->info.function.symbol = sym;
   func_type->info.function.body =
@@ -4847,6 +4900,17 @@ static Symbol* CompileCXXThreadLifetimeFunction(Syntax* syntax, const char* name
     for (size_t i = 0; body_statements != NULL && i < body_statements->length;
          i++) {
       ASTNode* statement = body_statements->value.p[i];
+      // A shared global's dynamic initializer is the first statement
+      // inside its one-time guard.
+      if (statement != NULL && statement->op == AST_OP(if)) {
+        ASTNode* branch = ((IfStatementASTNode*)statement)->if_part;
+        if (branch != NULL && branch->op == AST_OP(compound)) {
+          Vector* guarded = ((CompoundStatementASTNode*)branch)->statements;
+          if (guarded != NULL && guarded->length != 0) {
+            statement = guarded->value.p[0];
+          }
+        }
+      }
       if (statement != NULL && statement->op == AST_OP(expr) &&
           ((ExpressionStatementASTNode*)statement)->expr != NULL &&
           ((ExpressionStatementASTNode*)statement)->expr->op == AST_OP(init)) {
@@ -4894,10 +4958,11 @@ static void CompileCXXSyntheticFunction(Syntax* syntax, Symbol* function) {
   compiler->current_function = NULL;
 }
 
-static void CompileCXXTlsBlockDtorThunks(Syntax* syntax) {
+static bool CompileCXXTlsBlockDtorThunks(Syntax* syntax) {
   if (!CompilerIsCXX()) {
-    return;
+    return false;
   }
+  bool compiled = false;
   for (size_t i = 0; i < compiler->pending_cloned_tls_guards.length; i++) {
     AddThreadLocalStatic(compiler->pending_cloned_tls_guards.value.p[i]);
   }
@@ -4916,7 +4981,11 @@ static void CompileCXXTlsBlockDtorThunks(Syntax* syntax) {
       AddUninitializedLocalStatic(entry->object);
     }
     CompileCXXSyntheticFunction(syntax, entry->thunk);
+    // Consume this entry, keeping its index reserved for unique thunk names.
+    entry->thunk = NULL;
+    compiled = true;
   }
+  return compiled;
 }
 
 // Compiles the complete-object destructor entries of the vtables that
@@ -4936,31 +5005,45 @@ static bool CompileCXXCompleteDestructorEntries(Syntax* syntax) {
   return compiled;
 }
 
-static void CompileCXXThreadLifetimeFunctions(Syntax* syntax) {
-  if (!CompilerIsCXX()) {
-    return;
+// Register each destructor at the object's completion point. A later
+// constructor can itself initialize a block-scope thread_local, whose
+// destructor must then run between the two namespace-scope destructors.
+static Symbol* CompileCXXThreadLifetimeFunctions(Syntax* syntax) {
+  if (!CompilerIsCXX() || compiler->cxx_thread_objects.length == 0) {
+    return NULL;
   }
-
-  CompileCXXTlsBlockDtorThunks(syntax);
-  if (NumErrors() != 0) {
-    return;
-  }
-
   Vector* init_statements = NewVector();
-  for (size_t i = 0; i < compiler->cxx_thread_constructor_calls.length; i++) {
-    VectorAppend(init_statements,
-                 compiler->cxx_thread_constructor_calls.value.p[i]);
+  Set registered = {0};
+  SetInitForPointers(&registered);
+  for (size_t i = 0; i < compiler->cxx_thread_objects.length; i++) {
+    CXXThreadObject* object = compiler->cxx_thread_objects.value.p[i];
+    Symbol* sym = object->symbol;
+    if (CXXGlobalObjectAlreadyRegistered(&registered, sym)) {
+      ASTNodeDelete(object->init);
+      ASTNodeDelete(object->destroy);
+      continue;
+    }
+    ASTNode* registration = NULL;
+    if (object->destroy != NULL) {
+      char name[64];
+      snprintf(name, sizeof(name), "__davecc_tls_fini_%zu", i);
+      Vector* statements = NewVector();
+      VectorAppend(statements, object->destroy);
+      Symbol* fini = CompileCXXThreadLifetimeFunction(syntax, name, statements);
+      if (fini == NULL) {
+        break;
+      }
+      registration = NewCXXTlsRuntimeCall("__davecc_tls_register_fini", fini);
+    }
+    AppendCXXObjectInitialization(init_statements, sym, object->init, registration);
   }
-  CompileCXXThreadLifetimeFunction(syntax, "__davecc_tls_thread_init_impl",
-                                   init_statements, false);
-
-  Vector* fini_statements = NewVector();
-  for (size_t i = compiler->cxx_thread_destructor_calls.length; i > 0; i--) {
-    VectorAppend(fini_statements,
-                 compiler->cxx_thread_destructor_calls.value.p[i - 1]);
+  SetDestruct(&registered);
+  if (NumErrors() != 0) {
+    VectorDelete(init_statements);
+    return NULL;
   }
-  CompileCXXThreadLifetimeFunction(syntax, "__davecc_tls_thread_fini_impl",
-                                   fini_statements, false);
+  return CompileCXXThreadLifetimeFunction(syntax, "__davecc_tls_tu_init",
+                                          init_statements);
 }
 
 static void CompileDeclaration(Syntax* syntax) {
@@ -5073,6 +5156,8 @@ static void DeclarePredefinedTypesAndMacros(Preprocessor* preprocessor) {
                  "extern \"C\" void __cxa_guard_abort(unsigned long long*);\n"
                  "extern \"C\" int __davecc_cxa_atexit(void*, void*, unsigned long, "
                  "unsigned long, int);\n"
+                 "extern \"C\" void __davecc_tls_register(void (*)(void));\n"
+                 "extern \"C\" void __davecc_tls_register_fini(void (*)(void));\n"
                  "extern \"C\" void __davecc_tls_thread_init(void);\n"
                  "extern \"C\" void __davecc_tls_thread_fini(void);\n");
   }
@@ -5388,12 +5473,12 @@ static void InitBasic(Compiler* compiler, const char* filename) {
   VectorInit(&compiler->toplevel_asm);
   VectorInit(&compiler->cxx_deferred_static_member_definitions);
   VectorInit(&compiler->cxx_undefined_template_static_members);
+  VectorInit(&compiler->cxx_undefined_function_instances);
   VectorInit(&compiler->cxx_global_destructors);
   VectorInit(&compiler->cxx_no_op_initialized_variables);
   VectorInit(&compiler->cxx_global_constructor_calls);
   VectorInit(&compiler->cxx_global_constructor_objects);
-  VectorInit(&compiler->cxx_thread_constructor_calls);
-  VectorInit(&compiler->cxx_thread_destructor_calls);
+  VectorInit(&compiler->cxx_thread_objects);
   VectorInit(&compiler->cxx_tls_block_dtor_thunks);
   VectorInit(&compiler->pending_cloned_tls_guards);
   VectorInit(&compiler->cxx_this_adjustor_thunks);
@@ -6264,14 +6349,15 @@ void CompilerDestruct(Compiler* compiler) {
 
   VectorDestruct(&compiler->cxx_deferred_static_member_definitions);
   VectorDestruct(&compiler->cxx_undefined_template_static_members);
+  VectorDestruct(&compiler->cxx_undefined_function_instances);
   VectorDestruct(&compiler->cxx_global_destructors);
   VectorDestruct(&compiler->cxx_no_op_initialized_variables);
   VectorDestruct(&compiler->cxx_global_constructor_calls);
   VectorDestruct(&compiler->cxx_global_constructor_objects);
   VectorDestruct(&cxx_init_array_functions);
   VectorDestruct(&cxx_fini_array_functions);
-  VectorDestruct(&compiler->cxx_thread_constructor_calls);
-  VectorDestruct(&compiler->cxx_thread_destructor_calls);
+  VectorDestructWithContents(&compiler->cxx_thread_objects, NULL,
+                             /*free_element=*/true);
   VectorDestructWithContents(&compiler->cxx_tls_block_dtor_thunks, NULL,
                              /*free_element=*/true);
   VectorDestruct(&compiler->pending_cloned_tls_guards);
@@ -6696,26 +6782,28 @@ static String* CompileAfterParse(Compiler* compiler, Vector* options) {
     return NULL;
   }
 
-  CompileCXXThreadLifetimeFunctions(&compiler->syntax);
+  Symbol* tls_init = CompileCXXThreadLifetimeFunctions(&compiler->syntax);
   if (NumErrors() != 0) {
     return NULL;
   }
   PruneCXXNoOpGlobalConstructorCalls();
-  CompileCXXProcessInitFunction(&compiler->syntax);
+  CompileCXXProcessInitFunction(&compiler->syntax, tls_init);
   if (NumErrors() != 0) {
     return NULL;
   }
   // Synthetic initialization functions may instantiate or reference further
   // inline functions after the ordinary source declarations have been drained.
-  // They can also be the only users of a vtable (`ostream cout(...)`), whose
-  // complete-object destructor entry then becomes reachable only here.
+  // They can also be the only users of a vtable (`ostream cout(...)`) or
+  // inline function with block TLS. Emit the newly reachable destructor
+  // thunks here; their bodies may in turn reference more inline functions.
   do {
     CompilePendingTemplateInstantiations(&compiler->syntax);
     CompileReferencedInlineFunctions(&compiler->syntax);
     if (NumErrors() != 0) {
       return NULL;
     }
-  } while (CompileCXXCompleteDestructorEntries(&compiler->syntax) &&
+  } while ((CompileCXXTlsBlockDtorThunks(&compiler->syntax) ||
+            CompileCXXCompleteDestructorEntries(&compiler->syntax)) &&
            NumErrors() == 0);
   if (NumErrors() != 0) {
     return NULL;
@@ -6815,6 +6903,32 @@ static bool PreprocessNeedsSpace(const String* previous, const String* next) {
   char left = previous->value[previous->length - 1];
   char right = next->value[0];
   if (PreprocessIdentChar(left) && PreprocessIdentChar(right)) {
+    return true;
+  }
+  // `extern "C" long` must not become the user-defined literal `"C"long`,
+  // nor `L "x"` a wide string.
+  if ((left == '"' || left == '\'') && PreprocessIdentChar(right)) {
+    return true;
+  }
+  if ((right == '"' || right == '\'') && PreprocessIdentChar(left)) {
+    static const char* const kLiteralPrefixes[] = {
+        "L", "u", "U", "u8", "R", "LR", "uR", "UR", "u8R"};
+    for (size_t i = 0;
+         i < sizeof(kLiteralPrefixes) / sizeof(kLiteralPrefixes[0]); i++) {
+      if (strcmp(previous->value, kLiteralPrefixes[i]) == 0) {
+        return true;
+      }
+    }
+  }
+  // A pp-number absorbs a following `.`, and a sign after an exponent letter:
+  // `0xe +1` is not the single token `0xe+1`.
+  if ((previous->value[0] >= '0' && previous->value[0] <= '9') &&
+      (right == '.' ||
+       ((right == '+' || right == '-') &&
+        (left == 'e' || left == 'E' || left == 'p' || left == 'P')))) {
+    return true;
+  }
+  if ((left == '=' && right == '>') || (left == '>' && right == '*')) {
     return true;
   }
   if (left == '/' && (right == '/' || right == '*')) {

@@ -932,8 +932,15 @@ static void MergeDeclaratorIntoPrevious(Syntax* syntax, Symbol* sym,
     }
   }
   if (TypeIsFunction(sym->type)) {
-    if (old_sym != NULL && sym->flags.is_c_linkage) {
-      old_sym->flags.is_c_linkage = true;
+    if (old_sym != NULL) {
+      // A definition outside the linkage block inherits the language
+      // linkage of its matching declaration, not that of other overloads.
+      if (old_sym->flags.is_c_linkage && !syntax->explicit_cxx_linkage) {
+        sym->flags.is_c_linkage = true;
+      }
+      if (sym->flags.is_c_linkage) {
+        old_sym->flags.is_c_linkage = true;
+      }
     }
     SymbolSetCXXMangledAsmName(sym);
     if (old_sym != NULL && !SymbolHasAsmName(old_sym)) {

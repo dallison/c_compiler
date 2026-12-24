@@ -47,6 +47,9 @@ bool LinkerSymbolIsTLS(LinkerSymbol* sym);
  * A relative reloc for an undefined symbol has addend 0, and the
  * loader then writes the DSO load base into the slot. */
 bool LinkerSymbolNeedsRuntimeLookup(LinkerSymbol* sym);
+/* Defined in this link with hidden, internal or protected visibility: no
+ * other image can supply or replace the definition. */
+bool LinkerSymbolBindsLocally(LinkerSymbol* sym);
 
 size_t LinkerSymbolHash(void* value, HashTable* table, HashMode mode);
 bool LinkerSymbolInsertInHashTable(void* entry, void* value, void** parent);

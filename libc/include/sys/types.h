@@ -86,6 +86,10 @@ typedef char* caddr_t;
  * rdev (console 1, ramdisk 2, tty 3, null 4, kmsg 5, ptmx 6, pts from 256). */
 typedef unsigned int dev_t;
 typedef unsigned long long ino_t;
+typedef long blkcnt_t;
+typedef int blksize_t;
+typedef ino_t ino64_t;
+typedef blkcnt_t blkcnt64_t;
 #define major(dev) ((unsigned int)((dev_t)(dev) >> 20))
 #define minor(dev) ((unsigned int)((dev_t)(dev) & 0xfffffu))
 #define makedev(maj, min) \
