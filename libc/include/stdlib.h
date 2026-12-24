@@ -110,6 +110,8 @@ int posix_memalign(void **result, size_t alignment, size_t size);
 int mkstemp(char *template_name);
 #if defined(__DAVECC_DAVEOS__)
 int mkstemp64(char *template_name);
+int mkostemp(char *template_name, int flags);
+int mkostemp64(char *template_name, int flags);
 #endif
 char *mkdtemp(char *template_name);
 #ifdef __cplusplus
@@ -136,6 +138,10 @@ int setenv(const char *name, const char *value, int overwrite);
 int unsetenv(const char *name);
 int putenv(char *string);
 char *realpath(const char * restrict path, char * restrict resolved_path);
+#if defined(__DAVECC_DAVEOS__)
+char *canonicalize_file_name(const char *name);
+int rpmatch(const char *response);
+#endif
 extern char **environ;
 int system(const char *string);
 void *bsearch(const void *key, const void *base,

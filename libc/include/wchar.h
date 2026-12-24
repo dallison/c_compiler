@@ -128,6 +128,12 @@ size_t mbsrtowcs(wchar_t* restrict output, const char** restrict source,
                  size_t count, mbstate_t* restrict state);
 size_t wcsrtombs(char* restrict output, const wchar_t** restrict source,
                  size_t count, mbstate_t* restrict state);
+#if defined(__DAVECC_DAVEOS__)
+wint_t btowc(int c);
+int wctob(wint_t c);
+int wcwidth(wchar_t value);
+int wcswidth(const wchar_t* string, size_t count);
+#endif
 
 #ifdef __cplusplus
 }

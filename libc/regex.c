@@ -876,8 +876,12 @@ int regcomp(regex_t* preg, const char* pattern, int cflags) {
   prog->cflags = cflags;
   prog->nnodes = comp.used;
   preg->re_nsub = (size_t)comp.nsub;
-  preg->__prog = prog;
-  preg->__cflags = cflags;
+  preg->buffer = (unsigned char*)prog;
+  preg->allocated = (unsigned long)(sizeof(Prog) + (size_t)comp.used * sizeof(ReNode));
+  preg->used = preg->allocated;
+  preg->syntax = (reg_syntax_t)cflags;
+  preg->no_sub = (cflags & REG_NOSUB) != 0;
+  preg->newline_anchor = (cflags & REG_NEWLINE) != 0;
   return 0;
 }
 
@@ -886,8 +890,8 @@ int regexec(const regex_t* preg, const char* string, size_t nmatch, regmatch_t* 
   const Prog* prog;
   Exec ex;
   const char* t;
-  if (preg == NULL || preg->__prog == NULL || string == NULL) return REG_BADPAT;
-  prog = (const Prog*)preg->__prog;
+  if (preg == NULL || preg->buffer == NULL || string == NULL) return REG_BADPAT;
+  prog = (const Prog*)preg->buffer;
   memset(&ex, 0, sizeof ex);
   ex.ns = prog->nodes;
   ex.base = string;
@@ -937,10 +941,13 @@ size_t regerror(int errcode, const regex_t* preg, char* errbuf, size_t errbuf_si
 
 void regfree(regex_t* preg) {
   if (preg == NULL) return;
-  free(preg->__pattern);
-  free(preg->__prog);
-  preg->__pattern = NULL;
-  preg->__prog = NULL;
+  free(preg->buffer);
+  free(preg->fastmap);
+  preg->buffer = NULL;
+  preg->fastmap = NULL;
+  preg->translate = NULL;
+  preg->allocated = 0;
+  preg->used = 0;
   preg->re_nsub = 0;
-  preg->__cflags = 0;
+  preg->syntax = 0;
 }
