@@ -9,7 +9,10 @@
 #include <errno.h>
 #include <stdarg.h>
 #include <stdint.h>
+/* stdio.h makes fileno a static inline. Linux binaries need a real export. */
+#define fileno __davecc_inline_fileno
 #include <stdio.h>
+#undef fileno
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -36,12 +39,16 @@ void __chk_fail(void) {
 
 char* program_invocation_name;
 char* program_invocation_short_name;
+char* __progname;
+char* __progname_full;
 
 void __davecc_set_program_invocation(char** argv) {
   char* name = (argv != NULL && argv[0] != NULL) ? argv[0] : (char*)"";
   program_invocation_name = name;
+  __progname_full = name;
   char* slash = strrchr(name, '/');
   program_invocation_short_name = slash != NULL ? slash + 1 : name;
+  __progname = program_invocation_short_name;
 }
 
 /* glibc little-endian ctype bits. Tables are indexed by c+128 so EOF works. */
@@ -285,6 +292,127 @@ double __isoc23_strtod(const char* nptr, char** endptr) {
 
 float __isoc23_strtof(const char* nptr, char** endptr) {
   return strtof(nptr, endptr);
+}
+
+int fileno(FILE* file) {
+  return file == NULL ? -1 : file->fd;
+}
+
+size_t __ctype_get_mb_cur_max(void) {
+  return 4;
+}
+
+int fputc_unlocked(int c, FILE* stream) {
+  return fputc(c, stream);
+}
+
+int fputs_unlocked(const char* s, FILE* stream) {
+  return fputs(s, stream);
+}
+
+int __overflow(FILE* stream, int c) {
+  if (stream == NULL) {
+    return EOF;
+  }
+  if (fflush(stream) != 0) {
+    return EOF;
+  }
+  if (c == EOF) {
+    return 0;
+  }
+  return fputc(c, stream);
+}
+
+size_t __fpending(FILE* stream) {
+  if (stream == NULL || stream->windex < 0) {
+    return 0;
+  }
+  return (size_t)stream->windex;
+}
+
+int __freading(FILE* stream) {
+  if (stream == NULL) {
+    return 0;
+  }
+  return stream->rindex < stream->rlimit || stream->unget_index > 0;
+}
+
+char* stpcpy(char* dest, const char* src) {
+  while ((*dest = *src) != '\0') {
+    dest++;
+    src++;
+  }
+  return dest;
+}
+
+char* bindtextdomain(const char* domainname, const char* dirname) {
+  (void)domainname;
+  return (char*)(dirname != NULL ? dirname : "/usr/share/locale");
+}
+
+char* textdomain(const char* domainname) {
+  return (char*)(domainname != NULL ? domainname : "messages");
+}
+
+char* dcgettext(const char* domainname, const char* msgid, int category) {
+  (void)domainname;
+  (void)category;
+  return (char*)msgid;
+}
+
+char* dgettext(const char* domainname, const char* msgid) {
+  return dcgettext(domainname, msgid, 0);
+}
+
+char* gettext(const char* msgid) {
+  return dcgettext(NULL, msgid, 0);
+}
+
+void __assert_fail(const char* assertion, const char* file, unsigned int line,
+                   const char* function) {
+  (void)fprintf(stderr, "%s:%u: %s: assertion `%s' failed\n",
+                file != NULL ? file : "unknown", line,
+                function != NULL ? function : "",
+                assertion != NULL ? assertion : "");
+  abort();
+}
+
+ssize_t copy_file_range(int fd_in, off_t* off_in, int fd_out, off_t* off_out,
+                        size_t len, unsigned int flags) {
+  if (flags != 0) {
+    errno = EINVAL;
+    return -1;
+  }
+  if (len == 0) {
+    return 0;
+  }
+  char buf[4096];
+  size_t chunk = len < sizeof(buf) ? len : sizeof(buf);
+  ssize_t nread;
+  if (off_in != NULL) {
+    nread = pread(fd_in, buf, chunk, *off_in);
+  } else {
+    nread = read(fd_in, buf, chunk);
+  }
+  if (nread <= 0) {
+    return nread;
+  }
+  ssize_t nwritten;
+  if (off_out != NULL) {
+    nwritten = pwrite(fd_out, buf, (size_t)nread, *off_out);
+  } else {
+    nwritten = write(fd_out, buf, (size_t)nread);
+  }
+  if (nwritten < 0) {
+    return -1;
+  }
+  if (off_in != NULL) {
+    *off_in += nwritten;
+  }
+  if (off_out != NULL) {
+    *off_out += nwritten;
+  }
+  return nwritten;
 }
 
 void error(int status, int errnum, const char* format, ...) {
