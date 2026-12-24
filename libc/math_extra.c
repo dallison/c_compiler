@@ -832,3 +832,29 @@ long double scalblnl(long double x, long exponent) {
   return (long double)scalbln((double)x, exponent);
 #endif
 }
+
+int signgam;
+
+double drem(double x, double y) { return remainder(x, y); }
+
+double exp10(double x) { return pow(10.0, x); }
+
+double scalb(double x, double n) { return scalbn(x, (int)n); }
+
+double significand(double x) {
+  if (x == 0.0 || isnan(x) || isinf(x)) {
+    return x;
+  }
+  return scalbn(x, -ilogb(x));
+}
+
+double lgamma_r(double x, int* signgamp) {
+  double value = lgamma(x);
+  if (signgamp != NULL) {
+    double g = tgamma(x);
+    *signgamp = (g < 0.0) ? -1 : 1;
+  }
+  return value;
+}
+
+double gamma(double x) { return lgamma_r(x, &signgam); }

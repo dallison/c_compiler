@@ -43,3 +43,9 @@ setjmp:
 	fstr d15, [x0, #160]
 	mov x0, #0
 	ret
+
+.global _setjmp
+.type _setjmp, @function
+// Same context as setjmp. Tail-branch so x30 stays the caller's return.
+_setjmp:
+	b setjmp
