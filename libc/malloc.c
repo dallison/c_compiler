@@ -539,10 +539,25 @@ static int ExpandHeap(size_t minimum_block_size) {
     return 0;
   }
   void* mapping = sbrk((long)size);
-  if (mapping == (void*)(intptr_t)-1) {
+  if (mapping != (void*)(intptr_t)-1) {
+    return RegisterRegion(mapping, size);
+  }
+  /*
+   * brk grows until it collides with the shared-library mappings around
+   * 0x90000000, which is only about 128 MiB above the heap base. Small
+   * allocations live in that brk arena, so a program that needs more
+   * takes the next region from anonymous mmap.
+   */
+  mapping = mmap(NULL, size, PROT_READ | PROT_WRITE,
+                 MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  if (mapping == MAP_FAILED) {
     return 0;
   }
-  return RegisterRegion(mapping, size);
+  if (!RegisterRegion(mapping, size)) {
+    munmap(mapping, size);
+    return 0;
+  }
+  return 1;
 #elif !defined(__DAVECC__)
   size_t size = RegionSizeForRequest(minimum_block_size);
   if (size == 0) {

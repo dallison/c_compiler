@@ -14,6 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stddef.h>
+#include <wchar.h>
 
 #define STATIC static
 
@@ -625,9 +626,47 @@ STATIC unsigned long long GetWidthArgument(ConversionFormat* fmt, va_list* ap,
   }
 }
 
+STATIC char* WideStringToMultiByte(const wchar_t* wide, size_t* length) {
+  const wchar_t* source = wide;
+  mbstate_t state;
+  size_t converted;
+  char* result;
+
+  memset(&state, 0, sizeof(state));
+  converted = wcsrtombs(NULL, &source, 0, &state);
+  if (converted == (size_t)-1) {
+    return NULL;
+  }
+  result = (char*)malloc(converted + 1);
+  if (result == NULL) {
+    return NULL;
+  }
+  source = wide;
+  memset(&state, 0, sizeof(state));
+  if (wcsrtombs(result, &source, converted + 1, &state) == (size_t)-1) {
+    free(result);
+    return NULL;
+  }
+  *length = converted;
+  return result;
+}
+
+STATIC size_t TruncateMultiByte(const char* text, size_t length, int precision) {
+  size_t limit;
+  if (precision < 0 || (size_t)precision >= length) {
+    return length;
+  }
+  limit = (size_t)precision;
+  while (limit > 0 && ((unsigned char)text[limit] & 0xc0) == 0x80) {
+    limit--;
+  }
+  return limit;
+}
+
 STATIC void GetNextArgument(char cmd, ConversionFormat* fmt, va_list* ap,
                             unsigned long long* value_ll, const char** value_s,
-                            char* value_c, PrintfFloat* value_f,
+                            char* value_c, const wchar_t** value_ws,
+                            wchar_t* value_wc, PrintfFloat* value_f,
                             PrintfLongDouble* value_ld, void** value_p,
                             bool* is_unsigned, bool* negative) {
   switch (cmd) {
@@ -720,10 +759,18 @@ STATIC void GetNextArgument(char cmd, ConversionFormat* fmt, va_list* ap,
       break;
 #endif
     case 's':
-      *value_s = va_arg(*ap, const char*);
+      if (fmt->modifier == kModLong) {
+        *value_ws = va_arg(*ap, const wchar_t*);
+      } else {
+        *value_s = va_arg(*ap, const char*);
+      }
       break;
     case 'c':
-      *value_c = va_arg(*ap, int);
+      if (fmt->modifier == kModLong) {
+        *value_wc = (wchar_t)va_arg(*ap, wint_t);
+      } else {
+        *value_c = va_arg(*ap, int);
+      }
       break;
     default:
       break;
@@ -739,6 +786,8 @@ STATIC int Printf(Writer writer, void* data, const char* format, va_list ap) {
   unsigned long long value_ll;
   const char* value_s;
   char value_c;
+  const wchar_t* value_ws;
+  wchar_t value_wc;
   PrintfFloat value_f;
   PrintfLongDouble value_ld = 0;
   void* value_p;
@@ -762,9 +811,9 @@ STATIC int Printf(Writer writer, void* data, const char* format, va_list ap) {
       ResolvePrecision(&fmt, &ap);
 
       // Get value from arg list based on conversion.
-      GetNextArgument(*p, &fmt, &ap, &value_ll, &value_s, &value_c,
-                           &value_f, &value_ld, &value_p, &is_unsigned,
-                           &negative);
+      GetNextArgument(*p, &fmt, &ap, &value_ll, &value_s, &value_c, &value_ws,
+                           &value_wc, &value_f, &value_ld, &value_p,
+                           &is_unsigned, &negative);
 
       // Convert the arg value and write it.
       switch (*p) {
@@ -852,16 +901,53 @@ STATIC int Printf(Writer writer, void* data, const char* format, va_list ap) {
 #endif
         case 'c': {
           p++;
-          char b[1] = {value_c};
           // Don't fill or prepend characters.
           RemoveFormatting(&fmt);
-          count += WriteFormatted(writer, data, &fmt, b, 1, false, false);
+          if (fmt.modifier == kModLong) {
+            char bytes[4];
+            mbstate_t state;
+            size_t length;
+            memset(&state, 0, sizeof(state));
+            length = wcrtomb(bytes, value_wc, &state);
+            if (length == (size_t)-1) {
+              return -1;
+            }
+            count += WriteFormatted(writer, data, &fmt, bytes, length, false,
+                                    false);
+          } else {
+            char b[1] = {value_c};
+            count += WriteFormatted(writer, data, &fmt, b, 1, false, false);
+          }
           break;
         }
         case 's': {
           p++;
           // Don't fill or prepend strings.
           RemoveFormatting(&fmt);
+
+          if (fmt.modifier == kModLong) {
+            char* converted;
+            size_t len;
+            if (value_ws == NULL) {
+              value_s = "(null)";
+              len = strlen(value_s);
+              if (fmt.precision >= 0) {
+                len = strnlen(value_s, fmt.precision);
+              }
+              count += WriteFormatted(writer, data, &fmt, value_s, len, false,
+                                      false);
+              break;
+            }
+            converted = WideStringToMultiByte(value_ws, &len);
+            if (converted == NULL) {
+              return -1;
+            }
+            len = TruncateMultiByte(converted, len, fmt.precision);
+            count += WriteFormatted(writer, data, &fmt, converted, len, false,
+                                    false);
+            free(converted);
+            break;
+          }
 
           if (value_s == NULL) {
             value_s = "(null)";

@@ -205,6 +205,15 @@ int __printf_chk(int flag, const char* format, ...) {
   return n;
 }
 
+int __wprintf_chk(int flag, const wchar_t* format, ...) {
+  va_list ap;
+  (void)flag;
+  va_start(ap, format);
+  int n = vwprintf(format, ap);
+  va_end(ap);
+  return n;
+}
+
 int __fprintf_chk(FILE* stream, int flag, const char* format, ...) {
   va_list ap;
   (void)flag;
