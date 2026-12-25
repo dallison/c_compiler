@@ -274,6 +274,7 @@ int openat64(int dirfd, const char* filename, int mode, ...);
 int creat64(const char* filename, unsigned short mode);
 int close(int fd);
 int fcntl(int fd, int cmd, ...);
+int fcntl64(int fd, int cmd, ...);
 int posix_fadvise(int fd, off_t offset, off_t len, int advice);
 int posix_fadvise64(int fd, off_t offset, off_t len, int advice);
 int posix_fallocate(int fd, off_t offset, off_t len);

@@ -295,6 +295,27 @@ int fcntl(int fd, int cmd, ...) {
   return Fail(syscall(SYS_FCNTL, fd, cmd, arg));
 }
 
+/* glibc aarch64 exports fcntl64 as the same 64-bit fcntl. */
+int fcntl64(int fd, int cmd, ...) {
+  long arg = 0;
+#ifndef F_GET_SEALS
+#define F_GET_SEALS 1034
+#endif
+  if (cmd != F_GETFL && cmd != F_GETFD && cmd != F_GETPIPE_SZ &&
+      cmd != F_GET_SEALS) {
+    va_list ap;
+    va_start(ap, cmd);
+    if (cmd == F_GETLK || cmd == F_SETLK || cmd == F_SETLKW ||
+        cmd == F_OFD_GETLK || cmd == F_OFD_SETLK || cmd == F_OFD_SETLKW) {
+      arg = (long)(uintptr_t)va_arg(ap, void*);
+    } else {
+      arg = va_arg(ap, int);
+    }
+    va_end(ap);
+  }
+  return Fail(syscall(SYS_FCNTL, fd, cmd, arg));
+}
+
 pid_t getpid(void) { return (pid_t)syscall(SYS_GETPID); }
 
 int gethostname(char* name, size_t size) {

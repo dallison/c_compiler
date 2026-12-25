@@ -141,7 +141,7 @@ int64_t DynamicLoaderFindDynamicSectionOffsetEntry(const LoadedDynamicLibrary* l
                                                    ELFDynamicTag tag);
 
 uint32_t DynamicLoaderGNUHash(const char* name);
-uint64_t DynamicLoaderBloomBits64(uint32_t hash);
+uint64_t DynamicLoaderBloomBits64(uint32_t hash, uint32_t bloom_shift);
 
 // Given an address, lookup the symbol it corresponds to.  Return true if found
 // and set *name to the name and *length to the length of the symbol.

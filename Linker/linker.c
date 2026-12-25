@@ -349,6 +349,7 @@ void LinkerAddDynamicLibrary(Linker* linker, const char* name) {
     bool ok = LoadedDynamicLibraryLoad(lib, &linker->dynamic_linker->loaded_dynamic_libraries,
                              &linker->library_search_path, 0, NULL);
     if (!ok) {
+      LinkerError(NULL, "Cannot load shared library %s", name);
       StringDestruct(&libname);
       return;
     }

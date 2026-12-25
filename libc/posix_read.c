@@ -22,7 +22,7 @@ ssize_t read(int fd, char* buffer, size_t len) {
   long result = syscall(SYS_READ, fd, buffer, len);
   /* Cancellation point after blocked read returns (e.g. THREAD_KICK). */
   pthread_testcancel();
-  /* Kernel: -DAVEOS_E*. -1 is ENOENT because DAVEOS_ENOENT is 1. */
+  /* Kernel: -DAVEOS_E*, Linux errno values. */
   if (result < 0) {
     errno = (int)-result;
     return -1;

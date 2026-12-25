@@ -215,10 +215,12 @@ uint32_t DynamicLoaderGNUHash(const char* name) {
   return hash;
 }
 
-// Set the bits corresponding to bits 5:0 and bits 31:26 of the hash value.
-uint64_t DynamicLoaderBloomBits64(uint32_t hash) {
+// GNU hash bloom mask: one bit from the low word and one from hash >> bloom_shift.
+// The shift lives in the table header.  DaveCC writes 26; GNU ld writes a
+// smaller value for many DSOs, so a hardcoded 26 misses those exports.
+uint64_t DynamicLoaderBloomBits64(uint32_t hash, uint32_t bloom_shift) {
   return (1LL << (hash % 64)) |
-    (1LL << ((hash >> 26) % 64));
+    (1LL << ((hash >> bloom_shift) % 64));
 }
 
 // Find a dynamic library file by searching for it in the given
@@ -1442,7 +1444,8 @@ static const ELFSymbol* FindSymbolSlowly(LoadedDynamicLibrary* lib,
 // Find a symbol in a library by the fastest means possible.
 const ELFSymbol* LoadedDynamicLibraryFindSymbol(LoadedDynamicLibrary* lib,
                                                     const char* name) {
-  if (lib->gnu_hash == NULL) {
+  if (lib->gnu_hash == NULL || lib->gnu_hash->bloom_size == 0 ||
+      lib->gnu_hash->bloom_shift >= 32 || lib->gnu_hash->num_buckets == 0) {
     // No option but to do a linear search.
     return FindSymbolSlowly(lib, name);
   }
@@ -1456,7 +1459,7 @@ const ELFSymbol* LoadedDynamicLibraryFindSymbol(LoadedDynamicLibrary* lib,
   // after the hash table header.
   uint64_t* bloom_filter = (uint64_t*)(lib->gnu_hash + 1);
   int index = (hash / 64) % lib->gnu_hash->bloom_size;
-  uint64_t bits = DynamicLoaderBloomBits64(hash);
+  uint64_t bits = DynamicLoaderBloomBits64(hash, lib->gnu_hash->bloom_shift);
   if ((bloom_filter[index] & bits) != bits) {
     // Bloom filter says this hash code is definitely not in the table.
     return NULL;

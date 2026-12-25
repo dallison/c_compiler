@@ -31,7 +31,7 @@ int poll(struct pollfd* fds, nfds_t nfds, int timeout) {
   long r = syscall(__DAVECC_SYS_PPOLL, fds, nfds, tsp, 0, 8);
 #if defined(__DAVECC_DAVEOS__)
   if (r < 0) {
-    errno = r == -1 ? EIO : (int)-r;
+    errno = (int)-r;
     return -1;
   }
 #endif

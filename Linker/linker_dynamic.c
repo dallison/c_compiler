@@ -1456,13 +1456,14 @@ static void WriteBloomFilter(Linker* linker,
       uint64_t* bloom_filter =
           (uint64_t*)&hashtable->value[bloom_index];
       int index = (sym->hash / 64) % header->bloom_size;
-      bloom_filter[index] |= DynamicLoaderBloomBits64(sym->hash);
+      bloom_filter[index] |=
+          DynamicLoaderBloomBits64(sym->hash, header->bloom_shift);
     } else {
       uint32_t* bloom_filter =
           (uint32_t*)&hashtable->value[bloom_index];
       int index = (sym->hash / 32) % header->bloom_size;
       uint32_t bits = (1u << (sym->hash % 32)) |
-                      (1u << ((sym->hash >> 26) % 32));
+                      (1u << ((sym->hash >> header->bloom_shift) % 32));
       bloom_filter[index] |= bits;
     }
   }

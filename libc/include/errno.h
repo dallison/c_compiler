@@ -12,7 +12,7 @@
 
 #include <syscall.h>
 
-#if defined(__DAVECC_NATIVE_LINUX__)
+#if defined(__DAVECC_NATIVE_LINUX__) || defined(__DAVECC_DAVEOS__)
 #define EPERM 1
 #define ENOENT 2
 #define ESRCH 3

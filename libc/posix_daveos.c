@@ -64,7 +64,7 @@
 
 void __davecc_cancel_fork_child(void);
 
-/* Negative errno in x0. DAVEOS_ENOENT is 1, so -1 is ENOENT. */
+/* Negative Linux errno in x0. */
 static int Fail(long result) {
   if (result >= 0) return (int)result;
   errno = (int)-result;
@@ -77,7 +77,7 @@ static long FailLong(long result) {
   return -1;
 }
 
-/* Calls that return -errno (DAVEOS_E*) in x0. -1 is ENOENT. */
+/* Calls that return -errno (DAVEOS_E*) in x0. */
 static long FailErrno(long result) {
   if (result >= 0) return result;
   errno = (int)-result;
@@ -1040,7 +1040,7 @@ void* mmap(void* address, size_t length, int protection, int flags, int fd,
   long result = syscall(SYS_MMAP, address, length, protection, flags, fd,
                         (long)offset);
   if (result < 0) {
-    /* Kernel: -DAVEOS_E*. -1 is ENOENT because DAVEOS_ENOENT is 1. */
+    /* Kernel: -DAVEOS_E*, Linux errno values. */
     errno = (int)-result;
     return MAP_FAILED;
   }
@@ -1054,6 +1054,32 @@ void* mmap64(void* address, size_t length, int protection, int flags, int fd,
 
 int munmap(void* address, size_t length) {
   return Fail(syscall(SYS_MUNMAP, address, length));
+}
+
+void* mremap(void* old_address, size_t old_size, size_t new_size,
+             unsigned long flags) {
+  if (old_address == NULL || old_size == 0 || new_size == 0) {
+    errno = EINVAL;
+    return MAP_FAILED;
+  }
+  if (new_size <= old_size) {
+    if (new_size < old_size) {
+      (void)munmap((char*)old_address + new_size, old_size - new_size);
+    }
+    return old_address;
+  }
+  if ((flags & MREMAP_MAYMOVE) == 0) {
+    errno = ENOMEM;
+    return MAP_FAILED;
+  }
+  void* grown = mmap(NULL, new_size, PROT_READ | PROT_WRITE,
+                     MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  if (grown == MAP_FAILED) {
+    return MAP_FAILED;
+  }
+  memcpy(grown, old_address, old_size);
+  (void)munmap(old_address, old_size);
+  return grown;
 }
 
 int mprotect(const void* address, size_t length, int protection) {

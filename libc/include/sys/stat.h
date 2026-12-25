@@ -18,40 +18,43 @@
 #include <sys/types.h>
 #include <time.h>
 
+/* LP64 aarch64 layout matches Linux/glibc so prebuilt binaries can share libc. */
 struct stat {
     uint64_t  st_dev;
-
-    uint64_t       __st_ino;
-    uint32_t        st_mode;
-    uint32_t        st_nlink;
-    uint64_t       st_uid;
-    uint64_t       st_gid;
+    uint64_t  st_ino;
+    uint32_t  st_mode;
+    uint32_t  st_nlink;
+    uint32_t  st_uid;
+    uint32_t  st_gid;
     uint64_t  st_rdev;
-    int64_t           st_size;
-    uint64_t  st_blksize;
-    uint64_t  st_blocks;
+    uint64_t  __pad1;
+    int64_t   st_size;
+    int32_t   st_blksize;
+    int32_t   __pad2;
+    int64_t   st_blocks;
     struct timespec st_atim;
     struct timespec st_mtim;
     struct timespec st_ctim;
-    uint64_t  st_ino;
+    int32_t   __glibc_reserved[2];
 };
 
-/* LP64 aarch64 uses one stat layout; the *64 names match glibc. */
 struct stat64 {
     uint64_t  st_dev;
-    uint64_t       __st_ino;
-    uint32_t        st_mode;
-    uint32_t        st_nlink;
-    uint64_t       st_uid;
-    uint64_t       st_gid;
+    uint64_t  st_ino;
+    uint32_t  st_mode;
+    uint32_t  st_nlink;
+    uint32_t  st_uid;
+    uint32_t  st_gid;
     uint64_t  st_rdev;
-    int64_t           st_size;
-    uint64_t  st_blksize;
-    uint64_t  st_blocks;
+    uint64_t  __pad1;
+    int64_t   st_size;
+    int32_t   st_blksize;
+    int32_t   __pad2;
+    int64_t   st_blocks;
     struct timespec st_atim;
     struct timespec st_mtim;
     struct timespec st_ctim;
-    uint64_t  st_ino;
+    int32_t   __glibc_reserved[2];
 };
 
 #define st_atime st_atim.tv_sec

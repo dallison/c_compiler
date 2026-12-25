@@ -36,10 +36,8 @@ static void dl_set(const char* msg) {
   dl_error_set = 1;
 }
 
-/* DAVEOS_ENOENT is 1, so a NotFound result arrives as -1. Other failures
- * are a negated errno (EIO is -11). */
+/* Kernel failures arrive as a negated Linux errno. */
 static int dl_guest_errno(long result) {
-  if (result == -1) return ENOENT;
   return (int)-result;
 }
 

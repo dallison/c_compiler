@@ -83,7 +83,6 @@ static int Failed(long result) {
 static void CopyStatus(struct stat* output, const DaveWireStatus* input) {
   memset(output, 0, sizeof(*output));
   output->st_dev = input->device;
-  output->__st_ino = input->inode;
   output->st_ino = input->inode;
   output->st_mode = input->mode;
   output->st_nlink = (uint32_t)input->hard_link_count;
@@ -92,7 +91,7 @@ static void CopyStatus(struct stat* output, const DaveWireStatus* input) {
   output->st_rdev = input->rdev;
   output->st_size = (int64_t)input->size;
   output->st_blksize = 4096;
-  output->st_blocks = (input->size + 511) / 512;
+  output->st_blocks = (int64_t)((input->size + 511) / 512);
   output->st_atim.tv_sec = (time_t)(input->access_time_ns / 1000000000LL);
   output->st_atim.tv_nsec = (long)(input->access_time_ns % 1000000000LL);
   output->st_mtim.tv_sec = (time_t)(input->modification_time_ns / 1000000000LL);
@@ -281,10 +280,8 @@ int fstatat(int dirfd, const char* path, struct stat* output, int flags) {
     errno = EINVAL;
     return -1;
   }
-  DaveWireStatus wire;
-  long result = syscall(SYS_newfstatat, dirfd, path, &wire, flags);
+  long result = syscall(SYS_newfstatat, dirfd, path, output, flags);
   if (Failed(result)) return -1;
-  CopyStatus(output, &wire);
   return 0;
 }
 

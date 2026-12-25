@@ -61,7 +61,7 @@ ssize_t write(int fd, const void* buffer, size_t len) {
     __builtin_observable_checkpoint();
   }
 #if defined(__DAVECC_DAVEOS__)
-  /* Kernel: -DAVEOS_E*. -1 is ENOENT because DAVEOS_ENOENT is 1. */
+  /* Kernel: -DAVEOS_E*, Linux errno values. */
   if (result < 0) {
     errno = (int)-result;
     return -1;
