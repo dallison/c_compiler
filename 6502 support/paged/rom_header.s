@@ -71,8 +71,11 @@ language_loop:
 .global service_entry
 
 // A = service call, X = our ROM number, Y = call parameter.
-// *HELP (call 9, Y=0) prints the title. Every other call is ignored.
-// X, Y, and A are preserved so MOS keeps walking the other ROMs.
+// *HELP (call 9) prints the title when the command has no keyword.
+// MOS passes Y as an offset into the command tail at (&F2), so a bare
+// *HELP arrives with Y pointing at spaces or the carriage return, not 0.
+// Every other call is ignored. X, Y, and A are preserved so MOS keeps
+// walking the other ROMs.
 service_entry:
   CMP #9
   BNE service_done
@@ -81,7 +84,14 @@ service_entry:
   PHA
   TYA
   PHA
-  CPY #0
+help_skip:
+  LDA (0xf2),Y
+  CMP #0x20
+  BNE help_tail
+  INY
+  BNE help_skip
+help_tail:
+  CMP #0x0d
   BNE service_restore
   JSR print_banner
 service_restore:
