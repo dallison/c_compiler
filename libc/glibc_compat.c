@@ -1298,6 +1298,10 @@ int setregid(gid_t rgid, gid_t egid) {
 
 char* __xpg_basename(char* path) { return basename(path); }
 
+int __xpg_strerror_r(int errnum, char* buf, size_t buflen) {
+  return strerror_r(errnum, buf, buflen);
+}
+
 int lckpwdf(void) { return 0; }
 int ulckpwdf(void) { return 0; }
 
