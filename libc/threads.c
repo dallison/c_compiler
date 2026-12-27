@@ -644,22 +644,38 @@ void thrd_yield(void) {
 #endif
 }
 
+#if defined(__DAVECC_HAS_GUEST_THREADS__)
+/* 3-state futex word lock: 0 = unlocked, 1 = locked uncontended,
+ * 2 = locked with waiters. Uncontended lock/unlock make zero syscalls;
+ * contended waiters block instead of yield-spinning so FIFO threads
+ * cannot starve a lower-priority holder on the same CPU. */
+static void GuestWordLock(unsigned int* word) {
+  unsigned int expected = 0;
+  if (__atomic_compare_exchange_n(word, &expected, 1, 0, 2, 0)) {
+    return;
+  }
+  while (__atomic_exchange_n(word, 2, 2) != 0) {
+    unsigned int wait_val = 2;
+    (void)__davecc_addr_wait(word, &wait_val, sizeof(wait_val), -1);
+  }
+}
+
+static void GuestWordUnlock(unsigned int* word) {
+  if (__atomic_exchange_n(word, 0, 3) == 2) {
+    (void)__davecc_addr_wake(word, 1);
+  }
+}
+#endif
+
 static void TssRegistryLock(void) {
 #if defined(__DAVECC_HAS_GUEST_THREADS__)
-  for (;;) {
-    unsigned int expected = 0;
-    if (__atomic_compare_exchange_n(&tss_registry_lock, &expected, 1, 0, 2,
-                                    0)) {
-      return;
-    }
-    thrd_yield();
-  }
+  GuestWordLock(&tss_registry_lock);
 #endif
 }
 
 static void TssRegistryUnlock(void) {
 #if defined(__DAVECC_HAS_GUEST_THREADS__)
-  __atomic_store_n(&tss_registry_lock, 0, 3);
+  GuestWordUnlock(&tss_registry_lock);
 #endif
 }
 
@@ -1374,9 +1390,20 @@ int pthread_spin_lock(pthread_spinlock_t* lock) {
   if (lock == NULL) {
     return EINVAL;
   }
+#if defined(__DAVECC_HAS_GUEST_THREADS__)
+  int expected = 0;
+  if (__atomic_compare_exchange_n(&lock->__lock, &expected, 1, 0, 2, 0)) {
+    return 0;
+  }
+  while (__atomic_exchange_n(&lock->__lock, 2, 2) != 0) {
+    int wait_val = 2;
+    (void)__davecc_addr_wait(&lock->__lock, &wait_val, sizeof(wait_val), -1);
+  }
+#else
   while (__atomic_exchange_n(&lock->__lock, 1, 2) != 0) {
     sched_yield();
   }
+#endif
   return 0;
 }
 
@@ -1384,7 +1411,8 @@ int pthread_spin_trylock(pthread_spinlock_t* lock) {
   if (lock == NULL) {
     return EINVAL;
   }
-  if (__atomic_exchange_n(&lock->__lock, 1, 2) != 0) {
+  int expected = 0;
+  if (!__atomic_compare_exchange_n(&lock->__lock, &expected, 1, 0, 2, 0)) {
     return EBUSY;
   }
   return 0;
@@ -1394,7 +1422,13 @@ int pthread_spin_unlock(pthread_spinlock_t* lock) {
   if (lock == NULL) {
     return EINVAL;
   }
+#if defined(__DAVECC_HAS_GUEST_THREADS__)
+  if (__atomic_exchange_n(&lock->__lock, 0, 3) == 2) {
+    (void)__davecc_addr_wake(&lock->__lock, 1);
+  }
+#else
   __atomic_store_n(&lock->__lock, 0, 3);
+#endif
   return 0;
 }
 #endif
@@ -1681,16 +1715,11 @@ static PthreadDetached* pthread_detached;
 static unsigned int pthread_results_lock;
 
 static void PthreadResultsLock(void) {
-  unsigned int expected = 0;
-  while (!__atomic_compare_exchange_n(&pthread_results_lock, &expected, 1, 0, 2,
-                                      0)) {
-    expected = 0;
-    thrd_yield();
-  }
+  GuestWordLock(&pthread_results_lock);
 }
 
 static void PthreadResultsUnlock(void) {
-  __atomic_store_n(&pthread_results_lock, 0, 3);
+  GuestWordUnlock(&pthread_results_lock);
 }
 
 static int PthreadDetachedHas(thrd_t tid) {
@@ -1785,19 +1814,15 @@ struct CancelSlot {
 };
 
 static struct CancelSlot cancel_slots[kCancelSlots];
-static int cancel_slots_lock;
+static unsigned int cancel_slots_lock;
+static unsigned int cancel_pending_count;
 
 static void CancelSlotsLock(void) {
-  int expected = 0;
-  while (!__atomic_compare_exchange_n(&cancel_slots_lock, &expected, 1, 0, 2,
-                                      0)) {
-    expected = 0;
-    sched_yield();
-  }
+  GuestWordLock(&cancel_slots_lock);
 }
 
 static void CancelSlotsUnlock(void) {
-  __atomic_store_n(&cancel_slots_lock, 0, 3);
+  GuestWordUnlock(&cancel_slots_lock);
 }
 
 /*
@@ -1806,6 +1831,7 @@ static void CancelSlotsUnlock(void) {
  */
 static void CancelSlotsAtforkChild(void) {
   pthread_t self = (pthread_t)thrd_current();
+  unsigned int remaining = 0;
   int i;
   __atomic_store_n(&cancel_slots_lock, 0, 3);
   for (i = 0; i < kCancelSlots; i++) {
@@ -1815,8 +1841,11 @@ static void CancelSlotsAtforkChild(void) {
       cancel_slots[i].pending = 0;
       cancel_slots[i].robust = NULL;
       cancel_slots[i].cleanups = NULL;
+    } else if (cancel_slots[i].used && cancel_slots[i].pending) {
+      remaining++;
     }
   }
+  __atomic_store_n(&cancel_pending_count, remaining, 3);
 }
 
 void __davecc_cancel_fork_child(void) { CancelSlotsAtforkChild(); }
@@ -1871,6 +1900,9 @@ static int CancelArmed(pthread_t tid) {
 }
 
 static void CancelAct(void) {
+  if (__atomic_load_n(&cancel_pending_count, 2) == 0) {
+    return;
+  }
   if (CancelArmed((pthread_t)thrd_current())) {
     pthread_exit(PTHREAD_CANCELED);
   }
@@ -1918,7 +1950,10 @@ static void RobustAbandon(pthread_t tid) {
     dead = slot->cleanups;
     slot->cleanups = NULL;
     slot->used = 0;
-    slot->pending = 0;
+    if (slot->pending) {
+      slot->pending = 0;
+      __atomic_fetch_sub(&cancel_pending_count, 1, 3);
+    }
   }
   CancelSlotsUnlock();
   CleanupChainFree(dead);
@@ -2208,7 +2243,10 @@ int pthread_cancel(pthread_t thread) {
     CancelSlotsUnlock();
     return EAGAIN;
   }
-  slot->pending = 1;
+  if (!slot->pending) {
+    slot->pending = 1;
+    __atomic_fetch_add(&cancel_pending_count, 1, 2);
+  }
   CancelSlotsUnlock();
 #if defined(__DAVECC_DAVEOS__)
   long kicked = syscall(DAVEOS_SYS_THREAD_KICK, (long)thread);
@@ -2217,7 +2255,10 @@ int pthread_cancel(pthread_t thread) {
     slot = CancelSlotFind(thread);
     if (slot != NULL) {
       slot->used = 0;
-      slot->pending = 0;
+      if (slot->pending) {
+        slot->pending = 0;
+        __atomic_fetch_sub(&cancel_pending_count, 1, 3);
+      }
     }
     CancelSlotsUnlock();
     return ESRCH;

@@ -1200,6 +1200,46 @@ static long sysconf_meminfo(int which) {
   return (long)info.free_pages;
 }
 
+static long sysconf_nprocessors(void) {
+  int saved_errno = errno;
+  int fd = open("/proc/cpuinfo", O_RDONLY);
+  if (fd < 0) {
+    errno = saved_errno;
+    return 1;
+  }
+  long count = 0;
+  int at_bol = 1;
+  const char needle[] = "processor";
+  size_t match = 0;
+  char buf[512];
+  for (;;) {
+    ssize_t n = read(fd, buf, sizeof(buf));
+    if (n <= 0) {
+      break;
+    }
+    for (ssize_t i = 0; i < n; i++) {
+      char c = buf[i];
+      if (c == '\n') {
+        at_bol = 1;
+        match = 0;
+      } else if (at_bol) {
+        if (match < sizeof(needle) - 1 && c == needle[match]) {
+          match++;
+          if (match == sizeof(needle) - 1) {
+            count++;
+            at_bol = 0;
+          }
+        } else {
+          at_bol = 0;
+        }
+      }
+    }
+  }
+  close(fd);
+  errno = saved_errno;
+  return count > 0 ? count : 1;
+}
+
 /*
  * DaveOS sysconf. Option names return 1 when supported, -1 with errno
  * unchanged when not. Invalid names return -1 with errno=EINVAL.
@@ -1295,7 +1335,7 @@ long sysconf(int name) {
       return 1024;
     case _SC_NPROCESSORS_CONF:
     case _SC_NPROCESSORS_ONLN:
-      return 1;
+      return sysconf_nprocessors();
     case _SC_PHYS_PAGES:
       return sysconf_meminfo(0);
     case _SC_AVPHYS_PAGES:
