@@ -63,6 +63,7 @@ typedef struct {
 #define CLONE_NEWPID 0x20000000
 #define CLONE_NEWNET 0x40000000
 #define CLONE_IO 0x80000000
+#define CLONE_NEWTIME 0x00000080
 
 #ifdef __cplusplus
 extern "C" {
@@ -79,6 +80,8 @@ int sched_get_priority_max(int policy);
 int sched_rr_get_interval(int pid, struct timespec* interval);
 int sched_setaffinity(int pid, unsigned long cpusetsize, const cpu_set_t* mask);
 int sched_getaffinity(int pid, unsigned long cpusetsize, cpu_set_t* mask);
+int unshare(int flags);
+int setns(int fd, int nstype);
 
 #ifdef __cplusplus
 }

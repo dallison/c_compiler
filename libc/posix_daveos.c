@@ -2010,24 +2010,18 @@ void syslog(int priority, const char* format, ...) {
   va_end(ap);
 }
 
-int inotify_init(void) { return Unsupported(); }
+int inotify_init(void) { return inotify_init1(0); }
 
 int inotify_init1(int flags) {
-  (void)flags;
-  return Unsupported();
+  return Fail(syscall(SYS_inotify_init1, flags));
 }
 
 int inotify_add_watch(int fd, const char* pathname, unsigned int mask) {
-  (void)fd;
-  (void)pathname;
-  (void)mask;
-  return Unsupported();
+  return Fail(syscall(SYS_inotify_add_watch, fd, pathname, mask));
 }
 
 int inotify_rm_watch(int fd, int wd) {
-  (void)fd;
-  (void)wd;
-  return Unsupported();
+  return Fail(syscall(SYS_inotify_rm_watch, fd, wd));
 }
 
 /* Terminal attributes live in the kernel: the console keeps a stored

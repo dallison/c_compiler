@@ -1576,3 +1576,107 @@ int iswprint_l(wint_t c, locale_t loc) {
   (void)loc;
   return iswprint(c);
 }
+
+size_t __mbrlen(const char* string, size_t count, mbstate_t* state) {
+  return mbrlen(string, count, state);
+}
+
+wchar_t* wcsdup(const wchar_t* string) {
+  if (string == NULL) {
+    errno = EINVAL;
+    return NULL;
+  }
+  size_t n = wcslen(string) + 1;
+  wchar_t* copy = (wchar_t*)malloc(n * sizeof(wchar_t));
+  if (copy == NULL) {
+    return NULL;
+  }
+  return wmemcpy(copy, string, n);
+}
+
+size_t mbsnrtowcs(wchar_t* restrict output, const char** restrict source,
+                  size_t source_bytes, size_t count, mbstate_t* restrict state) {
+  if (source == NULL || *source == NULL) {
+    errno = EINVAL;
+    return (size_t)-1;
+  }
+  mbstate_t local;
+  if (state == NULL) {
+    memset(&local, 0, sizeof(local));
+    state = &local;
+  }
+  const char* current = *source;
+  const char* end = current + source_bytes;
+  size_t written = 0;
+  while (current < end && *current != '\0') {
+    wchar_t value;
+    size_t avail = (size_t)(end - current);
+    size_t consumed = mbrtowc(&value, current, avail, state);
+    if (consumed == (size_t)-1) {
+      if (output != NULL) {
+        *source = current;
+      }
+      return (size_t)-1;
+    }
+    if (consumed == (size_t)-2) {
+      break;
+    }
+    if (consumed == 0) {
+      consumed = 1;
+    }
+    if (output != NULL) {
+      if (written == count) {
+        *source = current;
+        return written;
+      }
+      output[written] = value;
+    }
+    written++;
+    current += consumed;
+  }
+  if (output != NULL) {
+    if (written < count) {
+      output[written] = L'\0';
+    }
+    *source = (current < end && *current == '\0') ? NULL : current;
+  }
+  return written;
+}
+
+char* mktemp(char* template_name) {
+  if (template_name == NULL) {
+    errno = EINVAL;
+    return NULL;
+  }
+  size_t length = strlen(template_name);
+  if (length < 6) {
+    errno = EINVAL;
+    template_name[0] = '\0';
+    return NULL;
+  }
+  size_t start = length - 6;
+  for (size_t i = start; i < length; i++) {
+    if (template_name[i] != 'X') {
+      errno = EINVAL;
+      template_name[0] = '\0';
+      return NULL;
+    }
+  }
+  static const char alphabet[] =
+      "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+  unsigned long value =
+      (unsigned long)time(NULL) ^ (unsigned long)(uintptr_t)template_name;
+  for (int attempt = 0; attempt < 100; attempt++) {
+    unsigned long current = value + (unsigned long)attempt * 1103515245UL;
+    for (size_t i = start; i < length; i++) {
+      template_name[i] = alphabet[current % 62];
+      current /= 62;
+    }
+    if (access(template_name, F_OK) != 0 && errno == ENOENT) {
+      return template_name;
+    }
+  }
+  template_name[0] = '\0';
+  errno = EEXIST;
+  return NULL;
+}

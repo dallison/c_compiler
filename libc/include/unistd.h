@@ -850,6 +850,8 @@ extern int optind, opterr, optopt;
 int getopt(int argc, char *const argv[], const char *optstring);
 extern int    gethostname(char *name, size_t size);
 extern char * getpass(const char *prompt);
+int unshare(int flags);
+int setns(int fd, int nstype);
 
 #ifdef __cplusplus
 }

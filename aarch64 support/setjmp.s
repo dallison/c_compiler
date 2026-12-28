@@ -49,3 +49,17 @@ setjmp:
 // Same context as setjmp. Tail-branch so x30 stays the caller's return.
 _setjmp:
 	b setjmp
+
+.global __sigsetjmp
+.type __sigsetjmp, @function
+// int __sigsetjmp(jmp_buf env, int savemask);
+// glibc Linux binaries call this instead of the sigsetjmp macro. Save the
+// mask, restore the caller's return address, then tail-branch to setjmp so
+// the saved context is the original caller.
+__sigsetjmp:
+	stp x0, x1, [sp, #-32]!
+	str x30, [sp, #16]
+	bl __glibc_sigjmp_save
+	ldr x30, [sp, #16]
+	ldp x0, x1, [sp], #32
+	b setjmp

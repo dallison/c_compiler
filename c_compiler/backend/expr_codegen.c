@@ -6848,6 +6848,17 @@ static void CopyAggregateInto(Generator* gen, IRNode* dest_address,
                        GeneratorGetIntConstant(gen, NULL, type->size)));
 }
 
+// The condition of `?:` is never the object being initialized.  Leaving
+// current_struct_address set lets a constructor inside an inlined condition
+// write into the enclosing return slot or destination.
+static IRNode* GenerateConditionalCondition(Generator* gen, ASTNode* cond) {
+  IRNode* saved_struct_address = gen->current_struct_address;
+  gen->current_struct_address = NULL;
+  IRNode* result = GenerateExpression(gen, cond);
+  gen->current_struct_address = saved_struct_address;
+  return result;
+}
+
 static IRNode* GenerateConditionalExpression(Generator* gen,
                                              BinaryASTNode* node) {
   BinaryASTNode* colon = (BinaryASTNode*)node->right;
@@ -6900,7 +6911,7 @@ static IRNode* GenerateConditionalExpression(Generator* gen,
     }
     IRNode* false_label = NewIR(IR_OP(label));
     IRNode* end_label = NewIR(IR_OP(label));
-    IRNode* cond = GenerateExpression(gen, node->left);
+    IRNode* cond = GenerateConditionalCondition(gen, node->left);
     GeneratorEmit(gen, NewIR2(IR_OP(bfalse), cond, false_label));
 
     if (colon->left->op != AST_OP(throw)) {
@@ -6938,7 +6949,7 @@ static IRNode* GenerateConditionalExpression(Generator* gen,
     }
     IRNode* false_label = NewIR(IR_OP(label));
     IRNode* end_label = NewIR(IR_OP(label));
-    IRNode* cond = GenerateExpression(gen, node->left);
+    IRNode* cond = GenerateConditionalCondition(gen, node->left);
     GeneratorEmit(gen, NewIR2(IR_OP(bfalse), cond, false_label));
 
     IRNode* left = GenerateExpression(gen, colon->left);
@@ -6990,7 +7001,7 @@ static IRNode* GenerateConditionalExpression(Generator* gen,
       c0 = (int64_t)u0;
     }
     if (c1 == c0) {
-      GenerateExpression(gen, node->left);
+      GenerateConditionalCondition(gen, node->left);
       return GeneratorGetIntConstant(gen, node->base.type, c1);
     }
     uint64_t pos_diff = (uint64_t)c1 - (uint64_t)c0;
@@ -7002,7 +7013,7 @@ static IRNode* GenerateConditionalExpression(Generator* gen,
                     (neg_diff & (neg_diff - 1)) == 0;
     if (pos_pow2 || neg_pow2) {
       IRNode* cond_bool =
-          GenerateBooleanValue(gen, GenerateExpression(gen, node->left));
+          GenerateBooleanValue(gen, GenerateConditionalCondition(gen, node->left));
       if (neg_pow2) {
         cond_bool = IRSetType(GeneratorEmit(gen, NewIR1(IR_OP(noti), cond_bool)),
                               cond_bool->type);
@@ -7081,7 +7092,7 @@ static IRNode* GenerateConditionalExpression(Generator* gen,
     left = GenerateExpression(gen, colon->left);
     cond = GenerateBooleanValue(gen, left);
   } else {
-    cond = GenerateExpression(gen, node->left);
+    cond = GenerateConditionalCondition(gen, node->left);
   }
 
   // Branch to false label.
