@@ -766,6 +766,7 @@ static size_t CloneableTailSize(const Generator* gen, BasicBlock* tail) {
         inst->opcode == IR_OP(savesp) || inst->opcode == IR_OP(restoresp) ||
         inst->opcode == IR_OP(frameaddr) ||
         inst->opcode == IR_OP(nrvoval) || inst->opcode == IR_OP(capturev) ||
+        inst->opcode == IR_OP(captureagg) ||
         inst->opcode == IR_OP(memzero) || inst->opcode == IR_OP(memcpy) ||
         (inst->opcode >= IR_OP(builtin_va_start) &&
          inst->opcode <= IR_OP(atomic_fence)) ||

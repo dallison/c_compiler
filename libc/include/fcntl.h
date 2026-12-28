@@ -135,16 +135,32 @@ typedef long fpos_t;
 #define O_ASYNC FASYNC
 #endif
 #ifndef O_DIRECT
+#if defined(__aarch64__)
+#define O_DIRECT 0200000
+#else
 #define O_DIRECT 00040000
 #endif
+#endif
 #ifndef O_LARGEFILE
+#if defined(__aarch64__)
+#define O_LARGEFILE 0
+#else
 #define O_LARGEFILE 00100000
 #endif
+#endif
 #ifndef O_DIRECTORY
+#if defined(__aarch64__)
+#define O_DIRECTORY 040000
+#else
 #define O_DIRECTORY 00200000
 #endif
+#endif
 #ifndef O_NOFOLLOW
+#if defined(__aarch64__)
+#define O_NOFOLLOW 0100000
+#else
 #define O_NOFOLLOW 00400000
+#endif
 #endif
 #ifndef O_NOATIME
 #define O_NOATIME 01000000

@@ -140,6 +140,7 @@ static bool IsPrintable(TargetInstruction* inst) {
     case AARCH64_OP(literal):
     case AARCH64_OP(structreturn):
     case AARCH64_OP(resulti):
+    case AARCH64_OP(resulti1):
     case AARCH64_OP(resultf):
     case AARCH64_OP(resultd):
     case AARCH64_OP(r0):
@@ -1869,6 +1870,7 @@ static int ProgramRegNum(TargetInstruction* inst) {
     case AARCH64_OP(r0):
     case AARCH64_OP(d0):
       return 0;
+    case AARCH64_OP(resulti1):
     case AARCH64_OP(r1):
     case AARCH64_OP(d1):
       return 1;

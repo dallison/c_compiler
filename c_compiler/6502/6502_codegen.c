@@ -8335,6 +8335,8 @@ static void LowerIRNode(W65C02Generator* g, IRNode* node) {
     case IR_OP(vectorarg):
     case IR_OP(resultv):
     case IR_OP(capturev):
+    case IR_OP(resultagg):
+    case IR_OP(captureagg):
       assert(false && "vector operation must be software-expanded before 6502 lowering");
       return;
 

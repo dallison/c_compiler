@@ -284,8 +284,8 @@ static int TranslateGuestOpenFlags(int guest_flags) {
     kGuestO_APPEND    = 00002000,
     kGuestO_NONBLOCK  = 00004000,
     kGuestO_SYNC      = 00010000,
-    kGuestO_DIRECTORY = 00200000,
-    kGuestO_NOFOLLOW  = 00400000,
+    kGuestO_DIRECTORY = 00040000,
+    kGuestO_NOFOLLOW  = 00100000,
     kGuestO_CLOEXEC   = 02000000,
   };
   int host = guest_flags & kGuestO_ACCMODE;

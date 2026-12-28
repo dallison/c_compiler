@@ -114,6 +114,7 @@ typedef struct {
 #define SA_RESETHAND 0x80000000
 #define SS_ONSTACK 0x0001
 #define SS_DISABLE 0x0002
+#define SS_AUTODISARM 0x80000000u
 #else
 #define SA_ONSTACK 0x0001
 #define SA_RESETHAND 0x0004

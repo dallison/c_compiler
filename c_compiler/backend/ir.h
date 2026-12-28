@@ -231,6 +231,8 @@ typedef enum {
   IR_OP(resulta),  // Address result is op0
   IR_OP(resultv),  // Native vector result loaded from object address
   IR_OP(capturev), // Store a native vector call result to object address
+  IR_OP(resultagg),  // Small aggregate result loaded from object address
+  IR_OP(captureagg), // Store a small aggregate call result to object address
 
   IR_OP(i2f),  // (float)op0
   IR_OP(i2d),  // (double)op0

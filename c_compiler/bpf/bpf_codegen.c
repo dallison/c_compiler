@@ -1942,6 +1942,8 @@ static TargetInstruction* LowerIRNode(BPFGenerator* bpf, Generator* gen,
     case IR_OP(vectorarg):
     case IR_OP(resultv):
     case IR_OP(capturev):
+    case IR_OP(resultagg):
+    case IR_OP(captureagg):
       fprintf(stderr, "eBPF backend: unsupported IR opcode %s\n",
               IROpcodeName(node->opcode));
       return Emit(bpf, NewInstruction(BPF_OP(nop)));

@@ -226,6 +226,8 @@ static struct {
     {IR_OP(resulta), "resulta"},
     {IR_OP(resultv), "resultv"},
     {IR_OP(capturev), "capturev"},
+    {IR_OP(resultagg), "resultagg"},
+    {IR_OP(captureagg), "captureagg"},
 
     {IR_OP(i2f), "i2f"},
     {IR_OP(i2d), "i2d"},
@@ -1398,6 +1400,7 @@ bool IRIsStore(IRNode* node) {
     // clobber (decode fails on the word operand) and kills prior field stores
     // before dead-store elimination can coalesce consecutive bitfield writes.
     case IR_OP(capturev):
+    case IR_OP(captureagg):
     case IR_OP(vadd):
     case IR_OP(vsub):
     case IR_OP(vmul):
@@ -1522,6 +1525,7 @@ bool IRIsResult(IRNode* node) {
     case IR_OP(resultd):
     case IR_OP(resulta):
     case IR_OP(resultv):
+    case IR_OP(resultagg):
        return true;
     default:
       return false;

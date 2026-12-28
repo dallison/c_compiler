@@ -2179,9 +2179,9 @@ static void PrintAtomicCompareExchange(TargetInstruction* inst,
   }
 }
 
-// xadd leaves the old value in the register that held the delta.  A result in
-// a register of its own gets a copy of the delta first, made in r11 if the
-// result shares the address's register.
+// xchg leaves the old value in the register that held the new value.  A result
+// in a register of its own gets a copy of the new value first, made in r11 if
+// the result shares the address's register.
 static void PrintAtomicExchange(TargetInstruction* inst, FILE* fp) {
   int size_log2 =
       (inst->flags & X86_ATOMIC_SIZE_MASK) >> X86_ATOMIC_SIZE_SHIFT;
@@ -2191,7 +2191,9 @@ static void PrintAtomicExchange(TargetInstruction* inst, FILE* fp) {
   TargetInstruction* addr = inst->operand[0];
   TargetInstruction* value = inst->operand[1];
 
-  if (SamePhysicalReg(inst->reg, value->reg)) {
+  bool value_is_zero = (X86Opcode)value->opcode == X86_OP(x0);
+  if (!value_is_zero && SamePhysicalReg(inst->reg, value->reg) &&
+      !SamePhysicalReg(inst->reg, addr->reg)) {
     fprintf(fp, "\tlock %s ", xchg[size_log2]);
     PrintPercentRegFromInst(fp, inst, b2, sizeof(b2));
     fprintf(fp, ", (");
@@ -2199,15 +2201,29 @@ static void PrintAtomicExchange(TargetInstruction* inst, FILE* fp) {
     fprintf(fp, ")\n");
     return;
   }
-  fprintf(fp, "\tmovq ");
-  PrintPercentRegFromInst(fp, value, b0, sizeof(b0));
-  fprintf(fp, ", ");
-  PrintPercentRegFromInst(fp, inst, b2, sizeof(b2));
+  bool via_scratch = SamePhysicalReg(inst->reg, addr->reg);
+  const char* result =
+      via_scratch ? "r11" : GetRegisterName(inst, b2, sizeof(b2));
+  if (value_is_zero) {
+    // x0 is not a hardware register: GetRegisterName prints it as rax.
+    fprintf(fp, "\tmovl $0, ");
+    PrintPercentReg(fp, result);
+  } else {
+    fprintf(fp, "\tmovq ");
+    PrintPercentRegFromInst(fp, value, b0, sizeof(b0));
+    fprintf(fp, ", ");
+    PrintPercentReg(fp, result);
+  }
   fprintf(fp, "\n\tlock %s ", xchg[size_log2]);
-  PrintPercentRegFromInst(fp, inst, b2, sizeof(b2));
+  PrintPercentReg(fp, result);
   fprintf(fp, ", (");
   PrintPercentRegFromInst(fp, addr, b1, sizeof(b1));
   fprintf(fp, ")\n");
+  if (via_scratch) {
+    fprintf(fp, "\tmovq %%r11, ");
+    PrintPercentRegFromInst(fp, inst, b2, sizeof(b2));
+    fprintf(fp, "\n");
+  }
 }
 
 static void PrintAtomicFetchAddSub(TargetInstruction* inst, FILE* fp) {
@@ -5245,10 +5261,15 @@ static void PrintAtomicExchangeI386(TargetInstruction* inst, FILE* fp) {
       "xchgb", "xchgw", "xchgl", "xchgl"};
   char b0[16], b1[16];
 
-  fprintf(fp, "\tmovl ");
-  PrintPercentRegFromInstI386(fp, inst->operand[1], b0, sizeof(b0));
-  fprintf(fp, ", ");
-  PrintPercentRegFromInstI386(fp, inst, b0, sizeof(b0));
+  if ((X86Opcode)inst->operand[1]->opcode == X86_OP(x0)) {
+    fprintf(fp, "\tmovl $0, ");
+    PrintPercentRegFromInstI386(fp, inst, b0, sizeof(b0));
+  } else {
+    fprintf(fp, "\tmovl ");
+    PrintPercentRegFromInstI386(fp, inst->operand[1], b0, sizeof(b0));
+    fprintf(fp, ", ");
+    PrintPercentRegFromInstI386(fp, inst, b0, sizeof(b0));
+  }
   fprintf(fp, "\n\tlock %s ", xchg[size_log2]);
   PrintPercentRegFromInstI386(fp, inst, b0, sizeof(b0));
   fprintf(fp, ", (");

@@ -120,11 +120,11 @@ inline bool __header_seen(const mbstate_t& state) { return state.__count != 0; }
 
 inline void __set_header_seen(mbstate_t& state, bool little = false) {
   state.__count = 1;
-  state.__has_pending = little ? 1 : 0;
+  state.__value.__wch = little ? 1u : 0u;
 }
 
 inline bool __utf16_little(const mbstate_t& state, bool mode_little) {
-  return __header_seen(state) ? state.__has_pending != 0 : mode_little;
+  return __header_seen(state) ? state.__value.__wch != 0 : mode_little;
 }
 
 inline codecvt_base::result __emit_utf8_bom(mbstate_t& state, char*& to,

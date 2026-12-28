@@ -377,6 +377,7 @@ typedef enum {
   // Spill and reload.
   AARCH64_OP(spill),
   AARCH64_OP(reload),
+  AARCH64_OP(resulti1),  // Second integer result register (x1).
 } AARCH64Opcode;
 
 // Flags for TargetInstruction.
@@ -391,6 +392,8 @@ typedef enum {
 // callee's return type is floating point so the register allocator binds the
 // call result to d0.  Uses a bit above the instruction-size field (bits 16-17).
 #define AARCH64_INST_FP_RETURN 0x40000
+// Call returns a 9..16 byte aggregate in x0 and x1.
+#define AARCH64_INST_PAIR_RETURN (1 << 28)
 
 // Marks a value-carrying instruction whose result is a floating-point value but
 // whose opcode does not otherwise imply a register class (e.g. a `tmp` merge

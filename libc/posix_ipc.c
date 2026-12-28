@@ -1148,6 +1148,16 @@ int clone(int (*function)(void*), void* child_stack, int flags, void* argument,
 #endif
 
 int h_errno;
+#if defined(__DAVECC_HAS_TLS_THREAD_ERRNO__)
+__thread int __h_errno;
+#else
+int __h_errno;
+#endif
+
+static void SetHErrno(int value) {
+  h_errno = value;
+  __h_errno = value;
+}
 
 const char* hstrerror(int err) {
   switch (err) {
@@ -2679,19 +2689,19 @@ int res_query(const char* dname, int class_, int type, unsigned char* answer,
   if (qlen < 0) return -1;
   n = res_send(query, qlen, answer, anslen);
   if (n < 0) {
-    h_errno = TRY_AGAIN;
+    SetHErrno(TRY_AGAIN);
     return -1;
   }
   if (n < NS_HFIXEDSZ) {
-    h_errno = NO_RECOVERY;
+    SetHErrno(NO_RECOVERY);
     return -1;
   }
   if ((answer[3] & 0x0f) == 3) {
-    h_errno = HOST_NOT_FOUND;
+    SetHErrno(HOST_NOT_FOUND);
     return -1;
   }
   if ((answer[3] & 0x0f) != 0) {
-    h_errno = NO_RECOVERY;
+    SetHErrno(NO_RECOVERY);
     return -1;
   }
   return n;

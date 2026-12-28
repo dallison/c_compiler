@@ -8,6 +8,7 @@
 
 #include <math.h>
 #include <limits.h>
+#include <stddef.h>
 
 
 static const double
@@ -69,4 +70,23 @@ double cos(double x) {
     x = -x;
   }
   return __sin(x, 1);
+}
+
+void sincos(double x, double* sin_out, double* cos_out) {
+  if (sin_out != NULL) {
+    *sin_out = sin(x);
+  }
+  if (cos_out != NULL) {
+    *cos_out = cos(x);
+  }
+}
+
+void sincosf(float x, float* sin_out, float* cos_out) {
+  /* libm images that ship sincos.c do not also contain sinf/cosf. */
+  if (sin_out != NULL) {
+    *sin_out = (float)sin((double)x);
+  }
+  if (cos_out != NULL) {
+    *cos_out = (float)cos((double)x);
+  }
 }

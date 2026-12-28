@@ -5761,6 +5761,10 @@ static TargetInstruction* LowerIRNode(X86Generator* rv, Generator* gen,
     case IR_OP(resulta):
     case IR_OP(resultv):
       return LowerResult(rv, gen, node);
+    case IR_OP(resultagg):
+    case IR_OP(captureagg):
+      assert(false && "aggregate register return is AArch64-only");
+      return NULL;
     case IR_OP(capturev):
       return LowerCaptureVectorResult(rv, node);
     case IR_OP(vadd):

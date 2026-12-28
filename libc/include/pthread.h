@@ -156,6 +156,10 @@ int pthread_cond_signal(pthread_cond_t*);
 int pthread_cond_broadcast(pthread_cond_t*);
 int pthread_cond_timedwait(pthread_cond_t*, pthread_mutex_t*,
                            const struct timespec*);
+int pthread_cond_clockwait(pthread_cond_t*, pthread_mutex_t*, clockid_t,
+                           const struct timespec*);
+int pthread_setname_np(pthread_t, const char*);
+int pthread_getname_np(pthread_t, char*, size_t);
 #if defined(__APPLE__) || defined(__DAVECC_NATIVE_DARWIN__)
 int pthread_cond_timedwait_relative_np(pthread_cond_t*, pthread_mutex_t*,
                                        const struct timespec*);

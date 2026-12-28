@@ -2762,4 +2762,35 @@ int fremovexattr(int fd, const char* name) {
   return Unsupported();
 }
 
+#else /* !defined(__DAVECC_DAVEOS__) */
+
+#include <errno.h>
+#include <sched.h>
+#include <string.h>
+#include <threads.h>
+
+int sched_getaffinity(int pid, unsigned long cpusetsize, cpu_set_t* mask) {
+  (void)pid;
+  if (mask == NULL || cpusetsize == 0) {
+    errno = EINVAL;
+    return -1;
+  }
+  memset(mask, 0, cpusetsize);
+  unsigned int n = __davecc_hardware_concurrency();
+  if (n == 0) {
+    n = 1;
+  }
+  unsigned int limit = (unsigned int)(cpusetsize * 8);
+  if (n > limit) {
+    n = limit;
+  }
+  if (n > CPU_SETSIZE) {
+    n = CPU_SETSIZE;
+  }
+  for (unsigned int cpu = 0; cpu < n; cpu++) {
+    CPU_SET(cpu, mask);
+  }
+  return 0;
+}
+
 #endif /* __DAVECC_DAVEOS__ */

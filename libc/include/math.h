@@ -77,6 +77,8 @@ int __davecc_signbitl(long double value);
 
 double sin(double x);
 double cos(double x);
+void sincos(double x, double* sin_out, double* cos_out);
+void sincosf(float x, float* sin_out, float* cos_out);
 double tan(double x);
 double asin(double x);
 double acos(double x);

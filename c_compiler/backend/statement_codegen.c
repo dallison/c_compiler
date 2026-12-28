@@ -2898,7 +2898,11 @@ static void GenerateReturnStatement(Generator* gen,
     } else {
       ASTNode* elidable =
           CXXElidableStructReturnInitializer(node->cond, gen->func->next);
-      if (elidable != NULL) {
+      // Hidden-pointer returns can construct the result object directly in
+      // the caller-provided slot.  Register-returned aggregates have no such
+      // slot, so they must materialize the object and load it into x0/x1.
+      if (elidable != NULL &&
+          !TypeReturnedInAArch64IntegerRegisters(gen->func->next)) {
         IRNode* old_struct_address = gen->current_struct_address;
         gen->current_struct_address = gen->struct_return_value;
         IRNode* direct_result = GenerateExpression(gen, elidable);
@@ -2950,11 +2954,25 @@ static void GenerateReturnStatement(Generator* gen,
         }
         deferred_result_op = IR_OP(resulta);
         have_deferred_result = true;
-      } else if (TypeUsesNativeVectorABI(node->cond->type)) {
+      } else if (TypeUsesNativeVectorABI(gen->func->next)) {
         deferred_result_value = expr;
         deferred_result_op = IR_OP(resultv);
         have_deferred_result = true;
-      } else if (TypeReturnedThroughHiddenPointer(node->cond->type)) {
+      } else if (TypeReturnedInAArch64IntegerRegisters(gen->func->next)) {
+        expr = GeneratorEmit(gen, NewIR1(IR_OP(addressof), expr));
+        CheckForVarUse(expr, node->cond);
+        if (spill_for_cleanup) {
+          TypeRecord* addr_type = NewPointerTo(kQualPlain, gen->func->next);
+          deferred_result_value =
+              GeneratorSpillValueToTemp(gen, expr, addr_type);
+          deferred_result_needs_reload = true;
+          deferred_reload_type = addr_type;
+        } else {
+          deferred_result_value = expr;
+        }
+        deferred_result_op = IR_OP(resultagg);
+        have_deferred_result = true;
+      } else if (TypeReturnedThroughHiddenPointer(gen->func->next)) {
         if ((node->cond->flags & kASTRvoCall) != 0) {
           // An RVO call is passed the structresult directly from the
           // current function so there's no need to copy the result.
@@ -2968,10 +2986,10 @@ static void GenerateReturnStatement(Generator* gen,
           CheckForVarUse(expr, node->cond);
           IRNode* result = GeneratorEmit(gen, NewIR3(IR_OP(memcpy), gen->struct_return_value, expr,
                                     GeneratorGetIntConstant(
-                                        gen, NULL, node->cond->type->size)));
+                                        gen, NULL, gen->func->next->size)));
           CheckForVarDef(result, &node->base);
         }
-      } else if (!TypeIsVoid(node->cond->type)) {
+      } else if (!TypeIsVoid(gen->func->next)) {
         IROpcode result;
         if (TypeIsIntegral(node->cond->type)) {
           result = IR_OP(resulti);
@@ -3015,7 +3033,10 @@ emit_return_branch:
       result_value = GeneratorReloadSpilledValue(gen, deferred_result_value,
                                                  deferred_reload_type);
     }
-    GeneratorEmit(gen, NewIR1(deferred_result_op, result_value));
+    IRNode* result_ir = GeneratorEmit(gen, NewIR1(deferred_result_op, result_value));
+    if (deferred_result_op == IR_OP(resultagg) && gen->func->next != NULL) {
+      IRSetType(result_ir, gen->func->next);
+    }
   }
   // We don't explictly do the return here because the code
   // sequence can be large (restoring saved registers, etc).

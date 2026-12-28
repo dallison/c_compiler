@@ -1,5 +1,7 @@
 #include <wchar.h>
 
+#include "mbstate_priv.h"
+
 #include <errno.h>
 #include <limits.h>
 #include <stdarg.h>
@@ -12,17 +14,10 @@ static mbstate_t internal_output_state;
 static mbstate_t legacy_input_state;
 static mbstate_t legacy_output_state;
 
-static void reset_state(mbstate_t* state) {
-  state->__value = 0;
-  state->__pending = 0;
-  state->__count = 0;
-  state->__expected = 0;
-  state->__has_pending = 0;
-}
+static void reset_state(mbstate_t* state) { mbstate_reset(state); }
 
 int mbsinit(const mbstate_t* state) {
-  return state == NULL ||
-         (state->__count == 0 && state->__has_pending == 0);
+  return state == NULL || mbstate_idle(state);
 }
 
 static size_t decode_utf8(wchar_t* output, const char* string, size_t count,
@@ -30,6 +25,7 @@ static size_t decode_utf8(wchar_t* output, const char* string, size_t count,
   size_t consumed = 0;
   unsigned int value;
   unsigned int minimum;
+  int expected;
 
   if (count == 0) return (size_t)-2;
   if (state->__count == 0) {
@@ -38,40 +34,52 @@ static size_t decode_utf8(wchar_t* output, const char* string, size_t count,
       if (output != NULL) *output = (wchar_t)first;
       return first == 0 ? 0 : 1;
     }
-    if (first >= 0xc2 && first <= 0xdf) {
-      state->__value = first & 0x1f;
-      state->__expected = 2;
-    } else if (first >= 0xe0 && first <= 0xef) {
-      state->__value = first & 0x0f;
-      state->__expected = 3;
-    } else if (first >= 0xf0 && first <= 0xf4) {
-      state->__value = first & 0x07;
-      state->__expected = 4;
-    } else {
+    expected = mbstate_utf8_expected(first);
+    if (expected == 0) {
       errno = EILSEQ;
       reset_state(state);
       return (size_t)-1;
     }
+    state->__value.__wchb[0] = (char)first;
     state->__count = 1;
   }
 
-  while (state->__count < state->__expected && consumed < count) {
+  expected = mbstate_utf8_expected((unsigned char)state->__value.__wchb[0]);
+  if (expected == 0) {
+    errno = EILSEQ;
+    reset_state(state);
+    return (size_t)-1;
+  }
+
+  while (state->__count < expected && consumed < count) {
     unsigned char next = (unsigned char)string[consumed];
     if ((next & 0xc0) != 0x80) {
       errno = EILSEQ;
       reset_state(state);
       return (size_t)-1;
     }
-    state->__value = (state->__value << 6) | (next & 0x3f);
+    state->__value.__wchb[state->__count] = (char)next;
     state->__count++;
     consumed++;
   }
-  if (state->__count < state->__expected) return (size_t)-2;
+  if (state->__count < expected) return (size_t)-2;
 
-  value = state->__value;
-  minimum = state->__expected == 2 ? 0x80
-            : state->__expected == 3 ? 0x800
-                                     : 0x10000;
+  {
+    unsigned char b0 = (unsigned char)state->__value.__wchb[0];
+    unsigned char b1 = (unsigned char)state->__value.__wchb[1];
+    unsigned char b2 = (unsigned char)state->__value.__wchb[2];
+    unsigned char b3 = (unsigned char)state->__value.__wchb[3];
+    if (expected == 2) {
+      value = ((unsigned int)(b0 & 0x1f) << 6) | (b1 & 0x3f);
+    } else if (expected == 3) {
+      value = ((unsigned int)(b0 & 0x0f) << 12) | ((unsigned int)(b1 & 0x3f) << 6) |
+              (b2 & 0x3f);
+    } else {
+      value = ((unsigned int)(b0 & 0x07) << 18) | ((unsigned int)(b1 & 0x3f) << 12) |
+              ((unsigned int)(b2 & 0x3f) << 6) | (b3 & 0x3f);
+    }
+  }
+  minimum = expected == 2 ? 0x80 : expected == 3 ? 0x800 : 0x10000;
   if (value < minimum || value > 0x10ffff ||
       (value >= 0xd800 && value <= 0xdfff) ||
       value > (unsigned int)WCHAR_MAX) {
@@ -164,6 +172,42 @@ size_t mbsrtowcs(wchar_t* restrict output, const char** restrict source,
   }
   if (output != NULL) {
     if (written < count) output[written] = L'\0';
+    *source = NULL;
+  }
+  return written;
+}
+
+size_t wcsnrtombs(char* restrict output, const wchar_t** restrict source,
+                  size_t nwc, size_t count, mbstate_t* restrict state) {
+  const wchar_t* current = *source;
+  size_t written = 0;
+  size_t seen = 0;
+  char bytes[4];
+  while (seen < nwc && *current != L'\0') {
+    size_t length = wcrtomb(bytes, *current, state);
+    size_t i;
+    if (length == (size_t)-1) {
+      if (output != NULL) *source = current;
+      return (size_t)-1;
+    }
+    if (output != NULL && written + length > count) {
+      *source = current;
+      return written;
+    }
+    if (output != NULL) {
+      for (i = 0; i < length; i++) output[written + i] = bytes[i];
+    }
+    written += length;
+    current++;
+    seen++;
+  }
+  if (output != NULL) {
+    *source = (*current == L'\0' || seen == nwc) ? current : current;
+    if (*current == L'\0') {
+      if (written < count) output[written] = '\0';
+      *source = NULL;
+    }
+  } else if (*current == L'\0') {
     *source = NULL;
   }
   return written;

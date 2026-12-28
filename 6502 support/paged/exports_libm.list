@@ -32,3 +32,5 @@ pow
 sin
 sqrt
 tan
+sincos
+sincosf

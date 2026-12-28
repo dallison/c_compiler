@@ -3219,6 +3219,8 @@ static TargetInstruction* LowerIRNode(Wasm32Generator* wasm, IRNode* node) {
     case IR_OP(vectorarg):
     case IR_OP(resultv):
     case IR_OP(capturev):
+    case IR_OP(resultagg):
+    case IR_OP(captureagg):
       Fail(wasm, "vector operation must be software-expanded before wasm32 lowering");
       return NULL;
 

@@ -28,6 +28,7 @@ static TargetRAKind Kind(TargetInstruction* inst) {
     case AARCH64_OP(tmp):
     case AARCH64_OP(structreturn):
     case AARCH64_OP(resulti):
+    case AARCH64_OP(resulti1):
     case AARCH64_OP(resultf):
     case AARCH64_OP(resultd):
     case AARCH64_OP(r0):
@@ -86,6 +87,8 @@ static int LocationKey(TargetInstruction* inst) {
       return AARCH64_INT_ZERO_REG;
     case AARCH64_OP(resulti):
       return AARCH64_INT_RETURN_REG;
+    case AARCH64_OP(resulti1):
+      return AARCH64_INT_RETURN_VALUE_1;
     case AARCH64_OP(resultf):
     case AARCH64_OP(resultd):
       return kFloatKeyBase + AARCH64_FLOAT_RETURN_REG;
@@ -204,6 +207,7 @@ const TargetRAInfo* AARCH64RAInfo(void) { return &kInfo; }
 typedef struct {
   AARCH64RegisterAllocator* allocator;
   bool returns_int;
+  bool returns_int_pair;
   bool returns_float;
   int spill_size;
 } ColoringContext;
@@ -346,6 +350,9 @@ static int ImplicitUses(void* ctx, TargetInstruction* inst, int* keys,
     case AARCH64_OP(ret):
       if (c->returns_int && n < max_keys) {
         keys[n++] = AARCH64_INT_RETURN_REG;
+      }
+      if (c->returns_int_pair && n < max_keys) {
+        keys[n++] = AARCH64_INT_RETURN_VALUE_1;
       }
       if (c->returns_float && n < max_keys) {
         keys[n++] = kFloatKeyBase + AARCH64_FLOAT_RETURN_REG;
@@ -621,6 +628,9 @@ void AARCH64AllocateRegistersByColoring(AARCH64RegisterAllocator* allocator) {
     AARCH64Opcode op = (AARCH64Opcode)dest->opcode;
     if (op == AARCH64_OP(resulti)) {
       ctx.returns_int = true;
+    } else if (op == AARCH64_OP(resulti1)) {
+      ctx.returns_int = true;
+      ctx.returns_int_pair = true;
     } else if (op == AARCH64_OP(resultf) || op == AARCH64_OP(resultd)) {
       ctx.returns_float = true;
     }

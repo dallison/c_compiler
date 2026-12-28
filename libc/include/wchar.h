@@ -18,12 +18,14 @@ typedef __WINT_TYPE__ wint_t;
 #endif
 
 #ifndef __MBSTATE_T
-typedef struct __davecc_mbstate_t {
-  unsigned int __value;
-  unsigned short __pending;
-  unsigned char __count;
-  unsigned char __expected;
-  unsigned char __has_pending;
+/* Linux/glibc aarch64 layout: 8 bytes. Callers such as libc++ allocate
+ * mbstate_t on the stack beside other objects and only reserve this size. */
+typedef struct {
+  int __count;
+  union {
+    unsigned int __wch;
+    char __wchb[4];
+  } __value;
 } mbstate_t;
 #define __MBSTATE_T
 #endif
@@ -128,6 +130,8 @@ size_t mbsrtowcs(wchar_t* restrict output, const char** restrict source,
                  size_t count, mbstate_t* restrict state);
 size_t wcsrtombs(char* restrict output, const wchar_t** restrict source,
                  size_t count, mbstate_t* restrict state);
+size_t wcsnrtombs(char* restrict output, const wchar_t** restrict source,
+                  size_t nwc, size_t count, mbstate_t* restrict state);
 #if defined(__DAVECC_DAVEOS__)
 wint_t btowc(int c);
 int wctob(wint_t c);

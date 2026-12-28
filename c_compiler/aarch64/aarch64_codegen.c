@@ -66,6 +66,7 @@ const char* AARCH64OpcodeName(int op) {
 
   // Function result registers.
   case AARCH64_OP(resulti): return "resulti";
+  case AARCH64_OP(resulti1): return "resulti1";
   case AARCH64_OP(resultf): return "resultf";
   case AARCH64_OP(resultd): return "resultd";
 
@@ -396,6 +397,7 @@ bool AARCH64GeneratesOutput(TargetInstruction* inst) {
     case AARCH64_OP(ivarreg):
     case AARCH64_OP(fvarreg):
     case AARCH64_OP(resulti):
+    case AARCH64_OP(resulti1):
     case AARCH64_OP(resultf):
     case AARCH64_OP(resultd):
       return false;
@@ -682,6 +684,7 @@ bool AARCH64IsFixedRegister(TargetInstruction* inst) {
 bool AARCH64IsResult(TargetInstruction* inst) {
   switch ((AARCH64Opcode)inst->opcode) {
      case AARCH64_OP(resulti):
+     case AARCH64_OP(resulti1):
       case AARCH64_OP(resultf):
       case AARCH64_OP(resultd):
       return true;
@@ -3274,8 +3277,10 @@ static bool GetRegAndOffset(AARCH64Generator* g, IRNode* addr_node,
       *offset = ZeroImm(g);
       return false;
     }
-    if ((addr_node->flags & kIRNrvoMarker) != 0) {
-      // NRVO variable.
+    if ((addr_node->flags & kIRNrvoMarker) != 0 &&
+        AARCH64_IS_REG_VAR(addr_node->data.ivalue)) {
+      // NRVO variable aliased to the hidden struct-return pointer.
+      // Register-returned aggregates keep the named local in a stack slot.
       int reg = addr_node->data.ivalue & ~AARCH64_REG_VAR;
       *addr = IntVariableRegister(g, reg, var->symbol);
       *offset = ZeroImm(g);
@@ -4018,6 +4023,126 @@ static TargetInstruction* LowerResult(AARCH64Generator* g, IRNode* node) {
       Emit(g, CopyInstructionSize(NewInstruction1(opcode, result), 0));
   move->dest = result_reg;
   return SetLoweredNode(node, result_reg);
+}
+
+static TargetInstruction* LoadAggregateRegister(AARCH64Generator* g,
+                                               TargetInstruction* address,
+                                               int offset, int nbytes) {
+  if (nbytes == 8) {
+    return LoadImmediateSized(g, AARCH64_OP(ldr), address, offset, kSize64Bit);
+  }
+  if (nbytes == 4) {
+    return LoadImmediateSized(g, AARCH64_OP(ldr), address, offset, kSize32Bit);
+  }
+  if (nbytes == 2) {
+    return LoadImmediateSized(g, AARCH64_OP(ldrh), address, offset, kSize32Bit);
+  }
+  if (nbytes == 1) {
+    return LoadImmediateSized(g, AARCH64_OP(ldrb), address, offset, kSize32Bit);
+  }
+  TargetInstruction* value = NULL;
+  for (int i = 0; i < nbytes; i++) {
+    TargetInstruction* byte = LoadImmediateSized(
+        g, AARCH64_OP(ldrb), address, offset + i, kSize32Bit);
+    if (i != 0) {
+      byte = Emit(g, SetInstructionSize(
+                         NewInstruction2(
+                             AARCH64_OP(lsl), byte,
+                             GetIntConstant(g, NULL, kTargetType32Bit, i * 8)),
+                         kSize64Bit));
+    }
+    if (value == NULL) {
+      value = byte;
+    } else {
+      value = Emit(g, SetInstructionSize(
+                          NewInstruction2(AARCH64_OP(orr), value, byte),
+                          kSize64Bit));
+    }
+  }
+  return value;
+}
+
+static void StoreAggregateRegister(AARCH64Generator* g,
+                                   TargetInstruction* value,
+                                   TargetInstruction* address, int offset,
+                                   int nbytes) {
+  if (nbytes == 8) {
+    StoreImmediateSized(g, AARCH64_OP(str), value, address, offset, kSize64Bit);
+    return;
+  }
+  if (nbytes == 4) {
+    StoreImmediateSized(g, AARCH64_OP(str), value, address, offset, kSize32Bit);
+    return;
+  }
+  if (nbytes == 2) {
+    StoreImmediateSized(g, AARCH64_OP(strh), value, address, offset, kSize32Bit);
+    return;
+  }
+  if (nbytes == 1) {
+    StoreImmediateSized(g, AARCH64_OP(strb), value, address, offset, kSize32Bit);
+    return;
+  }
+  for (int i = 0; i < nbytes; i++) {
+    TargetInstruction* byte = value;
+    if (i != 0) {
+      byte = Emit(g, SetInstructionSize(
+                         NewInstruction2(
+                             AARCH64_OP(lsr), value,
+                             GetIntConstant(g, NULL, kTargetType32Bit, i * 8)),
+                         kSize64Bit));
+    }
+    StoreImmediateSized(g, AARCH64_OP(strb), byte, address, offset + i,
+                        kSize32Bit);
+  }
+}
+
+static TargetInstruction* LowerAggregateResult(AARCH64Generator* g,
+                                               IRNode* node) {
+  assert(node->inputs.length == 1);
+  TargetInstruction* address = Materialize(g, node->inputs.value.p[0]);
+  int size = node->type != NULL ? node->type->size : 0;
+  if (size <= 0 && node->inputs.value.p[0] != NULL) {
+    TypeRecord* addr_type = ((IRNode*)node->inputs.value.p[0])->type;
+    if (TypeIsPointer(addr_type) && addr_type->next != NULL) {
+      size = addr_type->next->size;
+    }
+  }
+  assert(size > 0 && size <= 16);
+  int first = size > 8 ? 8 : size;
+  TargetInstruction* lo = LoadAggregateRegister(g, address, 0, first);
+  TargetInstruction* result_reg =
+      EmitSymbol(g, NewInstruction(AARCH64_OP(resulti)));
+  TargetInstruction* move =
+      Emit(g, CopyInstructionSize(NewInstruction1(AARCH64_OP(mov), lo), 0));
+  move->dest = result_reg;
+  if (size > 8) {
+    TargetInstruction* hi = LoadAggregateRegister(g, address, 8, size - 8);
+    TargetInstruction* result_hi =
+        EmitSymbol(g, NewInstruction(AARCH64_OP(resulti1)));
+    TargetInstruction* move_hi =
+        Emit(g, CopyInstructionSize(NewInstruction1(AARCH64_OP(mov), hi), 0));
+    move_hi->dest = result_hi;
+  }
+  return SetLoweredNode(node, result_reg);
+}
+
+static TargetInstruction* LowerCaptureAggregateResult(AARCH64Generator* g,
+                                                      IRNode* node) {
+  assert(node->inputs.length == 2);
+  TargetInstruction* destination = Materialize(g, node->inputs.value.p[0]);
+  TargetInstruction* call = Materialize(g, node->inputs.value.p[1]);
+  int size = node->type != NULL ? node->type->size : 0;
+  assert(size > 0 && size <= 16);
+  int first = size > 8 ? 8 : size;
+  StoreAggregateRegister(g, call, destination, 0, first);
+  TargetInstruction* last = call;
+  if (size > 8) {
+    call->flags |= AARCH64_INST_PAIR_RETURN;
+    TargetInstruction* hi = EmitSymbol(g, NewInstruction(AARCH64_OP(r1)));
+    StoreAggregateRegister(g, hi, destination, 8, size - 8);
+    last = hi;
+  }
+  return SetLoweredNode(node, last);
 }
 
 static TargetInstruction* LowerCaptureVectorResult(AARCH64Generator* g,
@@ -5977,7 +6102,8 @@ static TargetInstruction* LowerCall(AARCH64Generator* g, IRNode* node) {
   // merge slot keeps the other arm's stale value, e.g. `x || f()` yields x
   // instead of f()'s result.  bl/blr are not expressions, so SetDestOrMove
   // emits an explicit move rather than redirecting the call's x0 output.
-  if (node->dest != NULL) {
+  if (node->dest != NULL &&
+      !TypeReturnedInAArch64IntegerRegisters(node->type)) {
     TargetInstruction* dest = GetDestInstruction(g, node);
     if (dest != NULL) {
       // A floating-point result returns in d0 and must be copied with fmov;
@@ -6795,8 +6921,12 @@ static TargetInstruction* LowerIRNode(AARCH64Generator* g, Generator* gen,
     case IR_OP(resulta):
     case IR_OP(resultv):
       return LowerResult(g, node);
+    case IR_OP(resultagg):
+      return LowerAggregateResult(g, node);
     case IR_OP(capturev):
       return LowerCaptureVectorResult(g, node);
+    case IR_OP(captureagg):
+      return LowerCaptureAggregateResult(g, node);
 
     case IR_OP(vadd):
     case IR_OP(vsub):
@@ -7317,7 +7447,9 @@ static void AssignRegisterOrOffset(AARCH64Generator* g, PoolEntry* entry,
     } else {
       // Not an argument.
       // TODO: it is possible to put small structs in registers.
-      if ((entry->pooled->flags & kIRNrvoMarker) != 0) {
+      if ((entry->pooled->flags & kIRNrvoMarker) != 0 &&
+          TypeReturnedThroughHiddenPointer(
+              compiler->current_function->next)) {
         // Named RVO symbol.  This assigned the same register as the
         // structreturn.
         entry->pooled->data.ivalue = AARCH64_REG_VAR | g->struct_return_reg;

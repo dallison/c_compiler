@@ -2511,6 +2511,8 @@ static TargetInstruction* LowerIRNodeOperation(PCodeGenerator* pcode,
     case IR_OP(vectorarg):
     case IR_OP(resultv):
     case IR_OP(capturev):
+    case IR_OP(resultagg):
+    case IR_OP(captureagg):
       assert(false && "vector operation must be software-expanded before p-code lowering");
       return NULL;
 

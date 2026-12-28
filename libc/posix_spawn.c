@@ -365,7 +365,8 @@ static int do_spawn(pid_t* pid, const char* path, int use_path,
   int err = 0;
   ssize_t n;
 
-  if (pid == NULL || path == NULL || argv == NULL) {
+  /* POSIX: pid may be NULL when the caller does not need the child id. */
+  if (path == NULL || argv == NULL) {
     return EINVAL;
   }
   if (pipe2(pfd, O_CLOEXEC) != 0) {
@@ -412,7 +413,9 @@ static int do_spawn(pid_t* pid, const char* path, int use_path,
     return err != 0 ? err : EIO;
   }
   /* EOF: child closed the pipe after successful exec. */
-  *pid = child;
+  if (pid != NULL) {
+    *pid = child;
+  }
   return 0;
 }
 

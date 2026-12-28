@@ -103,6 +103,7 @@ static bool IsMeta(void* ctx, TargetInstruction* inst) {
     case AARCH64_OP(oplsl):
     case AARCH64_OP(zr):
     case AARCH64_OP(resulti):
+    case AARCH64_OP(resulti1):
     case AARCH64_OP(resultf):
     case AARCH64_OP(resultd):
     case AARCH64_OP(r0):

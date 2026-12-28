@@ -25,6 +25,10 @@ struct pollfd {
 typedef unsigned int nfds_t;
 
 int poll(struct pollfd* fds, nfds_t nfds, int timeout);
+struct timespec;
+struct __sigset_t;
+int ppoll(struct pollfd* fds, nfds_t nfds, const struct timespec* timeout,
+          const void* sigmask);
 
 #ifdef __cplusplus
 }

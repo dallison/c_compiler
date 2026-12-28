@@ -1552,6 +1552,53 @@ int pthread_attr_setscope(pthread_attr_t* attr, int scope) {
   return 0;
 }
 
+int pthread_attr_setinheritsched(pthread_attr_t* attr, int inheritsched) {
+  if (!PthreadAttrLive(attr)) return EINVAL;
+  if (inheritsched != 0 && inheritsched != 1) return EINVAL;
+  return 0;
+}
+
+int pthread_attr_setschedpolicy(pthread_attr_t* attr, int policy) {
+  if (!PthreadAttrLive(attr)) return EINVAL;
+  if (policy != SCHED_OTHER && policy != SCHED_FIFO && policy != SCHED_RR) {
+    return EINVAL;
+  }
+  return 0;
+}
+
+int pthread_getaffinity_np(pthread_t thread, size_t cpusetsize,
+                           cpu_set_t* mask) {
+  (void)thread;
+  if (mask == NULL || cpusetsize == 0) return EINVAL;
+  if (sched_getaffinity(0, cpusetsize, mask) != 0) {
+    return errno;
+  }
+  return 0;
+}
+
+int pthread_mutexattr_setprotocol(pthread_mutexattr_t* attr, int protocol) {
+  if (attr == NULL) return EINVAL;
+  if (protocol != 0 && protocol != 1 && protocol != 2) return EINVAL;
+  return 0;
+}
+
+int pthread_rwlockattr_init(pthread_rwlockattr_t* attr) {
+  if (attr == NULL) return EINVAL;
+  attr->dummy = 0;
+  return 0;
+}
+
+int pthread_rwlockattr_destroy(pthread_rwlockattr_t* attr) {
+  if (attr == NULL) return EINVAL;
+  return 0;
+}
+
+int pthread_rwlockattr_setkind_np(pthread_rwlockattr_t* attr, int pref) {
+  if (attr == NULL) return EINVAL;
+  attr->dummy = pref;
+  return 0;
+}
+
 int pthread_attr_getscope(const pthread_attr_t* attr, int* scope) {
   if (!PthreadAttrLive(attr) || scope == NULL) return EINVAL;
   *scope = attr->scope;
@@ -2603,6 +2650,47 @@ int pthread_cond_timedwait(pthread_cond_t* cond, pthread_mutex_t* mutex,
     return ETIMEDOUT;
   }
   if (waited == thrd_error) return EINVAL;
+  return 0;
+}
+
+int pthread_cond_clockwait(pthread_cond_t* cond, pthread_mutex_t* mutex,
+                           clockid_t clock, const struct timespec* deadline) {
+  if (cond == NULL) return EINVAL;
+  int saved = cond->clock;
+  cond->clock = clock;
+  int rc = pthread_cond_timedwait(cond, mutex, deadline);
+  cond->clock = saved;
+  return rc;
+}
+
+int pthread_setname_np(pthread_t thread, const char* name) {
+  if (name == NULL) return EINVAL;
+  size_t n = 0;
+  while (name[n] != '\0') n++;
+  if (n > 15) return ERANGE;
+#if defined(__DAVECC_DAVEOS__)
+  if (thread == 0 || thread == pthread_self()) {
+    long rc = syscall(SYS_prctl, 15, (long)name, 0, 0, 0);
+    return rc < 0 ? (int)-rc : 0;
+  }
+  return 0;
+#else
+  (void)thread;
+  return 0;
+#endif
+}
+
+int pthread_getname_np(pthread_t thread, char* name, size_t len) {
+  if (name == NULL || len < 16) return ERANGE;
+#if defined(__DAVECC_DAVEOS__)
+  if (thread == 0 || thread == pthread_self()) {
+    long rc = syscall(SYS_prctl, 16, (long)name, 0, 0, 0);
+    if (rc < 0) return (int)-rc;
+    return 0;
+  }
+#endif
+  (void)thread;
+  name[0] = '\0';
   return 0;
 }
 

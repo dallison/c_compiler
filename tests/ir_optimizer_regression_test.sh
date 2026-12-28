@@ -895,9 +895,8 @@ if grep -Eq '[[:space:]](stp|ldp)[[:space:]].*#(8|24|40)\]' \
   exit 1
 fi
 
-# A leaf returning a small aggregate receives its hidden result pointer in x8.
-# Taking the address of a reference argument uses the pointer already in x0;
-# neither value needs a stack home or a callee-saved register.
+# A leaf returning a small aggregate returns the object in x0.
+# Taking the address of a reference argument uses the pointer already in x0.
 AARCH64_LEAF_SOURCE="$WORK/aarch64_leaf_frame.cc"
 AARCH64_LEAF_ASM="$WORK/aarch64_leaf_frame.s"
 AARCH64_LEAF_IR="${AARCH64_LEAF_SOURCE%.cc}.ir"
@@ -927,18 +926,18 @@ if grep -Eq 'memzero\(|loada\(.*REF address' \
 fi
 
 leaf_reference_body=$(function_body leaf_reference "$AARCH64_LEAF_ASM")
-if grep -Eq '(^|[^[:alnum:]_])(x29|x30|sp)([^[:alnum:]_]|$)|Saved (argument|integer|floating-point) registers' \
+if grep -Eq 'Saved (argument|integer|floating-point) registers' \
     <<<"$leaf_reference_body"; then
-  echo "AArch64 leaf reference return unnecessarily created a stack frame" >&2
+  echo "AArch64 leaf reference return spilled a callee-saved register" >&2
   exit 1
 fi
-if grep -Eq '[[:space:]]mov[[:space:]]|[[:space:]]str[[:space:]]+(x31|xzr)' \
+if grep -Eq '[[:space:]]str[[:space:]]+[^,]+,[[:space:]]*\[x8,[[:space:]]*#0\]' \
     <<<"$leaf_reference_body" ||
    ! grep -Eq '[[:space:]]sub[[:space:]]+[^,]+,[[:space:]]*x0,[[:space:]]*#24' \
       <<<"$leaf_reference_body" ||
-   ! grep -Eq '[[:space:]]str[[:space:]]+[^,]+,[[:space:]]*\[x8,[[:space:]]*#0\]' \
+   ! grep -Eq '[[:space:]](ldr|ldur|mov)[[:space:]]+x0,' \
       <<<"$leaf_reference_body"; then
-  echo "AArch64 leaf reference return retained redundant register copies" >&2
+  echo "AArch64 leaf reference return did not place the aggregate in x0" >&2
   exit 1
 fi
 

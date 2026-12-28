@@ -23,6 +23,7 @@
 #include <stdio.h>
 #undef fileno
 #include <stdlib.h>
+#include <davecc/malloc_internal.h>
 #include <string.h>
 #include <setjmp.h>
 #include <signal.h>
@@ -1269,10 +1270,10 @@ ssize_t __read_chk(int fd, void* buf, size_t nbytes, size_t buflen) {
 cpu_set_t* __sched_cpualloc(size_t count) {
   size_t bytes = (count + 7) / 8;
   if (bytes < sizeof(cpu_set_t)) bytes = sizeof(cpu_set_t);
-  return (cpu_set_t*)calloc(1, bytes);
+  return (cpu_set_t*)__libc_calloc(1, bytes);
 }
 
-void __sched_cpufree(cpu_set_t* set) { free(set); }
+void __sched_cpufree(cpu_set_t* set) { __libc_free(set); }
 
 int __sched_cpucount(size_t setsize, const cpu_set_t* setp) {
   int count = 0;
@@ -1298,9 +1299,7 @@ int setregid(gid_t rgid, gid_t egid) {
 
 char* __xpg_basename(char* path) { return basename(path); }
 
-int __xpg_strerror_r(int errnum, char* buf, size_t buflen) {
-  return strerror_r(errnum, buf, buflen);
-}
+/* __xpg_strerror_r lives in strerror.c with the XSI ABI. */
 
 int lckpwdf(void) { return 0; }
 int ulckpwdf(void) { return 0; }
@@ -1349,9 +1348,10 @@ int setdomainname(const char* name, size_t len) {
   return 0;
 }
 
+extern __thread int __h_errno;
+
 int* __h_errno_location(void) {
-  static int h_errno_value;
-  return &h_errno_value;
+  return &__h_errno;
 }
 
 int personality(unsigned long persona) {
@@ -1575,6 +1575,38 @@ int iswspace_l(wint_t c, locale_t loc) {
 int iswprint_l(wint_t c, locale_t loc) {
   (void)loc;
   return iswprint(c);
+}
+int iswblank_l(wint_t c, locale_t loc) {
+  (void)loc;
+  return iswblank(c);
+}
+int iswcntrl_l(wint_t c, locale_t loc) {
+  (void)loc;
+  return iswcntrl(c);
+}
+int iswdigit_l(wint_t c, locale_t loc) {
+  (void)loc;
+  return iswdigit(c);
+}
+int iswlower_l(wint_t c, locale_t loc) {
+  (void)loc;
+  return iswlower(c);
+}
+int iswpunct_l(wint_t c, locale_t loc) {
+  (void)loc;
+  return iswpunct(c);
+}
+int iswupper_l(wint_t c, locale_t loc) {
+  (void)loc;
+  return iswupper(c);
+}
+int iswxdigit_l(wint_t c, locale_t loc) {
+  (void)loc;
+  return iswxdigit(c);
+}
+int iswgraph_l(wint_t c, locale_t loc) {
+  (void)loc;
+  return iswgraph(c);
 }
 
 size_t __mbrlen(const char* string, size_t count, mbstate_t* state) {

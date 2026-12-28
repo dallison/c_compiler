@@ -497,8 +497,15 @@ static int ForbiddenKeys(TargetInstruction* inst, int* keys, int max_keys) {
 }
 
 static bool EarlyClobber(TargetInstruction* inst) {
-  (void)inst;
-  return false;
+  switch ((X86Opcode)inst->opcode) {
+    case X86_OP(atomic_fetch_add_sub):
+    case X86_OP(atomic_exchange):
+      // xadd/xchg overwrite the value register with the old memory word
+      // while the address operand is still needed.
+      return true;
+    default:
+      return false;
+  }
 }
 
 // The copy is in the class of the register it writes.  Both moves print as

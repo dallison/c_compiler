@@ -37,6 +37,18 @@ int poll(struct pollfd* fds, nfds_t nfds, int timeout) {
 #endif
   return (int)r;
 }
+
+int ppoll(struct pollfd* fds, nfds_t nfds, const struct timespec* timeout,
+          const void* sigmask) {
+  long r = syscall(__DAVECC_SYS_PPOLL, fds, nfds, timeout, sigmask, 8);
+#if defined(__DAVECC_DAVEOS__)
+  if (r < 0) {
+    errno = (int)-r;
+    return -1;
+  }
+#endif
+  return (int)r;
+}
 #else
 int poll(struct pollfd* fds, nfds_t nfds, int timeout) {
   return (int)syscall(SYS_POLL, fds, nfds, timeout);

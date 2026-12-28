@@ -2377,7 +2377,66 @@ void GeneratorRestoreObjectAddressParameters(Vector* saved) {
   VectorDestruct(saved);
 }
 
+static bool TypeIsAArch64HomogeneousFloatAggregate(TypeRecord* type) {
+  if (type == NULL || !TypeIsStructOrUnion(type) ||
+      type->info.struct_info == NULL) {
+    return false;
+  }
+  TypeRecord* element = NULL;
+  int count = 0;
+  Vector* members = &type->info.struct_info->members;
+  for (size_t i = 0; i < members->length; i++) {
+    StructMember* member = members->value.p[i];
+    if (member == NULL || member->symbol == NULL ||
+        member->symbol->type == NULL || member->is_static ||
+        member->is_member_function) {
+      continue;
+    }
+    TypeRecord* member_type = member->symbol->type;
+    if (!TypeUsesFloat32Representation(member_type) &&
+        !TypeUsesFloat64Representation(member_type)) {
+      return false;
+    }
+    if (element == NULL) {
+      element = member_type;
+    } else if (element->size != member_type->size ||
+               TypeUsesFloat32Representation(element) !=
+                   TypeUsesFloat32Representation(member_type)) {
+      return false;
+    }
+    count++;
+  }
+  return element != NULL && count >= 1 && count <= 4 &&
+         type->size == (size_t)count * (size_t)element->size;
+}
+
+bool TypeReturnedInAArch64IntegerRegisters(TypeRecord* type) {
+  if (type == NULL || compiler->target == NULL ||
+      !StringEqual(&compiler->target->name, "aarch64")) {
+    return false;
+  }
+  TypeRecordCalculateSize(type);
+  if (type->size <= 0 || type->size > 16) {
+    return false;
+  }
+  if (!TypeIsStructOrUnion(type) && !TypeIsMemberPointerAggregate(type)) {
+    return false;
+  }
+  if (TypeIsAArch64HomogeneousFloatAggregate(type)) {
+    return false;
+  }
+  if (CompilerIsCXX() && TypeIsStructOrUnion(type) &&
+      (!CXXTypeSpecialMemberIsTrivial(type, kCXXSpecialMemberDestructor) ||
+       !CXXTypeIsTriviallyCopyable(type))) {
+    return false;
+  }
+  return true;
+}
+
 bool TypeReturnedThroughHiddenPointer(TypeRecord* type) {
+  if (TypeReturnedInAArch64IntegerRegisters(type)) {
+    return false;
+  }
   return TypeIsStructOrUnion(type) ||
          TypeUsesLongDoubleRepresentation(type) ||
          TypeIsInt128(type) ||

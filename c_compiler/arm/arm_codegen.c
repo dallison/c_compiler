@@ -5889,6 +5889,8 @@ static TargetInstruction* LowerIRNode(ARMGenerator* g, Generator* gen,
     case IR_OP(vectorarg):
     case IR_OP(resultv):
     case IR_OP(capturev):
+    case IR_OP(resultagg):
+    case IR_OP(captureagg):
       assert(false && "vector operation must be software-expanded before ARM lowering");
       return NULL;
 

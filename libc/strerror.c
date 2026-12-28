@@ -360,7 +360,9 @@ char* strerror(int errnum) {
 }
 
 #if !defined(__DAVECC_NATIVE_DARWIN__)
-int strerror_r(int errnum, char* buf, size_t buflen) {
+/* XSI strerror_r: used by __xpg_strerror_r and by DaveCC programs that
+ * still compile against the historical int prototype. */
+int __xpg_strerror_r(int errnum, char* buf, size_t buflen) {
   if (buf == NULL || buflen == 0) {
     return ERANGE;
   }
@@ -373,5 +375,21 @@ int strerror_r(int errnum, char* buf, size_t buflen) {
   }
   memcpy(buf, message, length + 1);
   return 0;
+}
+
+/* GNU strerror_r: Linux binaries, including Chromium, expect a char*. */
+char* strerror_r(int errnum, char* buf, size_t buflen) {
+  const char* message = strerror(errnum);
+  if (buf == NULL || buflen == 0) {
+    return (char*)message;
+  }
+  size_t length = strlen(message);
+  if (length >= buflen) {
+    memcpy(buf, message, buflen - 1);
+    buf[buflen - 1] = '\0';
+    return buf;
+  }
+  memcpy(buf, message, length + 1);
+  return buf;
 }
 #endif

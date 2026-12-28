@@ -31,8 +31,40 @@
 #include <ttyent.h>
 #include <unistd.h>
 #include <utmpx.h>
+#include <poll.h>
+#include <pthread.h>
+#include <resolv.h>
+#include <wchar.h>
+#include <sys/socket.h>
+#include <locale.h>
+#include <langinfo.h>
+#include <wctype.h>
+#include <sys/auxv.h>
+#include <sched.h>
+#include <link.h>
+#include <elf.h>
+#include <dlfcn.h>
+#include <limits.h>
+#include <linux/limits.h>
+#include <davecc_daveos_syscalls.h>
+
+void* rawmemchr(const void* s, int c);
+int strncasecmp(const char* a, const char* b, size_t n);
+int strcoll_l(const char* a, const char* b, locale_t loc);
+size_t strxfrm_l(char* dest, const char* src, size_t n, locale_t loc);
+double strtod_l(const char* nptr, char** endptr, locale_t loc);
+float strtof_l(const char* nptr, char** endptr, locale_t loc);
+size_t strftime_l(char* s, size_t max, const char* format, const struct tm* tm,
+                  locale_t loc);
+char* nl_langinfo_l(nl_item item, locale_t loc);
+int wcscoll_l(const wchar_t* a, const wchar_t* b, locale_t loc);
+size_t wcsxfrm_l(wchar_t* dest, const wchar_t* src, size_t n, locale_t loc);
+wint_t towlower_l(wint_t c, locale_t loc);
+wint_t towupper_l(wint_t c, locale_t loc);
 
 extern int* __davecc_errno_location(void);
+extern __thread int __h_errno;
+extern struct __res_state _res;
 extern FILE* __last_file;
 extern char* tzname[];
 extern long timezone;
@@ -593,6 +625,7 @@ in_addr_t inet_addr(const char* text) {
 struct hostent* gethostbyname2(const char* name, int family) {
   if (family != AF_INET) {
     h_errno = HOST_NOT_FOUND;
+    __h_errno = HOST_NOT_FOUND;
     return NULL;
   }
   return gethostbyname(name);
@@ -967,4 +1000,884 @@ FILE* fopencookie(void* cookie, const char* mode, cookie_io_functions_t funcs) {
   }
   __last_file = fp;
   return fp;
+}
+
+void* __libc_stack_end = NULL;
+
+const char* gnu_get_libc_version(void) { return "2.36"; }
+
+long __sysconf(int name) { return sysconf(name); }
+
+int fallocate64(int fd, int mode, off_t offset, off_t len) {
+  return fallocate(fd, mode, offset, len);
+}
+
+int rand_r(unsigned int* seed) {
+  if (seed == NULL) {
+    errno = EINVAL;
+    return 0;
+  }
+  *seed = *seed * 1103515245u + 12345u;
+  return (int)((*seed / 65536u) % 32768u);
+}
+
+int gettid(void) { return (int)syscall(SYS_gettid); }
+
+int __res_ninit(res_state statp) {
+  (void)statp;
+  return res_init();
+}
+
+void __res_nclose(res_state statp) {
+  (void)statp;
+  res_close();
+}
+
+struct __res_state* __res_state(void) { return &_res; }
+
+struct mmsghdr {
+  struct msghdr msg_hdr;
+  unsigned int msg_len;
+};
+
+int recvmmsg(int sockfd, struct mmsghdr* msgvec, unsigned int vlen, int flags,
+             struct timespec* timeout) {
+  (void)timeout;
+  if (msgvec == NULL) {
+    errno = EFAULT;
+    return -1;
+  }
+  unsigned int i = 0;
+  for (; i < vlen; i++) {
+    ssize_t n = recvmsg(sockfd, &msgvec[i].msg_hdr, flags);
+    if (n < 0) {
+      return i == 0 ? -1 : (int)i;
+    }
+    msgvec[i].msg_len = (unsigned int)n;
+    flags |= MSG_DONTWAIT;
+  }
+  return (int)i;
+}
+
+typedef void (*AtForkFn)(void);
+static AtForkFn g_atfork_prepare[32];
+static AtForkFn g_atfork_parent[32];
+static AtForkFn g_atfork_child[32];
+static int g_atfork_count;
+
+int __register_atfork(void (*prepare)(void), void (*parent)(void),
+                      void (*child)(void), void* dso) {
+  (void)dso;
+  if (g_atfork_count >= 32) {
+    return ENOMEM;
+  }
+  g_atfork_prepare[g_atfork_count] = prepare;
+  g_atfork_parent[g_atfork_count] = parent;
+  g_atfork_child[g_atfork_count] = child;
+  g_atfork_count++;
+  return 0;
+}
+
+typedef struct ThreadDtor {
+  void (*fn)(void*);
+  void* arg;
+  struct ThreadDtor* next;
+} ThreadDtor;
+
+static pthread_key_t g_thread_dtor_key;
+static int g_thread_dtor_ready;
+
+static void RunThreadDtors(void* value) {
+  ThreadDtor* cur = (ThreadDtor*)value;
+  while (cur != NULL) {
+    ThreadDtor* next = cur->next;
+    if (cur->fn != NULL) {
+      cur->fn(cur->arg);
+    }
+    free(cur);
+    cur = next;
+  }
+}
+
+int __cxa_thread_atexit_impl(void (*fn)(void*), void* arg, void* dso) {
+  (void)dso;
+  if (!g_thread_dtor_ready) {
+    if (pthread_key_create(&g_thread_dtor_key, RunThreadDtors) != 0) {
+      return -1;
+    }
+    g_thread_dtor_ready = 1;
+  }
+  ThreadDtor* node = (ThreadDtor*)malloc(sizeof(ThreadDtor));
+  if (node == NULL) {
+    return -1;
+  }
+  node->fn = fn;
+  node->arg = arg;
+  node->next = (ThreadDtor*)pthread_getspecific(g_thread_dtor_key);
+  return pthread_setspecific(g_thread_dtor_key, node);
+}
+
+unsigned long __getauxval(unsigned long type) { return getauxval(type); }
+
+int __xstat(int ver, const char* path, struct stat* buf) {
+  (void)ver;
+  return stat(path, buf);
+}
+
+int __open64_2(const char* path, int flags) { return open(path, flags); }
+
+int __openat64_2(int dirfd, const char* path, int flags) {
+  return openat(dirfd, path, flags);
+}
+
+int __poll_chk(struct pollfd* fds, nfds_t nfds, int timeout, size_t fdslen) {
+  if (nfds > 0 && fdslen < (size_t)nfds * sizeof(struct pollfd)) {
+    errno = EINVAL;
+    return -1;
+  }
+  return poll(fds, nfds, timeout);
+}
+
+int __vsprintf_chk(char* s, int flag, size_t slen, const char* format,
+                   va_list ap) {
+  (void)flag;
+  if (s == NULL || format == NULL) {
+    errno = EINVAL;
+    return -1;
+  }
+  if (slen == 0) {
+    errno = ERANGE;
+    return -1;
+  }
+  return vsnprintf(s, slen, format, ap);
+}
+
+void* __rawmemchr(const void* s, int c) { return rawmemchr(s, c); }
+
+struct tm* __gmtime_r(const time_t* timep, struct tm* result) {
+  return gmtime_r(timep, result);
+}
+
+locale_t __newlocale(int category_mask, const char* locale, locale_t base) {
+  return newlocale(category_mask, locale, base);
+}
+
+locale_t __duplocale(locale_t locobj) { return duplocale(locobj); }
+
+void __freelocale(locale_t locobj) { freelocale(locobj); }
+
+locale_t __uselocale(locale_t newloc) { return uselocale(newloc); }
+
+int __strcoll_l(const char* a, const char* b, locale_t loc) {
+  return strcoll_l(a, b, loc);
+}
+
+size_t __strxfrm_l(char* dest, const char* src, size_t n, locale_t loc) {
+  return strxfrm_l(dest, src, n, loc);
+}
+
+double __strtod_l(const char* nptr, char** endptr, locale_t loc) {
+  return strtod_l(nptr, endptr, loc);
+}
+
+float __strtof_l(const char* nptr, char** endptr, locale_t loc) {
+  return strtof_l(nptr, endptr, loc);
+}
+
+size_t __strftime_l(char* s, size_t max, const char* format, const struct tm* tm,
+                    locale_t loc) {
+  return strftime_l(s, max, format, tm, loc);
+}
+
+char* __nl_langinfo_l(nl_item item, locale_t loc) {
+  return nl_langinfo_l(item, loc);
+}
+
+int __wcscoll_l(const wchar_t* a, const wchar_t* b, locale_t loc) {
+  return wcscoll_l(a, b, loc);
+}
+
+size_t __wcsxfrm_l(wchar_t* dest, const wchar_t* src, size_t n, locale_t loc) {
+  return wcsxfrm_l(dest, src, n, loc);
+}
+
+size_t __wcsftime_l(wchar_t* s, size_t max, const wchar_t* format,
+                    const struct tm* tm, locale_t loc) {
+  (void)loc;
+  return wcsftime(s, max, format, tm);
+}
+
+wint_t __towlower_l(wint_t c, locale_t loc) { return towlower_l(c, loc); }
+
+wint_t __towupper_l(wint_t c, locale_t loc) { return towupper_l(c, loc); }
+
+wctype_t __wctype_l(const char* property, locale_t loc) {
+  (void)loc;
+  return wctype(property);
+}
+
+int __iswctype_l(wint_t c, wctype_t desc, locale_t loc) {
+  (void)loc;
+  return iswctype(c, desc);
+}
+
+char* strerror_l(int errnum, locale_t loc) {
+  (void)loc;
+  return strerror(errnum);
+}
+
+int __res_init(void) { return res_init(); }
+
+int res_nquery(res_state statp, const char* dname, int class_, int type,
+               unsigned char* answer, int anslen) {
+  (void)statp;
+  return res_query(dname, class_, type, answer, anslen);
+}
+
+int res_nsearch(res_state statp, const char* dname, int class_, int type,
+                unsigned char* answer, int anslen) {
+  (void)statp;
+  return res_search(dname, class_, type, answer, anslen);
+}
+
+int __libc_dn_expand(const unsigned char* msg, const unsigned char* eomorig,
+                     const unsigned char* comp_dn, char* exp_dn, int length) {
+  return dn_expand(msg, eomorig, comp_dn, exp_dn, length);
+}
+
+int ns_name_uncompress(const unsigned char* msg, const unsigned char* eom,
+                       const unsigned char* src, char* dst, size_t dstsiz) {
+  return dn_expand(msg, eom, src, dst, (int)dstsiz);
+}
+
+int __libc_ns_makecanon(const char* src, char* dst, size_t dstsize) {
+  size_t n;
+  if (src == NULL || dst == NULL || dstsize == 0) {
+    errno = EINVAL;
+    return -1;
+  }
+  n = strlen(src);
+  if (n + 2 > dstsize) {
+    errno = EMSGSIZE;
+    return -1;
+  }
+  memcpy(dst, src, n);
+  if (n == 0 || dst[n - 1] != '.') {
+    dst[n++] = '.';
+  }
+  dst[n] = '\0';
+  return 0;
+}
+
+int __libc_ns_samename(const char* a, const char* b) {
+  size_t na;
+  size_t nb;
+  if (a == NULL || b == NULL) {
+    return 0;
+  }
+  na = strlen(a);
+  nb = strlen(b);
+  if (na > 0 && a[na - 1] == '.') {
+    na--;
+  }
+  if (nb > 0 && b[nb - 1] == '.') {
+    nb--;
+  }
+  if (na != nb) {
+    return 0;
+  }
+  return strncasecmp(a, b, na) == 0;
+}
+
+int res_hnok(const char* name) {
+  if (name == NULL || name[0] == '\0') {
+    return 0;
+  }
+  for (; *name != '\0'; name++) {
+    unsigned char c = (unsigned char)*name;
+    if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+          (c >= '0' && c <= '9') || c == '-' || c == '.' || c == '_')) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+int res_dnok(const char* name) { return res_hnok(name) || (name != NULL && name[0] == '\0'); }
+
+int __libc_res_nameinquery(const char* name, int type, int class_,
+                           const unsigned char* buf, const unsigned char* eom) {
+  (void)name;
+  (void)type;
+  (void)class_;
+  (void)buf;
+  (void)eom;
+  return 0;
+}
+
+int __libc_res_queriesmatch(const unsigned char* buf1, const unsigned char* eom1,
+                            const unsigned char* buf2,
+                            const unsigned char* eom2) {
+  (void)buf1;
+  (void)eom1;
+  (void)buf2;
+  (void)eom2;
+  return 0;
+}
+
+const char* inet_nsap_ntoa(int len, const unsigned char* binary, char* ascii) {
+  static char buf[64];
+  char* out = ascii != NULL ? ascii : buf;
+  int i;
+  if (binary == NULL || len <= 0) {
+    out[0] = '\0';
+    return out;
+  }
+  if (len > 20) {
+    len = 20;
+  }
+  out[0] = '0';
+  out[1] = 'x';
+  for (i = 0; i < len; i++) {
+    static const char hex[] = "0123456789abcdef";
+    out[2 + i * 2] = hex[binary[i] >> 4];
+    out[3 + i * 2] = hex[binary[i] & 0xf];
+  }
+  out[2 + len * 2] = '\0';
+  return out;
+}
+
+__thread struct __res_state* __resp;
+int __libc_single_threaded = 0;
+
+static void EnsureResp(void) {
+  if (__resp == NULL) {
+    __resp = &_res;
+  }
+}
+
+struct DaveccResolvContext {
+  struct __res_state* resp;
+};
+
+static __thread struct DaveccResolvContext g_resolv_ctx;
+
+void* __resolv_context_get(void) {
+  EnsureResp();
+  if ((_res.options & RES_INIT) == 0) {
+    res_init();
+  }
+  g_resolv_ctx.resp = __resp;
+  return &g_resolv_ctx;
+}
+
+void* __resolv_context_get_override(struct __res_state* statp) {
+  EnsureResp();
+  g_resolv_ctx.resp = statp != NULL ? statp : __resp;
+  return &g_resolv_ctx;
+}
+
+void __resolv_context_put(void* ctx) { (void)ctx; }
+
+void __res_iclose(res_state statp, int free_addr) {
+  (void)statp;
+  (void)free_addr;
+  res_close();
+}
+
+const struct sockaddr* __res_get_nsaddr(void* ctx, unsigned int n) {
+  struct DaveccResolvContext* c = (struct DaveccResolvContext*)ctx;
+  struct __res_state* st = c != NULL && c->resp != NULL ? c->resp : &_res;
+  if (n >= (unsigned int)st->nscount) {
+    return NULL;
+  }
+  return (const struct sockaddr*)&st->nsaddr_list[n];
+}
+
+int __res_context_query(void* ctx, const char* dname, int class_, int type,
+                        unsigned char* answer, int anslen) {
+  (void)ctx;
+  return res_query(dname, class_, type, answer, anslen);
+}
+
+int __res_context_search(void* ctx, const char* dname, int class_, int type,
+                         unsigned char* answer, int anslen) {
+  (void)ctx;
+  return res_search(dname, class_, type, answer, anslen);
+}
+
+const char* __res_context_hostalias(void* ctx, const char* name, char* dst,
+                                    size_t siz) {
+  (void)ctx;
+  (void)name;
+  (void)dst;
+  (void)siz;
+  return NULL;
+}
+
+static int CopyHostent(struct hostent* src, struct hostent* ret, char* buf,
+                       size_t buflen, struct hostent** result, int* h_errnop) {
+  size_t need;
+  size_t nlen;
+  char* p;
+  if (result != NULL) {
+    *result = NULL;
+  }
+  if (src == NULL) {
+    if (h_errnop != NULL) {
+      *h_errnop = h_errno != 0 ? h_errno : HOST_NOT_FOUND;
+    }
+    return HOST_NOT_FOUND;
+  }
+  nlen = strlen(src->h_name) + 1;
+  need = nlen + sizeof(char*) * 2 + (size_t)src->h_length + sizeof(char*);
+  if (buf == NULL || buflen < need) {
+    if (h_errnop != NULL) {
+      *h_errnop = TRY_AGAIN;
+    }
+    return ERANGE;
+  }
+  p = buf;
+  memcpy(p, src->h_name, nlen);
+  ret->h_name = p;
+  p += nlen;
+  p = (char*)(((uintptr_t)p + sizeof(char*) - 1) & ~(sizeof(char*) - 1));
+  ret->h_aliases = (char**)p;
+  ret->h_aliases[0] = NULL;
+  p += sizeof(char*);
+  memcpy(p, src->h_addr_list[0], (size_t)src->h_length);
+  ret->h_addr_list = (char**)(p + src->h_length);
+  ret->h_addr_list[0] = p;
+  ret->h_addr_list[1] = NULL;
+  ret->h_addrtype = src->h_addrtype;
+  ret->h_length = src->h_length;
+  if (result != NULL) {
+    *result = ret;
+  }
+  if (h_errnop != NULL) {
+    *h_errnop = 0;
+  }
+  return 0;
+}
+
+int gethostbyname_r(const char* name, struct hostent* ret, char* buf,
+                    size_t buflen, struct hostent** result, int* h_errnop) {
+  return CopyHostent(gethostbyname(name), ret, buf, buflen, result, h_errnop);
+}
+
+int gethostbyname2_r(const char* name, int family, struct hostent* ret,
+                     char* buf, size_t buflen, struct hostent** result,
+                     int* h_errnop) {
+  return CopyHostent(gethostbyname2(name, family), ret, buf, buflen, result,
+                     h_errnop);
+}
+
+int gethostbyaddr_r(const void* addr, socklen_t len, int type,
+                    struct hostent* ret, char* buf, size_t buflen,
+                    struct hostent** result, int* h_errnop) {
+  return CopyHostent(gethostbyaddr(addr, len, type), ret, buf, buflen, result,
+                     h_errnop);
+}
+
+static int CopyProto(struct protoent* src, struct protoent* ret, char* buf,
+                     size_t buflen, struct protoent** result) {
+  size_t nlen;
+  char* p;
+  if (result != NULL) {
+    *result = NULL;
+  }
+  if (src == NULL) {
+    return ENOENT;
+  }
+  nlen = strlen(src->p_name) + 1;
+  if (buf == NULL || buflen < nlen + sizeof(char*)) {
+    return ERANGE;
+  }
+  p = buf;
+  memcpy(p, src->p_name, nlen);
+  ret->p_name = p;
+  p += nlen;
+  p = (char*)(((uintptr_t)p + sizeof(char*) - 1) & ~(sizeof(char*) - 1));
+  ret->p_aliases = (char**)p;
+  ret->p_aliases[0] = NULL;
+  ret->p_proto = src->p_proto;
+  if (result != NULL) {
+    *result = ret;
+  }
+  return 0;
+}
+
+int getprotobyname_r(const char* name, struct protoent* ret, char* buf,
+                     size_t buflen, struct protoent** result) {
+  return CopyProto(getprotobyname(name), ret, buf, buflen, result);
+}
+
+int getprotobynumber_r(int proto, struct protoent* ret, char* buf, size_t buflen,
+                       struct protoent** result) {
+  return CopyProto(getprotobynumber(proto), ret, buf, buflen, result);
+}
+
+int sendmmsg(int sockfd, struct mmsghdr* msgvec, unsigned int vlen, int flags) {
+  unsigned int i = 0;
+  if (msgvec == NULL) {
+    errno = EFAULT;
+    return -1;
+  }
+  for (; i < vlen; i++) {
+    ssize_t n = sendmsg(sockfd, &msgvec[i].msg_hdr, flags);
+    if (n < 0) {
+      return i == 0 ? -1 : (int)i;
+    }
+    msgvec[i].msg_len = (unsigned int)n;
+  }
+  return (int)i;
+}
+
+int close_range(unsigned int first, unsigned int last, int flags) {
+  unsigned int fd;
+  (void)flags;
+  if (first > last) {
+    errno = EINVAL;
+    return -1;
+  }
+  if (last > 1048576u) {
+    last = 1048576u;
+  }
+  for (fd = first; fd <= last; fd++) {
+    close((int)fd);
+  }
+  return 0;
+}
+
+int clearenv(void) {
+  if (environ != NULL) {
+    environ[0] = NULL;
+  }
+  return 0;
+}
+
+char* get_current_dir_name(void) {
+  char* buf = (char*)malloc(PATH_MAX);
+  if (buf == NULL) {
+    return NULL;
+  }
+  if (getcwd(buf, PATH_MAX) == NULL) {
+    free(buf);
+    return NULL;
+  }
+  return buf;
+}
+
+size_t malloc_usable_size(void* ptr) {
+  (void)ptr;
+  return 0;
+}
+
+int name_to_handle_at(int dirfd, const char* path, void* handle, int* mount_id,
+                      int flags) {
+  (void)dirfd;
+  (void)path;
+  (void)handle;
+  (void)mount_id;
+  (void)flags;
+  errno = ENOSYS;
+  return -1;
+}
+
+int parse_printf_format(const char* fmt, size_t n, int* argtypes) {
+  (void)fmt;
+  (void)n;
+  (void)argtypes;
+  return 0;
+}
+
+int sigisemptyset(const sigset_t* set) {
+  int sig;
+  if (set == NULL) {
+    errno = EINVAL;
+    return -1;
+  }
+  for (sig = 1; sig < 64; sig++) {
+    if (sigismember(set, sig) == 1) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+int __fsetlocking(FILE* fp, int type) {
+  (void)fp;
+  (void)type;
+  return 0;
+}
+
+char* bind_textdomain_codeset(const char* domainname, const char* codeset) {
+  (void)domainname;
+  return (char*)(codeset != NULL ? codeset : "UTF-8");
+}
+
+int backtrace(void** buffer, int size) {
+  (void)buffer;
+  (void)size;
+  return 0;
+}
+
+char** backtrace_symbols(void* const* buffer, int size) {
+  (void)buffer;
+  (void)size;
+  return NULL;
+}
+
+int _dl_find_object(void* address, void* result) {
+  struct {
+    unsigned long long dlfo_flags;
+    void* dlfo_map_start;
+    void* dlfo_map_end;
+    void* dlfo_link_map;
+    void* dlfo_eh_frame;
+  } * out = result;
+  uintptr_t addr = (uintptr_t)address;
+  int64_t index;
+  if (result == NULL) {
+    return -1;
+  }
+  for (index = 0;; index++) {
+    struct DaveOsDlPhdr object;
+    long rc = syscall(DAVEOS_SYS_DL_ITERATE, index, &object);
+    if (rc <= 0) {
+      return -1;
+    }
+    if (addr < (uintptr_t)object.map_start ||
+        addr >= (uintptr_t)object.map_end) {
+      continue;
+    }
+    out->dlfo_flags = 0;
+    out->dlfo_map_start = (void*)(uintptr_t)object.map_start;
+    out->dlfo_map_end = (void*)(uintptr_t)object.map_end;
+    out->dlfo_link_map = NULL;
+    out->dlfo_eh_frame = NULL;
+    {
+      uintptr_t base = (uintptr_t)(object.load_bias != 0 ? object.load_bias
+                                                         : object.map_start);
+      const ElfW(Ehdr)* ehdr = (const ElfW(Ehdr)*)base;
+      if (ehdr->e_ident[0] == 0x7f && ehdr->e_ident[1] == 'E') {
+        const ElfW(Phdr)* phdr =
+            (const ElfW(Phdr)*)(base + (uintptr_t)ehdr->e_phoff);
+        ElfW(Half) i;
+        for (i = 0; i < ehdr->e_phnum; i++) {
+          if (phdr[i].p_type == 0x6474e550u) { /* PT_GNU_EH_FRAME */
+            out->dlfo_eh_frame =
+                (void*)(base + (uintptr_t)phdr[i].p_vaddr);
+            break;
+          }
+        }
+      }
+    }
+    return 0;
+  }
+}
+
+struct random_data {
+  int32_t* fptr;
+  int32_t* rptr;
+  int32_t* state;
+  int rand_type;
+  int rand_deg;
+  int rand_sep;
+  int32_t* end_ptr;
+};
+
+int initstate_r(unsigned int seed, char* statebuf, size_t statelen,
+                struct random_data* buf) {
+  if (buf == NULL || statebuf == NULL || statelen < sizeof(int32_t)) {
+    errno = EINVAL;
+    return -1;
+  }
+  buf->state = (int32_t*)statebuf;
+  buf->state[0] = (int32_t)(seed == 0 ? 1 : seed);
+  buf->fptr = buf->state;
+  buf->rptr = buf->state;
+  buf->end_ptr = buf->state;
+  buf->rand_type = 0;
+  buf->rand_deg = 0;
+  buf->rand_sep = 0;
+  return 0;
+}
+
+int random_r(struct random_data* buf, int32_t* result) {
+  if (buf == NULL || buf->state == NULL || result == NULL) {
+    errno = EINVAL;
+    return -1;
+  }
+  buf->state[0] = buf->state[0] * 1103515245 + 12345;
+  *result = (int32_t)((buf->state[0] / 65536) % 32768);
+  return 0;
+}
+
+int pthread_attr_setinheritsched(pthread_attr_t* attr, int inheritsched) {
+  if (attr == NULL) return EINVAL;
+  if (inheritsched != 0 && inheritsched != 1) return EINVAL;
+  return 0;
+}
+
+int pthread_attr_setschedpolicy(pthread_attr_t* attr, int policy) {
+  if (attr == NULL) return EINVAL;
+  if (policy != SCHED_OTHER && policy != SCHED_FIFO && policy != SCHED_RR) {
+    return EINVAL;
+  }
+  return 0;
+}
+
+int pthread_getaffinity_np(pthread_t thread, size_t cpusetsize,
+                           cpu_set_t* mask) {
+  (void)thread;
+  if (mask == NULL || cpusetsize == 0) return EINVAL;
+  if (sched_getaffinity(0, cpusetsize, mask) != 0) {
+    return errno;
+  }
+  return 0;
+}
+
+int pthread_mutexattr_setprotocol(pthread_mutexattr_t* attr, int protocol) {
+  if (attr == NULL) return EINVAL;
+  if (protocol != 0 && protocol != 1 && protocol != 2) return EINVAL;
+  return 0;
+}
+
+int pthread_rwlockattr_init(pthread_rwlockattr_t* attr) {
+  if (attr == NULL) return EINVAL;
+  attr->dummy = 0;
+  return 0;
+}
+
+int pthread_rwlockattr_destroy(pthread_rwlockattr_t* attr) {
+  if (attr == NULL) return EINVAL;
+  return 0;
+}
+
+int pthread_rwlockattr_setkind_np(pthread_rwlockattr_t* attr, int pref) {
+  if (attr == NULL) return EINVAL;
+  attr->dummy = pref;
+  return 0;
+}
+
+int dladdr1(const void* address, Dl_info* info, void** extra, int flags) {
+  (void)extra;
+  (void)flags;
+  return dladdr(address, info);
+}
+
+typedef struct {
+  struct _ftsent* fts_cur;
+  struct _ftsent* fts_child;
+  struct _ftsent** fts_array;
+  int fts_dev;
+  char* fts_path;
+  int fts_rfd;
+  int fts_pathlen;
+  int fts_nitems;
+  int (*fts_compar)(const void*, const void*);
+  int fts_options;
+} FTS;
+
+typedef struct _ftsent {
+  struct _ftsent* fts_cycle;
+  struct _ftsent* fts_parent;
+  struct _ftsent* fts_link;
+  long fts_number;
+  void* fts_pointer;
+  char* fts_accpath;
+  char* fts_path;
+  int fts_errno;
+  int fts_symfd;
+  unsigned short fts_pathlen;
+  unsigned short fts_namelen;
+  unsigned long fts_ino;
+  unsigned long fts_dev;
+  unsigned long fts_nlink;
+  short fts_level;
+  unsigned short fts_info;
+  unsigned short fts_flags;
+  unsigned short fts_instr;
+  struct stat* fts_statp;
+  char fts_name[256];
+} FTSENT;
+
+#define FTS_ROOTPARENTLEVEL -1
+#define FTS_D 1
+#define FTS_F 8
+#define FTS_NS 10
+#define FTS_DP 6
+#define FTS_SLNONE 13
+
+FTS* fts_open(char* const* path_argv, int options,
+              int (*compar)(const FTSENT**, const FTSENT**)) {
+  FTS* fts;
+  (void)options;
+  (void)compar;
+  if (path_argv == NULL || path_argv[0] == NULL) {
+    errno = EINVAL;
+    return NULL;
+  }
+  fts = (FTS*)calloc(1, sizeof(*fts));
+  if (fts == NULL) {
+    return NULL;
+  }
+  fts->fts_path = strdup(path_argv[0]);
+  fts->fts_options = options;
+  fts->fts_rfd = -1;
+  return fts;
+}
+
+FTSENT* fts_read(FTS* fts) {
+  FTSENT* ent;
+  struct stat st;
+  if (fts == NULL) {
+    errno = EINVAL;
+    return NULL;
+  }
+  if (fts->fts_cur != NULL) {
+    return NULL;
+  }
+  ent = (FTSENT*)calloc(1, sizeof(*ent));
+  if (ent == NULL) {
+    return NULL;
+  }
+  ent->fts_path = fts->fts_path;
+  ent->fts_accpath = fts->fts_path;
+  strncpy(ent->fts_name, fts->fts_path, sizeof(ent->fts_name) - 1);
+  ent->fts_namelen = (unsigned short)strlen(ent->fts_name);
+  ent->fts_pathlen = ent->fts_namelen;
+  ent->fts_level = 0;
+  if (stat(fts->fts_path, &st) != 0) {
+    ent->fts_info = FTS_NS;
+    ent->fts_errno = errno;
+  } else if (S_ISDIR(st.st_mode)) {
+    ent->fts_info = FTS_D;
+  } else {
+    ent->fts_info = FTS_F;
+  }
+  fts->fts_cur = (struct _ftsent*)ent;
+  return ent;
+}
+
+int fts_set(FTS* fts, FTSENT* f, int instr) {
+  (void)fts;
+  if (f == NULL) {
+    errno = EINVAL;
+    return -1;
+  }
+  f->fts_instr = (unsigned short)instr;
+  return 0;
+}
+
+int fts_close(FTS* fts) {
+  if (fts == NULL) {
+    errno = EINVAL;
+    return -1;
+  }
+  free(fts->fts_cur);
+  free(fts->fts_path);
+  free(fts);
+  return 0;
 }

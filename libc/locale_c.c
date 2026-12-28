@@ -159,10 +159,35 @@ struct lconv* localeconv(void) {
 }
 
 struct __davecc_locale {
+  /* glibc locale_t layout: Chromium's libc++ reads __ctype_b at offset 0x68. */
+  void* locales[13];
+  const unsigned short* ctype_b;
+  const int* ctype_tolower;
+  const int* ctype_toupper;
+  const char* names[13];
   char name[32];
 };
 
-static struct __davecc_locale global_locale = {"C"};
+static struct __davecc_locale global_locale;
+
+#if defined(__DAVECC_DAVEOS__)
+const unsigned short** __ctype_b_loc(void) __attribute__((weak));
+const int** __ctype_tolower_loc(void) __attribute__((weak));
+const int** __ctype_toupper_loc(void) __attribute__((weak));
+#endif
+
+static void locale_fill_ctype(struct __davecc_locale* loc) {
+  int i;
+  if (loc == NULL) return;
+#if defined(__DAVECC_DAVEOS__)
+  if (__ctype_b_loc != NULL) loc->ctype_b = *__ctype_b_loc();
+  if (__ctype_tolower_loc != NULL) loc->ctype_tolower = *__ctype_tolower_loc();
+  if (__ctype_toupper_loc != NULL) loc->ctype_toupper = *__ctype_toupper_loc();
+#endif
+  for (i = 0; i < 13; i++) {
+    if (loc->names[i] == NULL) loc->names[i] = loc->name[0] != '\0' ? loc->name : "C";
+  }
+}
 // These targets have neither threads nor thread-local storage.
 #if defined(__6502__) || defined(__W65C02__) || defined(__p_code__) || \
     defined(__wasm32__) || defined(__xtensa__)
@@ -175,7 +200,11 @@ locale_t newlocale(int category_mask, const char* locale, locale_t base) {
   const char* name;
   locale_t loc;
   (void)base;
-  if (category_mask == 0 || (category_mask & ~LC_ALL_MASK) != 0) {
+  /* DaveCC masks occupy bits 1..6. Linux binaries use glibc LC_*_MASK
+   * bits 0..12 (Chromium passes 0x1fbf). The object still stores one name. */
+  const int k_glibc_locale_mask = 0x1fff;
+  if (category_mask == 0 ||
+      (category_mask & ~(LC_ALL_MASK | k_glibc_locale_mask)) != 0) {
     errno = EINVAL;
     return NULL;
   }
@@ -188,13 +217,14 @@ locale_t newlocale(int category_mask, const char* locale, locale_t base) {
     errno = ENOENT;
     return NULL;
   }
-  loc = (locale_t)malloc(sizeof(*loc));
+  loc = (locale_t)calloc(1, sizeof(*loc));
   if (loc == NULL) {
     errno = ENOMEM;
     return NULL;
   }
   strncpy(loc->name, name, sizeof(loc->name) - 1);
   loc->name[sizeof(loc->name) - 1] = '\0';
+  locale_fill_ctype(loc);
   return loc;
 }
 

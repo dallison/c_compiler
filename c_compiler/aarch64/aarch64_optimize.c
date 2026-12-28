@@ -161,6 +161,9 @@ static bool WritesAliasedReturnRegister(TargetInstruction* incoming,
   if (incoming->opcode == (TargetOpcode)AARCH64_OP(r0)) {
     return InstructionWritesOpcode(inst, AARCH64_OP(resulti));
   }
+  if (incoming->opcode == (TargetOpcode)AARCH64_OP(r1)) {
+    return InstructionWritesOpcode(inst, AARCH64_OP(resulti1));
+  }
   if (incoming->opcode == (TargetOpcode)AARCH64_OP(d0)) {
     return InstructionWritesOpcode(inst, AARCH64_OP(resultf)) ||
            InstructionWritesOpcode(inst, AARCH64_OP(resultd));

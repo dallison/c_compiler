@@ -287,6 +287,12 @@ int dladdr(const void* address, Dl_info* info) {
   }
 }
 
+int dladdr1(const void* address, Dl_info* info, void** extra, int flags) {
+  (void)extra;
+  (void)flags;
+  return dladdr(address, info);
+}
+
 void* dlvsym(void* handle, const char* symbol, const char* version) {
   (void)version;
   return dl_lookup(handle, symbol, __builtin_return_address(0));

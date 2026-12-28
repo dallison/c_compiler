@@ -4768,6 +4768,8 @@ static TargetInstruction* LowerIRNode(RVGenerator* rv, Generator* gen,
     case IR_OP(vectorarg):
     case IR_OP(resultv):
     case IR_OP(capturev):
+    case IR_OP(resultagg):
+    case IR_OP(captureagg):
       assert(false && "vector operation must be software-expanded before RISC-V lowering");
       return NULL;
 

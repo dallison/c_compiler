@@ -7,6 +7,7 @@
 
 #include <stddef.h>
 #include <stdlib.h>
+#include <string.h>
 #include <syscall.h>
 
 #include <davecc/malloc_internal.h>
@@ -154,6 +155,28 @@ void* realloc(void* p, size_t n) {
   void* result = Realloc(p, n);
   HeapUnlock();
   return result;
+}
+
+__attribute__((visibility("hidden"), noinline)) void* __libc_malloc(size_t n) {
+  return malloc(n);
+}
+
+__attribute__((visibility("hidden"), noinline)) void* __libc_calloc(size_t n,
+                                                                  size_t m) {
+  if (m != 0 && n > (size_t)-1 / m) {
+    return NULL;
+  }
+  size_t size = n * m;
+  void* p = __libc_malloc(size);
+  if (p == NULL) {
+    return NULL;
+  }
+  memset(p, 0, size);
+  return p;
+}
+
+__attribute__((visibility("hidden"), noinline)) void __libc_free(void* p) {
+  free(p);
 }
 
 void __davecc_heap_thread_cleanup(void) {

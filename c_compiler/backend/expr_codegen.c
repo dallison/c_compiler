@@ -4770,7 +4770,10 @@ static IRNode* GenerateFunctionCall(Generator* gen, VectorASTNode* node) {
     }
     return ret;
   }
-  if (TypeUsesNativeVectorABI(node->base.type)) {
+  // A call that returns T& / T&& yields a pointer, even when the expression
+  // type is a small aggregate.  Capturing x0/x1 as the object would store
+  // that pointer and then pass its address, which is what broke std::move.
+  if (!returns_reference && TypeUsesNativeVectorABI(node->base.type)) {
     IRNode* destination;
     if (gen->current_struct_address != NULL) {
       destination = FreshCallAddress(gen, gen->current_struct_address);
@@ -4780,6 +4783,20 @@ static IRNode* GenerateFunctionCall(Generator* gen, VectorASTNode* node) {
       destination = GeneratorGetVariable(gen, temporary);
     }
     IRSetType(GeneratorEmit(gen, NewIR2(IR_OP(capturev), destination, call)),
+              node->base.type);
+    return destination;
+  }
+  if (!returns_reference &&
+      TypeReturnedInAArch64IntegerRegisters(node->base.type)) {
+    IRNode* destination;
+    if (gen->current_struct_address != NULL) {
+      destination = FreshCallAddress(gen, gen->current_struct_address);
+    } else {
+      Symbol* temporary = SyntaxNewTemporary(gen->syntax, node->base.type);
+      temporary->flags.address_taken = true;
+      destination = GeneratorGetVariable(gen, temporary);
+    }
+    IRSetType(GeneratorEmit(gen, NewIR2(IR_OP(captureagg), destination, call)),
               node->base.type);
     return destination;
   }
@@ -5617,6 +5634,7 @@ static IRNode* GenerateInlineCall(Generator* gen, InlineCallASTNode* node) {
   // the initializer not to copy it again.
   if (gen->current_struct_address != NULL &&
       (TypeReturnedThroughHiddenPointer(node->base.type) ||
+       TypeReturnedInAArch64IntegerRegisters(node->base.type) ||
        (TypeUsesNativeVectorABI(node->base.type) &&
         !ExpressionReturnsReference(&node->base)))) {
     destination = gen->current_struct_address;
