@@ -468,8 +468,8 @@ void ValidateCXX26DeletedMain(Syntax* syntax, Symbol* sym) {
 }
 
 // [basic.link]/3.2: the first declaration of a namespace-scope variable of
-// const-qualified type that is neither extern, inline, exported, nor a template
-// has internal linkage.
+// non-volatile const-qualified type that is neither extern, inline, exported,
+// nor a template has internal linkage.
 bool CXXConstVariableHasInternalLinkage(Syntax* syntax,
                                         TypeParser* parser, Symbol* sym,
                                         Symbol* old_sym) {
@@ -482,11 +482,17 @@ bool CXXConstVariableHasInternalLinkage(Syntax* syntax,
       syntax->parsing_template_specialization) {
     return false;
   }
-  TypeRecord* object = sym->type;
-  while (TypeIsArray(object) && object->next != NULL) {
-    object = object->next;
+  // An array shares its element's cv-qualification. `constexpr` and array
+  // aliases can qualify an array node directly, while `const char a[]`
+  // qualifies the element. Stop at the element, not its pointee.
+  Qualifiers quals = kQualPlain;
+  for (TypeRecord* type = sym->type; type != NULL; type = type->next) {
+    quals |= GetQualifiers(type);
+    if (!TypeIsArray(type)) {
+      break;
+    }
   }
-  return TypeIsConst(object) && !TypeIsVolatile(object);
+  return (quals & (kQualConst | kQualVolatile)) == kQualConst;
 }
 
 // [basic.link]/4: a namespace-scope function or variable declared in an

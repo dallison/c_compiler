@@ -89,6 +89,40 @@ assemble_reference "$work/data_reference.s" "$work/data_reference.o"
 
 cmp "$work/data_reference.o" "$work/data_direct.o"
 
+# Array qualifiers can be on the array (constexpr, typedef) or its element.
+# Each object file needs its own local definitions, except for inline and
+# previously declared extern variables, whose addresses must be shared.
+cat >"$work/arrays.h" <<'EOF'
+namespace sample {
+constexpr char kDevice[] = "device";
+const char kName[] = "name";
+using Label = char[6];
+const Label kLabel = "label";
+inline constexpr char kShared[] = "shared";
+extern const char kExternal[];
+}
+EOF
+cat >"$work/first.cpp" <<'EOF'
+#include "arrays.h"
+namespace sample {
+const char kExternal[] = "external";
+const char* addresses[] = {kDevice, kName, kLabel, kShared, kExternal};
+}
+EOF
+cat >"$work/second.cpp" <<'EOF'
+#include "arrays.h"
+namespace sample { extern const char* addresses[]; }
+int main() {
+  using namespace sample;
+  if (addresses[0] == kDevice || addresses[1] == kName ||
+      addresses[2] == kLabel) return 1;
+  return addresses[3] != kShared || addresses[4] != kExternal;
+}
+EOF
+"$davecc" -target aarch64 -std=c++26 -nostdinc -nostdlib -static \
+  -Wl,-e -Wl,main "$work/first.cpp" "$work/second.cpp" -o "$work/arrays.bin"
+"$aarch64" -i "$work/arrays.bin"
+
 long_name="long_symbol_"
 i=0
 while [ "$i" -lt 600 ]; do
