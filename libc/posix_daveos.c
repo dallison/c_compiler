@@ -77,6 +77,19 @@ static long FailLong(long result) {
   return -1;
 }
 
+/* ld-daveos binds Linux libc.so.6 imports of syscall here. AArch64 passes
+ * the syscall number and up to six integer arguments in x0..x6. Native
+ * DaveOS libc wrappers still use the raw, negative-errno entry point. */
+long __daveos_linux_syscall(long nr, long a0, long a1, long a2, long a3,
+                            long a4, long a5) {
+  long result = syscall((int)nr, a0, a1, a2, a3, a4, a5);
+  if (result < 0 && result >= -4095) {
+    errno = (int)-result;
+    return -1;
+  }
+  return result;
+}
+
 /* Calls that return -errno (DAVEOS_E*) in x0. */
 static long FailErrno(long result) {
   if (result >= 0) return result;
@@ -1120,24 +1133,11 @@ int munlockall(void) {
 
 int prlimit(pid_t pid, int resource, const struct rlimit* new_limit,
             struct rlimit* old_limit) {
-  struct daveos_rlimit neu;
-  struct daveos_rlimit old;
-  if (new_limit != NULL) {
-    neu.soft = (unsigned long long)new_limit->rlim_cur;
-    neu.hard = (unsigned long long)new_limit->rlim_max;
-  }
-  long result =
-      syscall(SYS_prlimit64, (long)pid, resource,
-              new_limit != NULL ? &neu : (void*)0,
-              old_limit != NULL ? &old : (void*)0);
-  if (result < 0) {
-    return Fail(result);
-  }
-  if (old_limit != NULL) {
-    old_limit->rlim_cur = (rlim_t)old.soft;
-    old_limit->rlim_max = (rlim_t)old.hard;
-  }
-  return 0;
+  /* Linux callers can probe a mapping with getrlimit. Let the kernel
+   * validate both pointers and return EFAULT, even for read-only pages. */
+  _Static_assert(sizeof(struct rlimit) == sizeof(struct daveos_rlimit),
+                 "prlimit64 ABI");
+  return Fail(syscall(SYS_prlimit64, (long)pid, resource, new_limit, old_limit));
 }
 
 /* Kernel returns 20 - nice on success (Linux raw ABI); the POSIX wrapper
@@ -1296,6 +1296,12 @@ long sysconf(int name) {
       return 200809L;
     case _SC_PAGESIZE:
       return 4096;
+    case _SC_MINSIGSTKSZ:
+      return MINSIGSTKSZ;
+    case _SC_SIGSTKSZ:
+      return SIGSTKSZ;
+    case _SC_THREAD_STACK_MIN:
+      return PTHREAD_STACK_MIN;
     case _SC_RTSIG_MAX:
       return SIGRTMAX - SIGRTMIN + 1;
     case _SC_AIO_MAX:

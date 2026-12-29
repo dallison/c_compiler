@@ -52,6 +52,7 @@
 #define SO_SNDTIMEO 21
 #define SO_BINDTODEVICE 25
 #define SO_NOSIGPIPE 0x1022
+#define SO_PASSCRED 16
 #define SO_PEERCRED 17
 #define SOMAXCONN 4096
 
@@ -61,6 +62,7 @@ struct linger {
 };
 
 #define SCM_RIGHTS 1
+#define SCM_CREDENTIALS 2
 
 struct ucred {
   uint32_t pid;

@@ -86,6 +86,11 @@ static void vdso_resolve(void) {
 }
 
 int __daveos_vdso_clock_gettime(clockid_t clock_id, struct timespec* tp) {
+  /* Only these clocks are published in vvar. Let the kernel handle
+   * scheduler-accounted CPU clocks and other clock IDs. */
+  if (clock_id != CLOCK_REALTIME && clock_id != CLOCK_MONOTONIC) {
+    return 1;
+  }
   vdso_resolve();
   if (g_clock_gettime == NULL) {
     return 1;
@@ -102,6 +107,9 @@ int __daveos_vdso_gettimeofday(struct timeval* tv, void* tz) {
 }
 
 int __daveos_vdso_clock_getres(clockid_t clock_id, struct timespec* res) {
+  if (clock_id != CLOCK_REALTIME && clock_id != CLOCK_MONOTONIC) {
+    return 1;
+  }
   vdso_resolve();
   if (g_clock_getres == NULL) {
     return 1;

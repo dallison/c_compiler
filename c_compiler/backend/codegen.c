@@ -2425,10 +2425,19 @@ bool TypeReturnedInAArch64IntegerRegisters(TypeRecord* type) {
   if (TypeIsAArch64HomogeneousFloatAggregate(type)) {
     return false;
   }
-  if (CompilerIsCXX() && TypeIsStructOrUnion(type) &&
-      (!CXXTypeSpecialMemberIsTrivial(type, kCXXSpecialMemberDestructor) ||
-       !CXXTypeIsTriviallyCopyable(type))) {
-    return false;
+  if (CompilerIsCXX() && TypeIsStructOrUnion(type)) {
+    // C typedefs such as imaxdiv_t can name anonymous records for which
+    // the C++ frontend never synthesizes special members. Query the implicit
+    // operations in that case, so C and C++ agree on the return registers.
+    if (!CXXTypeSpecialMemberIsTrivial(type, kCXXSpecialMemberDestructor)) {
+      return false;
+    }
+    if (type->info.struct_info != NULL &&
+        !type->info.struct_info->cxx_special_members_complete) {
+      return CXXTypeSpecialMemberIsTrivial(type, kCXXSpecialMemberCopyConstructor) &&
+             CXXTypeSpecialMemberIsTrivial(type, kCXXSpecialMemberMoveConstructor);
+    }
+    return CXXTypeIsTriviallyCopyable(type);
   }
   return true;
 }
