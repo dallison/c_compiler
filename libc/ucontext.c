@@ -17,7 +17,7 @@ int daveos_ucontext_layout_ok(void) {
   char* base = (char*)&sample;
   char* mc = (char*)&sample.uc_mcontext;
   if ((char*)&sample.uc_sigmask - base != 40) return 0;
-  if (mc - base != 48) return 0;
+  if (mc - base != 176) return 0;
   if ((char*)&sample.uc_mcontext.regs[0] - mc != 8) return 0;
   if ((char*)&sample.uc_mcontext.sp - mc != 256) return 0;
   if ((char*)&sample.uc_mcontext.pc - mc != 264) return 0;

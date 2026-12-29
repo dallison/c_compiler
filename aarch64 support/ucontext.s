@@ -4,7 +4,7 @@
 //
 //  Cooperative user context. Offsets match ucontext_t / mcontext_t in
 //  libc/include/ucontext.h for aarch64 (checked by daveos_ucontext_layout_ok):
-//    uc_sigmask at 40, uc_mcontext at 48.
+//    uc_sigmask at 40 (128 bytes), uc_mcontext at 176 (16-byte aligned).
 //    mcontext: regs[0] at 8, sp at 256, pc at 264, pstate (NZCV) at 272.
 //  Saved x0 is 0 so a restored getcontext or swapcontext returns 0.
 //  x16 and x17 are scratch and are not restored.
@@ -26,7 +26,7 @@ getcontext:
 	cbz x0, .Lucontext_einval
 	mov x16, x0
 	mov x10, x30
-	add x9, x0, #48
+	add x9, x0, #176
 	bl .Lsave_mcontext
 	stp x10, x16, [sp, #-16]!
 	mov x0, #0
@@ -45,7 +45,7 @@ setcontext:
 	add x1, x19, #40
 	mov x2, #0
 	bl sigprocmask
-	add x0, x19, #48
+	add x0, x19, #176
 	b .Lset_mcontext
 
 // int swapcontext(ucontext_t* oucp, const ucontext_t* ucp);
@@ -55,7 +55,7 @@ swapcontext:
 	mov x16, x0
 	mov x17, x1
 	mov x10, x30
-	add x9, x0, #48
+	add x9, x0, #176
 	bl .Lsave_mcontext
 	mov x19, x16
 	mov x20, x17
@@ -67,7 +67,7 @@ swapcontext:
 	add x1, x20, #40
 	mov x2, #0
 	bl sigprocmask
-	add x0, x20, #48
+	add x0, x20, #176
 	b .Lset_mcontext
 
 // func returns here. x19 is uc_link, preserved by the callee.

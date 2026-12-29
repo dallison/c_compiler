@@ -1069,6 +1069,8 @@ struct {
     // Any pointer can be converted to/from a void*.
     {TypeIsPointer, TypeIsVoidPointer, AST_OP(bad)},
     {TypeIsVoidPointer, TypeIsPointer, AST_OP(bad)},
+    // Test the full pointer for nonzero before storing or returning a bool.
+    {TypeIsPointer, TypeIsBool, AST_OP(ll2b)},
 
     {TypeIsInt, TypeIsShort, AST_OP(i2s)},
     {TypeIsInt, TypeIsLong, AST_OP(i2l)},
@@ -1802,11 +1804,16 @@ static bool ConversionOperatorAllowedInContext(TypeRecord* func,
   if (!func->info.function.is_explicit_conversion) {
     return true;
   }
+  // [over.match.conv] An explicit operator T* cannot supply the extra
+  // pointer-to-bool conversion, even in a condition or static_cast<bool>.
+  TypeRecord* result = func->next;
+  if (result != NULL && TypeIsReference(result)) {
+    result = result->next;
+  }
+  if (TypeIsBool(to) && TypeIsPointer(result)) {
+    return false;
+  }
   if (ctx == kConvertDirectInit) {
-    TypeRecord* result = func->next;
-    if (result != NULL && TypeIsReference(result)) {
-      result = result->next;
-    }
     TypeRecord* target = to != NULL && TypeIsReference(to) ? to->next : to;
     if (result == NULL || target == NULL) {
       return false;
@@ -1872,7 +1879,12 @@ static int ConversionOperatorTrailingRank(TypeRecord* result, TypeRecord* to) {
   if (PointerQualificationConversion(result, to)) {
     return 1;
   }
-  // A trailing standard conversion is only modeled for arithmetic scalars.
+  // [conv.bool], [over.ics.rank]: a pointer converts to bool, but loses
+  // to an otherwise indistinguishable conversion that does not test a pointer.
+  if (TypeIsPointer(result) && TypeIsBool(to)) {
+    return 4;
+  }
+  // The remaining trailing conversions are only for arithmetic scalars.
   // Class, pointer and reference targets require an exact match: notably, any
   // two distinct struct/union types compare equal-ignoring-sign (their sign
   // bits are meaningless), which would otherwise make an unrelated

@@ -59,6 +59,16 @@ struct DaveRtld {
 
 extern const struct DaveRtld* __davecc_rtld;
 
+/* Published separately so an older loader/libc pair can still use the
+ * original table. Linux ELF programs create threads with clone(SETTLS). */
+struct DaveLinuxStartup {
+  const void* tls_image; /* initial bytes at TP + 16, never live thread data */
+  size_t tls_size;
+  uintptr_t stack_base;
+  size_t stack_size;
+};
+extern const struct DaveLinuxStartup* __davecc_linux_startup;
+
 #ifdef __cplusplus
 }
 #endif

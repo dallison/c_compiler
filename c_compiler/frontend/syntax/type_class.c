@@ -724,6 +724,7 @@ static void ParseStructMemberList(TypeParser* parser, Struct* str,
                 "deep",
                 kMaxStructDefinitionNesting);
     SkipOverdeepStructMembers(parser);
+    SyntaxNeedBracket(parser->syntax, TOK(rbrace), TC(exprsep));
     return;
   }
   parser->syntax->struct_definition_depth++;
@@ -976,7 +977,6 @@ static Symbol* ParseStructBody(TypeParser* parser, String* tag_name,
   // Refresh the tag and any types whose layout depended on this definition.
   TypeRecordCalculateSize(tag->type);
   TypeRelayoutStructsAfterClassCompletion();
-  SyntaxNeedBracket(parser->syntax, TOK(rbrace), TC(exprsep));
 
   CheckFlexibleArrays(parser, str, is_union);
   CXXGiveMembersTranslationUnitLocalLinkage(str);

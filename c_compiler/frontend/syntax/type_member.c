@@ -4706,6 +4706,18 @@ void ParseStructMembers(TypeParser* parser, Struct* str, bool is_union,
   str->non_virtual_size = str->next_offset;
   LayoutCXXVirtualBaseSpecifiers(str);
   FinalizeStructAlignment(str);
+  // GNU attributes immediately after '}' belong to the type, even without
+  // a declarator. Recompute the layout before inline bodies fold sizeof.
+  SyntaxNeedBracket(parser->syntax, TOK(rbrace), TC(exprsep));
+  if (LexLookingAt(parser->lex, TOK(attribute))) {
+    Vector attributes = {0};
+    while (LexMatch(parser->lex, TOK(attribute))) {
+      SyntaxParseAttribute(parser->syntax, &attributes);
+    }
+    SymbolAppendAttributes(str->tag_symbol, &attributes);
+    VectorDestruct(&attributes);
+    TypeApplyStructAttributesFromSymbol(str->tag_symbol);
+  }
   // The class is complete from here on: what was deferred until the closing
   // brace, including the return types below, may use it as such.
   str->being_defined = false;

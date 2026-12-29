@@ -50,8 +50,7 @@ typedef int sig_atomic_t;
 #define SIGPOLL SIGIO
 #define SIGPWR 30
 #define SIGSYS 31
-/* 31 is also used by libc mq SIGEV_THREAD (MQ_NOTE_SIG); 64 (SIGRTMAX) is
- * libc timer SIGEV_THREAD (TIMER_NOTE_SIG). */
+/* DaveOS uses SIGRTMAX-1 and SIGRTMAX for MQ and timer SIGEV_THREAD. */
 #define SIGRTMIN 32
 #define SIGRTMAX 64
 #else
@@ -151,6 +150,11 @@ typedef struct {
       long si_band;
       int si_fd;
     } _sigpoll;
+    struct {
+      void* si_call_addr;
+      int si_syscall;
+      unsigned si_arch;
+    } _sigsys;
     char __pad[128 - 16];
   } _sifields;
 } siginfo_t;
@@ -161,6 +165,9 @@ typedef struct {
 #define si_addr _sifields._sigfault.si_addr
 #define si_band _sifields._sigpoll.si_band
 #define si_fd _sifields._sigpoll.si_fd
+#define si_call_addr _sifields._sigsys.si_call_addr
+#define si_syscall _sifields._sigsys.si_syscall
+#define si_arch _sifields._sigsys.si_arch
 #else
 typedef struct {
   int si_signo;
@@ -201,6 +208,7 @@ typedef struct {
 #define BUS_OBJERR 3
 #define TRAP_BRKPT 1
 #define TRAP_TRACE 2
+#define SYS_SECCOMP 1
 #define POLL_IN 1
 #define POLL_OUT 2
 #define POLL_MSG 3

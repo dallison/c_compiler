@@ -120,5 +120,13 @@ int main(void) {
     return 11;
   }
 
+  std::unique_ptr<int[]> writable(new int[1]);
+  writable[0] = 42;
+  std::unique_ptr<const int[]> frozen;
+  frozen = std::move(writable);
+  if (writable || frozen[0] != 42) return 12;
+  frozen.reset(new int[1]{17});
+  if (frozen[0] != 17) return 13;
+
   return 0;
 }

@@ -32,28 +32,25 @@ static void HeapUnlock(void) {
   syscall(SYS_futex, &native_heap_lock, 1, 1, 0, 0, 0);
 }
 #elif defined(__DAVECC_DAVEOS__)
+#include <linux/futex.h>
 /*
  * HEAP_LOCK/UNLOCK are full syscalls that only toggle SPSR.I. DaveCC does
  * hundreds of thousands of mallocs while compiling; keep the uncontended
- * path in userspace and only ADDR_WAIT/WAKE when another thread contends.
+ * path in userspace and only use private futexes when threads contend.
  * States: 0 free, 1 locked, 2 locked + waiters.
  */
 static unsigned int daveos_heap_lock;
 
 static void HeapLock(void) {
-  for (;;) {
-    unsigned int expected = 0;
-    if (__atomic_compare_exchange_n(&daveos_heap_lock, &expected, 1, 0,
-                                    __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
-      return;
-    }
-    if (expected == 1) {
-      (void)__atomic_compare_exchange_n(&daveos_heap_lock, &expected, 2, 0,
-                                        __ATOMIC_RELAXED, __ATOMIC_RELAXED);
-    }
-    expected = 2;
-    (void)syscall(SYS_ADDR_WAIT, &daveos_heap_lock, &expected,
-                  sizeof(expected), (long long)-1);
+  unsigned int expected = 0;
+  if (__atomic_compare_exchange_n(&daveos_heap_lock, &expected, 1, 0,
+                                  __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+    return;
+  }
+  // Preserve the contended bit when a woken thread acquires the lock:
+  // another waiter may still need a wakeup on the following unlock.
+  while (__atomic_exchange_n(&daveos_heap_lock, 2, __ATOMIC_ACQUIRE) != 0) {
+    (void)syscall(SYS_futex, &daveos_heap_lock, FUTEX_WAIT_PRIVATE, 2, 0, 0, 0);
   }
 }
 
@@ -61,7 +58,7 @@ static void HeapUnlock(void) {
   unsigned int prev =
       __atomic_exchange_n(&daveos_heap_lock, 0, __ATOMIC_RELEASE);
   if (prev == 2) {
-    (void)syscall(SYS_ADDR_WAKE, &daveos_heap_lock, 0);
+    (void)syscall(SYS_futex, &daveos_heap_lock, FUTEX_WAKE_PRIVATE, 1, 0, 0, 0);
   }
 }
 #else

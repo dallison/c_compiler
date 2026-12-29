@@ -748,6 +748,16 @@ int CXXBracedInitTargetRank(ASTNode* actual, TypeRecord* target) {
     return -1;
   }
   BracedInitializerASTNode* braced = (BracedInitializerASTNode*)actual;
+  if (TypeIsArray(target)) {
+    if (!TypeIsFixedArray(target) ||
+        target->info.array.size.fixed < (int)braced->initializers->length) {
+      return -1;
+    }
+    // Element conversions already include the overload binding sub-tier.
+    // Return a base rank; the array reference gets its own binding tier.
+    int rank = CXXBracedElementsRank(braced, target->next);
+    return rank < 0 ? -1 : rank / 10;
+  }
   if (TypeIsScalar(target)) {
     return CXXBracedInitTargetRankScalar(braced, target);
   }
@@ -928,7 +938,7 @@ static int OverloadConversionRankBracedToReference(ASTNode* actual,
   if (formal_type->declarator == kDeclRValueReference) {
     return base * 10;
   }
-  if (TypeIsConst(target)) {
+  if (TypeIsEffectivelyConst(target)) {
     return base * 10 + 1;
   }
   return -1;

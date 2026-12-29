@@ -171,6 +171,9 @@ typedef long fpos_t;
 #ifndef O_CLOEXEC
 #define O_CLOEXEC 02000000
 #endif
+#ifndef O_PATH
+#define O_PATH 010000000
+#endif
 
 #define F_DUPFD 0
 #define F_GETFD 1

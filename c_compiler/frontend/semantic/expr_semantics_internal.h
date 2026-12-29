@@ -83,6 +83,8 @@ void CheckFormatCall(VectorASTNode* node, Symbol* callee);
 void SpecializePrintfCall(VectorASTNode* node, Symbol* callee);
 ASTNode* AnalyzeInitialization(ASTNode* node, ASTNode* target, ASTNode* init);
 int CXXInitializerListBracedInitRank(ASTNode* actual, TypeRecord* formal_type);
+int CXXBracedElementsRank(BracedInitializerASTNode* braced,
+                          TypeRecord* element_type);
 bool ClassHasConversionOperatorTo(ASTNode* actual, TypeRecord* target);
 ASTNode* ConvertCXXInitializerListArgument(ASTNode* actual, TypeRecord* formal_type);
 void ConvertCompoundAssignmentOperand(BinaryASTNode* node);

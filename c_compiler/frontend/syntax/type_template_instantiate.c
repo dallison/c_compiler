@@ -5124,11 +5124,18 @@ static ASTNode* CXXBracedInitializerElementExpression(ASTNode* init) {
 static bool DeduceFunctionTemplateArrayInitializerArgument(
     Vector* args, size_t explicit_arg_count, TypeRecord* formal,
     ASTNode* actual) {
-  if (actual == NULL || actual->op != AST_OP(braced_init) || formal == NULL ||
-      formal->declarator != kDeclArray) {
+  if (formal != NULL && TypeIsReference(formal)) {
+    formal = formal->next;
+  }
+  if (actual == NULL || actual->op != AST_OP(braced_init) ||
+      !TypeIsArray(formal)) {
     return false;
   }
   BracedInitializerASTNode* braced = (BracedInitializerASTNode*)actual;
+  // [temp.deduct.call] Only a non-empty list deduces an array bound.
+  if (braced->initializers->length == 0) {
+    return true;
+  }
   if (formal->info.array.template_parameter_index >= 0 &&
       !SetDeducedFunctionTemplateNonTypeArgument(
           args, explicit_arg_count, formal->info.array.template_parameter_index,
@@ -5140,6 +5147,11 @@ static bool DeduceFunctionTemplateArrayInitializerArgument(
       !formal->info.array.is_dependent_bound &&
       formal->info.array.size.fixed < (int)braced->initializers->length) {
     return false;
+  }
+  // When only the array bound is dependent, element conversions (including
+  // aggregate initialization from nested braces) are checked after deduction.
+  if (!TypeContainsTemplateParameter(formal->next)) {
+    return true;
   }
   for (size_t i = 0; i < braced->initializers->length; i++) {
     ASTNode* init = braced->initializers->value.p[i];
@@ -7125,6 +7137,20 @@ static bool DeduceFunctionTemplateCallArgument(Vector* args,
    * while the class template is still the primary. */
   if (!TypeMentionsFunctionTemplateParameter(formal)) {
     return true;
+  }
+  // [temp.deduct.call] A reference may add cv to the referred-to array.
+  // For concrete elements, deduce N without requiring an exact cv match.
+  if (TypeIsReference(formal) && TypeIsArray(target) &&
+      target->info.array.template_parameter_index >= 0 &&
+      !TypeContainsTemplateParameter(target->next) &&
+      TypeIsFixedArray(actual->type) &&
+      actual->type->info.array.template_parameter_index < 0 &&
+      TypeEqualIgnoringTopLevelQualifierMask(
+          target->next, actual->type->next,
+          GetQualifiers(target->next) & (kQualConst | kQualVolatile))) {
+    return SetDeducedFunctionTemplateNonTypeArgument(
+        args, explicit_arg_count, target->info.array.template_parameter_index,
+        actual->type->info.array.size.fixed);
   }
   /* [temp.deduct.type]: a type nominated by a qualified-id whose
    * nested-name-specifier names a member of a dependent type -- e.g.

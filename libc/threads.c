@@ -17,6 +17,10 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#if defined(__DAVECC_DAVEOS__)
+#include <davecc_rtld.h>
+#include <linux/futex.h>
+#endif
 #if !defined(__DAVECC_NATIVE_DARWIN__)
 #include <pthread.h>
 #include <sched.h>
@@ -388,10 +392,173 @@ typedef struct DaveCCConditionAtExit {
 
 static __thread DaveCCConditionAtExit* condition_at_exit;
 
+#if defined(__DAVECC_DAVEOS__)
+/* Linux executables use the Linux thread ABI, including when their seccomp
+ * policy only permits pthread-style clone. Keep the numeric pthread_t used
+ * by the DaveOS signal and scheduling APIs. The kernel clears live_tid on
+ * exit; the stable tid remains the join handle until we reap the record. */
+const struct DaveLinuxStartup* __davecc_linux_startup;
+extern int clone(int (*)(void*), void*, int, void*, ...);
+static void GuestWordLock(unsigned int*);
+static void GuestWordUnlock(unsigned int*);
+static int CancelArmed(pthread_t);
+static void CancelAct(void);
+
+typedef struct CloneThread {
+  struct CloneThread* next;
+  int live_tid;
+  thrd_t tid;
+  int detached;
+  int joining;
+  int result;
+  thrd_start_t fn;
+  void* arg;
+  void* mapping;
+  size_t length;
+  void* stack;
+  size_t stack_size;
+  size_t guard;
+  void* pthread_result;
+} CloneThread;
+
+static CloneThread* clone_threads;
+static unsigned int clone_lock;
+static __thread CloneThread* clone_self;
+static struct daveos_thread_create fork_main_stack;
+
+static CloneThread* CloneFind(thrd_t tid) {
+  for (CloneThread* t = clone_threads; t != NULL; t = t->next)
+    if (t->tid == tid) return t;
+  return NULL;
+}
+
+/* Under clone_lock. Only reclaim stacks after the kernel's clear_tid. */
+static void CloneReap(void) {
+  CloneThread** link = &clone_threads;
+  while (*link != NULL) {
+    CloneThread* t = *link;
+    if (t->detached && __atomic_load_n(&t->live_tid, __ATOMIC_ACQUIRE) == 0) {
+      *link = t->next;
+      syscall(SYS_munmap, t->mapping, t->length);
+      free(t);
+    } else {
+      link = &t->next;
+    }
+  }
+}
+
+/* Reclaim before even allocating the start wrapper: the old stacks may
+ * be the reason a new allocation would fail. */
+static void CloneReapBeforeSpawn(void) {
+  GuestWordLock(&clone_lock);
+  CloneReap();
+  GuestWordUnlock(&clone_lock);
+}
+
+static int CloneEntry(void* data) {
+  CloneThread* t = data;
+  clone_self = t;
+  __davecc_tls_thread_init();
+  int result = t->fn(t->arg);
+  thrd_exit(result);
+  return result;
+}
+
+static int CloneSpawn(thrd_t* out, thrd_start_t fn, void* arg, void* stack,
+                      size_t size, size_t guard, int detached) {
+  const struct DaveLinuxStartup* startup = __davecc_linux_startup;
+  if (size < 16384 || size > SIZE_MAX - 4095 || guard > SIZE_MAX - 4095 ||
+      startup->tls_size > SIZE_MAX - 4111) return EINVAL;
+  size_t tls = (startup->tls_size + 16 + 4095) & ~(size_t)4095;
+  size_t usable = stack ? 0 : (size + 4095) & ~(size_t)4095;
+  guard = stack ? 0 : (guard + 4095) & ~(size_t)4095;
+  if (usable > SIZE_MAX - tls || guard > SIZE_MAX - tls - usable ||
+      (stack && (uintptr_t)stack > UINTPTR_MAX - size)) return EINVAL;
+  CloneThread* t = calloc(1, sizeof(*t));
+  if (!t) return EAGAIN;
+  t->length = guard + usable + tls;
+  long base = syscall(SYS_mmap, 0, t->length, PROT_READ | PROT_WRITE,
+                      MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  if (base < 0 || (guard && syscall(SYS_mprotect, base, guard, PROT_NONE) < 0)) {
+    if (base >= 0) syscall(SYS_munmap, base, t->length);
+    free(t);
+    return EAGAIN;
+  }
+  t->mapping = (void*)base;
+  t->stack = stack ? stack : (void*)(base + guard);
+  t->stack_size = stack ? size : usable;
+  t->guard = guard;
+  t->detached = detached;
+  t->fn = fn;
+  t->arg = arg;
+  char* tp = (char*)base + guard + usable;
+  memcpy(tp + 16, startup->tls_image, startup->tls_size);
+  uintptr_t top = ((uintptr_t)t->stack + t->stack_size) & ~(uintptr_t)15;
+  int flags = CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND |
+              CLONE_THREAD | CLONE_SYSVSEM | CLONE_SETTLS |
+              CLONE_PARENT_SETTID | CLONE_CHILD_CLEARTID;
+  GuestWordLock(&clone_lock);
+  int tid = clone(CloneEntry, (void*)top, flags, t, &t->live_tid, tp, &t->live_tid);
+  if (tid < 0) {
+    int error = errno;
+    GuestWordUnlock(&clone_lock);
+    syscall(SYS_munmap, base, t->length);
+    free(t);
+    return error;
+  }
+  t->tid = (thrd_t)tid;
+  t->next = clone_threads;
+  clone_threads = t;
+  *out = t->tid;
+  GuestWordUnlock(&clone_lock);
+  return 0;
+}
+
+static int CloneJoin(thrd_t tid, int* result, void** value, int detach) {
+  if (!detach && tid == thrd_current()) return EDEADLK;
+  GuestWordLock(&clone_lock);
+  CloneThread* t = CloneFind(tid);
+  if (!t || t->detached || t->joining) {
+    GuestWordUnlock(&clone_lock);
+    return t ? EINVAL : ESRCH;
+  }
+  if (!detach) {
+    t->joining = 1;
+    GuestWordUnlock(&clone_lock);
+    int live;
+    while ((live = __atomic_load_n(&t->live_tid, __ATOMIC_ACQUIRE)) != 0) {
+      long rc = syscall(SYS_futex, &t->live_tid, FUTEX_WAIT, live, 0, 0, 0);
+      if (rc == -EINTR && !CancelArmed(pthread_self())) continue;
+      if (rc < 0 && rc != -EAGAIN) {
+        GuestWordLock(&clone_lock);
+        t->joining = 0;
+        GuestWordUnlock(&clone_lock);
+        CancelAct();
+        return (int)-rc;
+      }
+    }
+    GuestWordLock(&clone_lock);
+    if (result) *result = t->result;
+    if (value) *value = t->pthread_result;
+  }
+  t->detached = 1;
+  CloneReap();
+  GuestWordUnlock(&clone_lock);
+  return 0;
+}
+#endif
+
 int thrd_create(thrd_t* thr, thrd_start_t func, void* arg) {
   if (thr == NULL || func == NULL) {
     return thrd_error;
   }
+#if defined(__DAVECC_DAVEOS__)
+  if (__davecc_linux_startup) {
+    CloneReapBeforeSpawn();
+    return CloneSpawn(thr, func, arg, NULL, 256 * 1024, 0, 0) == 0
+               ? thrd_success : thrd_error;
+  }
+#endif
   long tid = syscall(SYS_THREAD_CREATE, func, arg, __davecc_tls_thread_init,
                      __davecc_tls_thread_fini, 0);
   if (tid <= 0) {
@@ -405,6 +572,10 @@ int thrd_detach(thrd_t thr) {
   if (thr == 0) {
     return thrd_error;
   }
+#if defined(__DAVECC_DAVEOS__)
+  if (__davecc_linux_startup)
+    return CloneJoin(thr, NULL, NULL, 1) == 0 ? thrd_success : thrd_error;
+#endif
   return syscall(SYS_THREAD_DETACH, thr) == 0 ? thrd_success : thrd_error;
 }
 
@@ -412,6 +583,10 @@ int thrd_join(thrd_t thr, int* res) {
   if (thr == 0) {
     return thrd_error;
   }
+#if defined(__DAVECC_DAVEOS__)
+  if (__davecc_linux_startup)
+    return CloneJoin(thr, res, NULL, 0) == 0 ? thrd_success : thrd_error;
+#endif
   long rc = syscall(SYS_THREAD_JOIN, thr, res);
   if (rc != 0) {
     return thrd_error;
@@ -424,12 +599,20 @@ int thrd_sleep(const struct timespec* duration, struct timespec* remaining) {
       duration->tv_nsec >= 1000000000) {
     return -1;
   }
+#if defined(__DAVECC_DAVEOS__)
+  long result = syscall(SYS_nanosleep, duration, remaining);
+#else
   long result = syscall(SYS_THREAD_SLEEP, duration, remaining);
+#endif
   return result == 0 ? 0 : (result == -EINTR ? -2 : -1);
 }
 
 thrd_t thrd_current(void) {
+#if defined(__DAVECC_DAVEOS__)
+  return (thrd_t)syscall(SYS_gettid);
+#else
   return (thrd_t)syscall(SYS_THREAD_SELF);
+#endif
 }
 
 int thrd_equal(thrd_t a, thrd_t b) {
@@ -440,6 +623,13 @@ void thrd_exit(int res) {
   /* pthread_exit reaches this syscall directly, so it never returns to the
    * trampoline that would otherwise run tls_fini. A second call is a no-op. */
   __davecc_tls_thread_fini();
+#if defined(__DAVECC_DAVEOS__)
+  if (__davecc_linux_startup) {
+    if (clone_self) clone_self->result = res;
+    syscall(SYS_exit, res);
+    __builtin_unreachable();
+  }
+#endif
   syscall(SYS_THREAD_EXIT, res);
 }
 #else
@@ -520,6 +710,24 @@ int __davecc_addr_wait(const volatile void* address, const void* expected,
   }
   return errno == ETIMEDOUT ? thrd_timedout : thrd_success;
 #elif defined(__DAVECC_HAS_GUEST_THREADS__)
+#if defined(__DAVECC_DAVEOS__)
+  // Keep the shared key for process-shared locks and for byte waits,
+  // whose wake API does not carry a size.
+  if (size == sizeof(unsigned int) && ((uintptr_t)address & 3) == 0) {
+    struct timespec timeout;
+    if (timeout_us >= 0) {
+      timeout.tv_sec = timeout_us / 1000000;
+      timeout.tv_nsec = (timeout_us % 1000000) * 1000;
+    }
+    unsigned int value;
+    memcpy(&value, expected, sizeof(value));
+    long rc = syscall(SYS_futex, address, FUTEX_WAIT, value,
+                      timeout_us < 0 ? NULL : &timeout, 0, 0);
+    // Match SYS_ADDR_WAIT: callers recheck the predicate after a signal.
+    if (rc == 0 || rc == -EAGAIN || rc == -EINTR) return thrd_success;
+    return rc == -ETIMEDOUT ? thrd_timedout : thrd_error;
+  }
+#endif
   long result = syscall(SYS_ADDR_WAIT, address, expected, size, timeout_us);
   if (result == 0) {
     return thrd_success;
@@ -549,6 +757,13 @@ int __davecc_addr_wake(const volatile void* address, int wake_all) {
   }
   return thrd_success;
 #elif defined(__DAVECC_HAS_GUEST_THREADS__)
+#if defined(__DAVECC_DAVEOS__)
+  if (((uintptr_t)address & 3) == 0) {
+    long rc = syscall(SYS_futex, address, FUTEX_WAKE, wake_all ? INT_MAX : 1,
+                      0, 0, 0);
+    return rc >= 0 ? thrd_success : thrd_error;
+  }
+#endif
   return syscall(SYS_ADDR_WAKE, address, wake_all) >= 0 ? thrd_success
                                                         : thrd_error;
 #else
@@ -559,7 +774,7 @@ int __davecc_addr_wake(const volatile void* address, int wake_all) {
 }
 
 unsigned int __davecc_hardware_concurrency(void) {
-#if defined(__DAVECC_HAS_NATIVE_THREADS__)
+#if defined(__DAVECC_HAS_NATIVE_THREADS__) || defined(__DAVECC_DAVEOS__)
   unsigned long mask[16] = {0};
   long bytes = syscall(SYS_sched_getaffinity, 0, sizeof(mask), mask);
   if (bytes < 0) return 0;
@@ -590,7 +805,7 @@ unsigned int __davecc_hardware_concurrency(void) {
 // darwin_support.c supplies the clocks on Darwin.
 #if !defined(__DAVECC_HAS_DARWIN_THREADS__)
 long long __davecc_monotonic_time_us(void) {
-#if defined(__DAVECC_HAS_NATIVE_THREADS__)
+#if defined(__DAVECC_HAS_NATIVE_THREADS__) || defined(__DAVECC_DAVEOS__)
 #if defined(__risc_v__) && defined(__ILP32__)
   long long value[2];
   if (syscall(SYS_clock_gettime64, 1, value) == 0)
@@ -614,7 +829,7 @@ long long __davecc_monotonic_time_us(void) {
 }
 
 long long __davecc_realtime_time_us(void) {
-#if defined(__DAVECC_HAS_NATIVE_THREADS__)
+#if defined(__DAVECC_HAS_NATIVE_THREADS__) || defined(__DAVECC_DAVEOS__)
 #if defined(__risc_v__) && defined(__ILP32__)
   long long value[2];
   if (syscall(SYS_clock_gettime64, 0, value) == 0)
@@ -635,7 +850,7 @@ long long __davecc_realtime_time_us(void) {
 #endif
 
 void thrd_yield(void) {
-#if defined(__DAVECC_HAS_NATIVE_THREADS__)
+#if defined(__DAVECC_HAS_NATIVE_THREADS__) || defined(__DAVECC_DAVEOS__)
   (void)syscall(SYS_sched_yield);
 #elif defined(__DAVECC_HAS_DARWIN_THREADS__)
   (void)sched_yield();
@@ -1434,7 +1649,7 @@ int pthread_spin_unlock(pthread_spinlock_t* lock) {
 #endif
 
 int sched_yield(void) {
-#if defined(__DAVECC_HAS_NATIVE_THREADS__)
+#if defined(__DAVECC_HAS_NATIVE_THREADS__) || defined(__DAVECC_DAVEOS__)
   long result = syscall(SYS_sched_yield);
   if (result < 0) {
     errno = (int)-result;
@@ -1697,8 +1912,29 @@ int pthread_getattr_np(pthread_t thread, pthread_attr_t* attr) {
   // /proc/self/maps can merge an unguarded stack with adjacent TLS or
   // other anonymous memory. Only the creator knows the allocation bounds.
   struct daveos_thread_create info;
-  long result = syscall(SYS_THREAD_GETATTR, thread, &info);
-  if (result < 0) return (int)-result;
+  if (__davecc_linux_startup) {
+    GuestWordLock(&clone_lock);
+    CloneThread* t = CloneFind(thread);
+    if (t) {
+      info.stack_base = (uintptr_t)t->stack;
+      info.stack_size = t->stack_size;
+      info.guard_size = t->guard;
+      info.flags = t->detached ? DAVEOS_THREAD_DETACHED : 0;
+    } else if (thread == (pthread_t)syscall(SYS_getpid)) {
+      info = fork_main_stack;
+      if (!info.stack_size) {
+        info.stack_base = __davecc_linux_startup->stack_base;
+        info.stack_size = __davecc_linux_startup->stack_size;
+      }
+    } else {
+      GuestWordUnlock(&clone_lock);
+      return ESRCH;
+    }
+    GuestWordUnlock(&clone_lock);
+  } else {
+    long result = syscall(SYS_THREAD_GETATTR, thread, &info);
+    if (result < 0) return (int)-result;
+  }
   int rc = pthread_attr_init(attr);
   if (rc != 0) return rc;
   attr->stackaddr = (void*)(uintptr_t)info.stack_base;
@@ -1895,7 +2131,21 @@ static void CancelSlotsAtforkChild(void) {
   __atomic_store_n(&cancel_pending_count, remaining, 3);
 }
 
-void __davecc_cancel_fork_child(void) { CancelSlotsAtforkChild(); }
+void __davecc_cancel_fork_child(void) {
+#if defined(__DAVECC_DAVEOS__)
+  /* A worker becomes the child's main thread on its existing stack.
+   * A later fork from that main thread keeps the same bounds. */
+  if (__davecc_linux_startup && clone_self) {
+    fork_main_stack.stack_base = (uintptr_t)clone_self->stack;
+    fork_main_stack.stack_size = clone_self->stack_size;
+    fork_main_stack.guard_size = clone_self->guard;
+  }
+  clone_lock = 0;
+  clone_threads = NULL;
+  clone_self = NULL;
+#endif
+  CancelSlotsAtforkChild();
+}
 
 static struct CancelSlot* CancelSlotFind(pthread_t tid) {
   int i;
@@ -2097,11 +2347,22 @@ int pthread_create(pthread_t* thread, const pthread_attr_t* attr,
     stack_size = 256u * 1024u;
     guard_size = 4096u;
   }
+  if (__davecc_linux_startup) CloneReapBeforeSpawn();
   PthreadStart* wrap = (PthreadStart*)malloc(sizeof(PthreadStart));
   if (wrap == NULL) return EAGAIN;
   wrap->fn = start;
   wrap->arg = arg;
   wrap->detached = detached;
+  if (__davecc_linux_startup) {
+    wrap->detached = 0; /* CloneThread owns the detach state and result. */
+    thrd_t handle;
+    int error = CloneSpawn(&handle, PthreadStartThunk, wrap,
+                           stack_set ? stack_addr : NULL, stack_size,
+                           guard_size, detached);
+    if (error) free(wrap);
+    else *thread = (pthread_t)handle;
+    return error;
+  }
   struct daveos_thread_create req;
   req.stack_base = stack_set ? (unsigned long long)(uintptr_t)stack_addr : 0;
   req.stack_size = stack_size;
@@ -2180,6 +2441,7 @@ int pthread_create(pthread_t* thread, const pthread_attr_t* attr,
 int pthread_join(pthread_t thread, void** value_ptr) {
 #if defined(__DAVECC_DAVEOS__)
   if (thread == 0) return EINVAL;
+  if (__davecc_linux_startup) return CloneJoin(thread, NULL, value_ptr, 0);
   if (thread == pthread_self()) return EDEADLK;
   int code = 0;
   long rc = syscall(SYS_THREAD_JOIN, (long)thread,
@@ -2224,6 +2486,7 @@ int pthread_detach(pthread_t thread) {
 #if defined(__DAVECC_HAS_GUEST_THREADS__)
   if (thread == 0) return EINVAL;
 #if defined(__DAVECC_DAVEOS__)
+  if (__davecc_linux_startup) return CloneJoin(thread, NULL, NULL, 1);
   long rc = syscall(SYS_THREAD_DETACH, (long)thread);
   if (rc != 0) {
     return rc == -(long)EINVAL ? EINVAL : ESRCH;
@@ -2249,7 +2512,16 @@ void pthread_exit(void* value) {
   /* A handler that calls pthread_exit drains the handlers still stacked. */
   __davecc_pthread_run_cleanups();
 #endif
+#if defined(__DAVECC_DAVEOS__)
+  if (clone_self) {
+    RobustAbandon(pthread_self());
+    clone_self->pthread_result = value;
+  } else {
+    PthreadFinish(thrd_current(), value);
+  }
+#else
   PthreadFinish(thrd_current(), value);
+#endif
   thrd_exit((int)(intptr_t)value);
 #else
   exit((int)(intptr_t)value);

@@ -571,6 +571,7 @@ cc_library(
         "c_compiler/util/vector.c",
     ],
     hdrs = glob([
+        "bpf_interpreter/bpf_insn.h",
         "c_compiler/**/*.h",
     ]),
     copts = COMMON_COPTS,
@@ -1861,15 +1862,34 @@ cc_binary(
     ],
 )
 
+# Freestanding sources for external consumers (no loader or host headers).
+filegroup(
+    name = "bpf_core_srcs",
+    srcs = ["bpf_interpreter/bpf_core.c"],
+    visibility = ["//visibility:public"],
+)
+
+filegroup(
+    name = "bpf_core_hdrs",
+    srcs = [
+        "bpf_interpreter/bpf_core.h",
+        "bpf_interpreter/bpf_insn.h",
+    ],
+    visibility = ["//visibility:public"],
+)
+
 cc_library(
     name = "bpf_lib",
     srcs = [
+        ":bpf_core_srcs",
         "bpf_interpreter/bpf_interpreter.c",
     ],
-    hdrs = glob([
-        "bpf_interpreter/*.h",
-    ]) + ["libc/include/davecc_guest_syscalls.h"],
-    copts = COMMON_COPTS,
+    hdrs = [
+        ":bpf_core_hdrs",
+        "bpf_interpreter/bpf_interpreter.h",
+        "libc/include/davecc_guest_syscalls.h",
+    ],
+    copts = COMMON_COPTS + ["-DBPF_ENABLE_HOST"],
     includes = COMMON_INCLUDES + ["bpf_interpreter"],
     deps = [
         ":elf",
@@ -3160,6 +3180,7 @@ filegroup(
         "pcodedasm/*.c",
         "wasmdasm/*.c",
     ]) + [
+        "bpf_interpreter/bpf_insn.h",
         "tools/build_daveos_tools.sh",
         "tools/daveos_tool_lib_srcs.txt",
         "tools/daveos_tool_includes.txt",
@@ -4776,6 +4797,17 @@ filegroup(
 filegroup(
     name = "filesystem_cpp_backend_smoke_source",
     srcs = ["tests/filesystem_cpp_backend_smoke.cpp"],
+)
+
+cc_test(
+    name = "bpf_core_test",
+    srcs = [
+        ":bpf_core_hdrs",
+        ":bpf_core_srcs",
+        "tests/bpf_core_test.c",
+    ],
+    copts = COMMON_COPTS,
+    includes = ["bpf_interpreter"],
 )
 
 sh_test(

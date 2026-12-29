@@ -395,10 +395,15 @@ int CXXInitializerListBracedInitRank(ASTNode* actual,
     return -1;
   }
   TypeRecord* element_type = TypeCXXInitializerListElement(formal_type);
+  return CXXBracedElementsRank((BracedInitializerASTNode*)actual, element_type);
+}
+
+// Arrays and std::initializer_list both rank the worst element conversion.
+int CXXBracedElementsRank(BracedInitializerASTNode* braced,
+                          TypeRecord* element_type) {
   if (element_type == NULL) {
     return -1;
   }
-  BracedInitializerASTNode* braced = (BracedInitializerASTNode*)actual;
   int worst = 0;
   for (size_t i = 0; i < braced->initializers->length; i++) {
     int rank = CXXRankOneInitializerListBracedElement(
@@ -660,7 +665,10 @@ ASTNode* LowerCXXBracedInitToTarget(ASTNode* braced, TypeRecord* target) {
   }
   SourceLocation location = braced->location;
   BracedInitializerASTNode* b = (BracedInitializerASTNode*)braced;
-  if (TypeIsScalar(target) && b->initializers->length <= 1) {
+  // TypeIsScalar includes arrays. Even a single element must initialize an
+  // array temporary, not be cast to the array type.
+  if (!TypeIsArray(target) && TypeIsScalar(target) &&
+      b->initializers->length <= 1) {
     return LowerScalarBracedInitToTarget(b, target, location);
   }
   ASTNode* constructed = LowerCXXBracedInitToConstructorCall(b, target, location);

@@ -3,6 +3,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include "bpf_insn.h"
 #include "loader.h"
 
 #define BPF_INTERP_MAX_FRAMES 128
@@ -18,9 +19,9 @@ typedef struct {
   char* stack;
 } BPFCallFrame;
 
-typedef struct {
+typedef struct BPFInterpreter {
   Loader* loader;
-  uint64_t r[11];
+  uint64_t r[BPF_NUM_REGS];
   uint64_t pc;
   char* stack;
   BPFCallFrame frames[BPF_INTERP_MAX_FRAMES];
@@ -34,5 +35,14 @@ typedef struct {
 void BPFInterpreterInit(BPFInterpreter* interp);
 void BPFInterpreterDestruct(BPFInterpreter* interp);
 int BPFInterpreterRun(BPFInterpreter* interp, Loader* loader, uint64_t entry);
+
+// Private interface between the shared execution loop and the ELF adapter.
+bool BpfRunHost(BPFInterpreter* host);
+uint64_t BpfHostRead(uint64_t addr, int size);
+bool BpfHostMemory(BPFInterpreter* host, BpfInsn insn);
+bool BpfHostCallOrExit(BPFInterpreter* host, BpfInsn insn);
+void BpfHostTrace(uint64_t pc, BpfInsn insn);
+void BpfHostStepLimit(uint64_t pc);
+void BpfHostUnsupportedAlu(uint8_t op);
 
 #endif

@@ -874,6 +874,42 @@ static bool CXXFunctionIsEqualityComparison(TypeRecord* func) {
          strcmp(func->info.function.symbol->name.value, "operator==") == 0;
 }
 
+// [class.compare.default] Array members expand recursively in subscript
+// order. Balance the short-circuit tree so its depth is not the array size.
+static ASTNode* CXXMemberEquality(TypeRecord* func, Symbol* source,
+                                  StructMember* member, TypeRecord* type,
+                                  uint64_t* indices, size_t depth,
+                                  size_t first, size_t count,
+                                  SourceLocation location) {
+  if (count > 1) {
+    size_t half = count / 2;
+    ASTNode* left = CXXMemberEquality(func, source, member, type, indices,
+                                      depth, first, half, location);
+    ASTNode* right = CXXMemberEquality(func, source, member, type, indices,
+                                       depth, first + half, count - half,
+                                       location);
+    return NewBinaryASTNode(AST_OP(logand), NULL, location, left, right);
+  }
+  if (TypeIsFixedArray(type)) {
+    if (count == 0) {
+      return NewIntConstantASTNode(
+          1, NewTypeRecordWithSize(kTypeInt, kQualPlain), location);
+    }
+    indices[depth++] = first;
+    type = type->next;
+    if (TypeIsFixedArray(type)) {
+      return CXXMemberEquality(func, source, member, type, indices, depth,
+                               0, type->info.array.size.fixed, location);
+    }
+  }
+  ASTNode* lhs = ApplyConstantSubscripts(
+      NewCXXMemberReceiver(func, member, location), indices, depth, location);
+  ASTNode* rhs = ApplyConstantSubscripts(
+      NewCXXSourceMemberReceiver(source, member, location), indices, depth,
+      location);
+  return NewBinaryASTNode(AST_OP(equal), NULL, location, lhs, rhs);
+}
+
 static void AppendCXXEqualityComparison(Symbol* member_symbol, Vector* body,
                                         SourceLocation location) {
   TypeRecord* func = member_symbol->type;
@@ -890,9 +926,16 @@ static void AppendCXXEqualityComparison(Symbol* member_symbol, Vector* body,
         StructMemberIsNestedType(member)) {
       continue;
     }
-    ASTNode* lhs = NewCXXMemberReceiver(func, member, location);
-    ASTNode* rhs = NewCXXSourceMemberReceiver(source, member, location);
-    ASTNode* eq = NewBinaryASTNode(AST_OP(equal), NULL, location, lhs, rhs);
+    TypeRecord* type = member->symbol->type;
+    size_t depth = 0;
+    for (TypeRecord* t = type; TypeIsFixedArray(t); t = t->next) ++depth;
+    Vector indices;
+    VectorInit(&indices);
+    if (depth) VectorResize(&indices, depth);
+    ASTNode* eq = CXXMemberEquality(
+        func, source, member, type, indices.value.u, 0, 0,
+        depth ? type->info.array.size.fixed : 1, location);
+    VectorDestruct(&indices);
     result = result == NULL
                  ? eq
                  : NewBinaryASTNode(AST_OP(logand), NULL, location, result, eq);

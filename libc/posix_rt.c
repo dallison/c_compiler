@@ -93,11 +93,41 @@ int mq_setattr(mqd_t mqdes, const struct mq_attr* newattr,
   return Fail(syscall(SYS_mq_getsetattr, mqdes, newattr, oldattr));
 }
 
-/* One process-wide SIGEV_THREAD target. Signal 31 stays blocked so the
- * default action cannot kill the process; a helper sigwaits and starts
- * the notify function. timer_create uses the same pattern on signal 64. */
-#define MQ_NOTE_SIG 31
+/* Keep both private notifications away from SIGSYS. Block them before
+ * creating each librt waiter: otherwise a helper started first can take
+ * the other helper's signal with its default (fatal) disposition. */
+#define MQ_NOTE_SIG (SIGRTMAX - 1)
+#define TIMER_NOTE_SIG SIGRTMAX
 
+static int StartNoteWaiter(void* (*waiter)(void*)) {
+  pthread_t thread;
+  sigset_t block, old;
+  sigemptyset(&block);
+  sigaddset(&block, MQ_NOTE_SIG);
+  sigaddset(&block, TIMER_NOTE_SIG);
+  if (pthread_sigmask(SIG_BLOCK, &block, &old) != 0) return -1;
+  int rc = pthread_create(&thread, NULL, waiter, NULL);
+  pthread_sigmask(SIG_SETMASK, &old, NULL);
+  if (rc != 0) {
+    errno = rc;
+    return -1;
+  }
+  pthread_detach(thread);
+  return 0;
+}
+
+/* Serialize first use without holding an AIO or timer spinlock across
+ * pthread_create. A failed start must allow the next caller to retry. */
+static int EnsureNoteWaiter(int* started, void* (*waiter)(void*)) {
+  static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+  pthread_mutex_lock(&lock);
+  int rc = *started ? 0 : StartNoteWaiter(waiter);
+  if (rc == 0) *started = 1;
+  pthread_mutex_unlock(&lock);
+  return rc;
+}
+
+/* One process-wide SIGEV_THREAD target. */
 struct MqNoteJob {
   void (*fn)(union sigval);
   union sigval value;
@@ -105,6 +135,7 @@ struct MqNoteJob {
 
 static struct MqNoteJob mq_note;
 static int mq_note_started;
+static pthread_mutex_t mq_note_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static void* MqNoteRun(void* arg) {
   struct MqNoteJob* job = (struct MqNoteJob*)arg;
@@ -125,7 +156,9 @@ static void* MqNoteWaiter(void* unused) {
     if (sigwait(&set, &sig) != 0) continue;
     job = (struct MqNoteJob*)malloc(sizeof(*job));
     if (job == NULL) continue;
+    pthread_mutex_lock(&mq_note_lock);
     *job = mq_note;
+    pthread_mutex_unlock(&mq_note_lock);
     if (job->fn == NULL || pthread_create(&thread, NULL, MqNoteRun, job) != 0) {
       free(job);
       continue;
@@ -137,8 +170,7 @@ static void* MqNoteWaiter(void* unused) {
 
 int mq_notify(mqd_t mqdes, const struct sigevent* notification) {
   struct sigevent sev;
-  sigset_t block;
-  pthread_t thread;
+  sigset_t block, old;
   if (notification == NULL || notification->sigev_notify != SIGEV_THREAD) {
     return Fail(syscall(SYS_mq_notify, mqdes, notification));
   }
@@ -148,22 +180,30 @@ int mq_notify(mqd_t mqdes, const struct sigevent* notification) {
   }
   sigemptyset(&block);
   sigaddset(&block, MQ_NOTE_SIG);
-  if (pthread_sigmask(SIG_BLOCK, &block, NULL) != 0) return -1;
-  mq_note.fn = notification->sigev_notify_function;
-  mq_note.value = notification->sigev_value;
+  if (pthread_sigmask(SIG_BLOCK, &block, &old) != 0) return -1;
+  /* Another CPU may send as soon as the kernel accepts the registration.
+   * Publish the callback and its value together, only on success. */
+  pthread_mutex_lock(&mq_note_lock);
   if (!mq_note_started) {
-    if (pthread_create(&thread, NULL, MqNoteWaiter, NULL) != 0) {
-      errno = EAGAIN;
+    if (StartNoteWaiter(MqNoteWaiter) != 0) {
+      pthread_mutex_unlock(&mq_note_lock);
+      pthread_sigmask(SIG_SETMASK, &old, NULL);
       return -1;
     }
-    pthread_detach(thread);
     mq_note_started = 1;
   }
   memset(&sev, 0, sizeof(sev));
   sev.sigev_notify = SIGEV_SIGNAL;
   sev.sigev_signo = MQ_NOTE_SIG;
   sev.sigev_value = notification->sigev_value;
-  return Fail(syscall(SYS_mq_notify, mqdes, &sev));
+  long rc = syscall(SYS_mq_notify, mqdes, &sev);
+  if (rc == 0) {
+    mq_note.fn = notification->sigev_notify_function;
+    mq_note.value = notification->sigev_value;
+  }
+  pthread_mutex_unlock(&mq_note_lock);
+  if (rc < 0) pthread_sigmask(SIG_SETMASK, &old, NULL);
+  return Fail(rc);
 }
 
 #define AIO_LIVE 16
@@ -414,15 +454,7 @@ static void* AioNoteWaiter(void* unused) {
 }
 
 static int AioEnsureWaiter(void) {
-  pthread_t thread;
-  if (aio_note_started) return 0;
-  if (pthread_create(&thread, NULL, AioNoteWaiter, NULL) != 0) {
-    errno = EAGAIN;
-    return -1;
-  }
-  pthread_detach(thread);
-  aio_note_started = 1;
-  return 0;
+  return EnsureNoteWaiter(&aio_note_started, AioNoteWaiter);
 }
 
 static int AioSubmitOp(struct aiocb* cb, int opcode, int kern_op) {
@@ -707,7 +739,6 @@ int lio_listio(int mode, struct aiocb* const list[], int nent,
  * delivery. The kernel only ever sees SIGEV_SIGNAL, so it can keep rejecting
  * raw SIGEV_THREAD. si_value carries the slot index back to the waiter.
  */
-#define TIMER_NOTE_SIG 64
 #define TIMER_NOTE_MAX 4
 
 struct TimerNote {
@@ -782,8 +813,7 @@ static void* TimerNoteWaiter(void* unused) {
 
 int timer_create(clockid_t clockid, struct sigevent* sevp, timer_t* timerid) {
   struct sigevent sev;
-  sigset_t block;
-  pthread_t thread;
+  sigset_t block, old;
   int idx = -1;
   int i;
   int rc;
@@ -815,22 +845,18 @@ int timer_create(clockid_t clockid, struct sigevent* sevp, timer_t* timerid) {
 
   sigemptyset(&block);
   sigaddset(&block, TIMER_NOTE_SIG);
-  if (pthread_sigmask(SIG_BLOCK, &block, NULL) != 0) {
+  if (pthread_sigmask(SIG_BLOCK, &block, &old) != 0) {
     TimerNoteLock();
     timer_notes[idx].used = 0;
     TimerNoteUnlock();
     return -1;
   }
-  if (!timer_note_started) {
-    if (pthread_create(&thread, NULL, TimerNoteWaiter, NULL) != 0) {
-      TimerNoteLock();
-      timer_notes[idx].used = 0;
-      TimerNoteUnlock();
-      errno = EAGAIN;
-      return -1;
-    }
-    pthread_detach(thread);
-    timer_note_started = 1;
+  if (EnsureNoteWaiter(&timer_note_started, TimerNoteWaiter) != 0) {
+    TimerNoteLock();
+    timer_notes[idx].used = 0;
+    TimerNoteUnlock();
+    pthread_sigmask(SIG_SETMASK, &old, NULL);
+    return -1;
   }
 
   /* The kernel delivers SIGEV_SIGNAL signal 64 with si_value = slot index. */
@@ -843,6 +869,7 @@ int timer_create(clockid_t clockid, struct sigevent* sevp, timer_t* timerid) {
     TimerNoteLock();
     timer_notes[idx].used = 0;
     TimerNoteUnlock();
+    pthread_sigmask(SIG_SETMASK, &old, NULL);
     return rc;
   }
   TimerNoteLock();

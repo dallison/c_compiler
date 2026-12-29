@@ -23,14 +23,97 @@ enum {
   kFsDescriptorStatus = 19,
 };
 
+#if defined(__DAVECC_DAVEOS__)
+/* Linux programs can install a seccomp policy that knows nothing about
+ * SYS_FS_CANONICAL. Resolve each component using the Linux ABI, without
+ * requiring an open descriptor or /proc in the caller's namespace. */
+static long CanonicalPath(const char* path, char* out) {
+  if (!path) return -EINVAL;
+  if (!*path) return -ENOENT;
+  if (strnlen(path, PATH_MAX) == PATH_MAX) return -ENAMETOOLONG;
+  if (*path == '/') {
+    strcpy(out, "/");
+  } else {
+    long result = syscall(SYS_getcwd, out, PATH_MAX);
+    if (result < 0) return result;
+    if (*out != '/') return -ENOENT;
+  }
+  size_t used = strlen(out);
+  unsigned links = 0;
+  /* Keep both the link target and the unconsumed suffix off small stacks. */
+  char* target = malloc(2 * PATH_MAX);
+  if (!target) return -ENOMEM;
+  char* pending = target + PATH_MAX;
+  long result = 0;
+  while (*path) {
+    if (*path == '/') {
+      ++path;
+      continue;
+    }
+    const char* start = path;
+    while (*path && *path != '/') ++path;
+    size_t length = (size_t)(path - start);
+    if (length == 1 && *start == '.') continue;
+    if (length == 2 && start[0] == '.' && start[1] == '.') {
+      while (used > 1 && out[used - 1] != '/') --used;
+      if (used > 1) --used;
+      out[used] = '\0';
+      continue;
+    }
+    size_t parent = used;
+    if (used + (used > 1) + length >= PATH_MAX) {
+      result = -ENAMETOOLONG;
+      break;
+    }
+    if (used > 1) out[used++] = '/';
+    memcpy(out + used, start, length);
+    used += length;
+    out[used] = '\0';
+    long n = syscall(SYS_readlinkat, AT_FDCWD, out, target, PATH_MAX);
+    if (n == -EINVAL) {
+      /* Not a symlink. A slash, even before '..', requires a directory. */
+      if (*path) {
+        struct stat st;
+        result = syscall(SYS_newfstatat, AT_FDCWD, out, &st, AT_SYMLINK_NOFOLLOW);
+        if (result < 0) break;
+        if (!S_ISDIR(st.st_mode)) {
+          result = -ENOTDIR;
+          break;
+        }
+      }
+      continue;
+    }
+    if (n <= 0) {
+      result = n ? n : -ENOENT;
+      break;
+    }
+    if (++links > 40) {
+      result = -ELOOP;
+      break;
+    }
+    size_t rest = strlen(path);
+    if ((size_t)n + rest >= PATH_MAX) {
+      result = -ENAMETOOLONG;
+      break;
+    }
+    /* Expand before interpreting any '..' in the suffix. */
+    memmove(pending + n, path, rest + 1);
+    memcpy(pending, target, n);
+    path = pending;
+    used = target[0] == '/' ? 1 : parent;
+    out[used] = '\0';
+  }
+  free(target);
+  return result;
+}
+#endif
+
 static long FsCall(int operation, intptr_t first, intptr_t second,
                    intptr_t third) {
 #if defined(__DAVECC_NATIVE_LINUX__)
   return (long)__davecc_linux_fs_service(operation, first, second, third);
 #elif defined(__DAVECC_DAVEOS__)
   switch (operation) {
-    case kFsStatus:
-      return syscall(SYS_FS_STATUS, first, second, third);
     case kFsCreateDirectory:
       return syscall(SYS_mkdirat, AT_FDCWD, first, (unsigned)second);
     case kFsRemove:
@@ -43,9 +126,7 @@ static long FsCall(int operation, intptr_t first, intptr_t second,
       return syscall(SYS_fchmodat, AT_FDCWD, first, (unsigned)second,
                      (int)third ? 0 : 0x100);
     case kFsCanonical:
-      return syscall(SYS_FS_CANONICAL, first, second, third);
-    case kFsDescriptorStatus:
-      return syscall(SYS_FS_DESCRIPTOR_STATUS, first, second);
+      return CanonicalPath((const char*)first, (char*)second);
     default:
       return -ENOSYS;
   }
@@ -80,6 +161,7 @@ static int Failed(long result) {
   return 1;
 }
 
+#if !defined(__DAVECC_DAVEOS__)
 static void CopyStatus(struct stat* output, const DaveWireStatus* input) {
   memset(output, 0, sizeof(*output));
   output->st_dev = input->device;
@@ -102,8 +184,12 @@ static void CopyStatus(struct stat* output, const DaveWireStatus* input) {
   output->st_ctim.tv_nsec =
       (long)(input->status_change_time_ns % 1000000000LL);
 }
+#endif
 
 static int Status(const char* path, struct stat* output, int follow) {
+#if defined(__DAVECC_DAVEOS__)
+  return fstatat(AT_FDCWD, path, output, follow ? 0 : AT_SYMLINK_NOFOLLOW);
+#else
   if (path == NULL || output == NULL) {
     errno = EINVAL;
     return -1;
@@ -113,6 +199,7 @@ static int Status(const char* path, struct stat* output, int follow) {
   if (Failed(result)) return -1;
   CopyStatus(output, &wire);
   return 0;
+#endif
 }
 
 int stat(const char* path, struct stat* output) {
@@ -128,12 +215,16 @@ int fstat(int fd, struct stat* output) {
     errno = EINVAL;
     return -1;
   }
+#if defined(__DAVECC_DAVEOS__)
+  return Failed(syscall(SYS_fstat, fd, output)) ? -1 : 0;
+#else
   DaveWireStatus wire;
   long result =
       FsCall(kFsDescriptorStatus, (intptr_t)fd, (intptr_t)&wire, 0);
   if (Failed(result)) return -1;
   CopyStatus(output, &wire);
   return 0;
+#endif
 }
 
 int stat64(const char* path, struct stat64* output) {

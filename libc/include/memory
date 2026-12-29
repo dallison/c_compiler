@@ -1498,11 +1498,13 @@ struct unique_ptr<T[], Deleter> {
     }
   }
 
-  // Reject reset(new Derived) for unique_ptr<Base[]>: the pointer would
-  // otherwise convert and then be deleted as Base[].
+  // Permit array qualification conversions (e.g. int[] to const int[]),
+  // but not Derived[] to Base[] or conversions to a fancy pointer.
   template <class U,
             enable_if_t<!is_same<U, pointer>::value &&
-                            !is_same<U, decltype(nullptr)>::value,
+                            !is_same<U, decltype(nullptr)>::value &&
+                            !(is_same<pointer, T*>::value && is_pointer<U>::value &&
+                              is_convertible<remove_pointer_t<U> (*)[], T (*)[]>::value),
                         int> = 0>
   void reset(U) = delete;
 

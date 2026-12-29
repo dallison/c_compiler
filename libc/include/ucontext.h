@@ -51,7 +51,12 @@ typedef struct {
   uint64_t sp;
   uint64_t pc;
   uint64_t pstate;
+#if defined(__DAVECC_DAVEOS__)
+  /* Linux arm64 sigcontext extension records (FPSIMD, terminator, ...). */
+  uint8_t __reserved[4096] __attribute__((aligned(16)));
+#else
   uint8_t __reserved[32];
+#endif
 } mcontext_t;
 
 typedef struct ucontext_t {
@@ -61,6 +66,12 @@ typedef struct ucontext_t {
   sigset_t uc_sigmask;
   mcontext_t uc_mcontext;
 } ucontext_t;
+
+#if defined(__DAVECC_DAVEOS__)
+typedef char daveos_ucontext_is_4560[sizeof(ucontext_t) == 4560 ? 1 : -1];
+typedef char daveos_mcontext_at_176
+    [((unsigned long)&((ucontext_t*)0)->uc_mcontext) == 176 ? 1 : -1];
+#endif
 
 int getcontext(ucontext_t* ucp);
 int setcontext(const ucontext_t* ucp);

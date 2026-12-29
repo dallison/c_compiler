@@ -671,8 +671,10 @@ davecc_executable(davecc_esp32_bin esp32 xtensa_interpreter/main.c)
 target_link_libraries(davecc_esp32_bin PRIVATE davecc_xtensa_lib davecc_elf davecc_loader davecc_utils)
 
 davecc_library(davecc_bpf_lib
+  bpf_interpreter/bpf_core.c
   bpf_interpreter/bpf_interpreter.c
 )
+target_compile_definitions(davecc_bpf_lib PRIVATE BPF_ENABLE_HOST)
 target_include_directories(davecc_bpf_lib PUBLIC bpf_interpreter)
 target_link_libraries(davecc_bpf_lib PUBLIC davecc_elf davecc_linker davecc_loader davecc_posix_host davecc_utils)
 
