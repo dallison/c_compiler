@@ -523,6 +523,7 @@ static void FinishAutoLambdaCaptureFields(CompoundLiteralASTNode* node) {
   BracedInitializerASTNode* braced =
       (BracedInitializerASTNode*)node->initializer;
   bool changed = false;
+  bool undeduced = false;
   for (size_t i = 0; i < closure->members.length; i++) {
     StructMember* member = closure->members.value.p[i];
     if (member == NULL || member->symbol == NULL || member->is_member_function ||
@@ -570,6 +571,7 @@ static void FinishAutoLambdaCaptureFields(CompoundLiteralASTNode* node) {
       value = ((CastASTNode*)value)->expr;
     }
     if (value == NULL) {
+      undeduced = true;
       continue;
     }
     TypeRecord* concrete = NULL;
@@ -601,6 +603,7 @@ static void FinishAutoLambdaCaptureFields(CompoundLiteralASTNode* node) {
     if (concrete == NULL || TypeIsUnknown(concrete) ||
         TypeContainsAuto(concrete) ||
         TypeContainsTemplateParameter(concrete)) {
+      undeduced = true;
       continue;
     }
     TypeRecord* field_type = by_reference
@@ -615,6 +618,18 @@ static void FinishAutoLambdaCaptureFields(CompoundLiteralASTNode* node) {
     RelayoutStruct(closure);
     node->base.type->size = closure->size;
     TypeRecordCalculateSize(node->base.type);
+  }
+  if (closure->lambda_awaits_capture_deduction) {
+    // An early visit may have resolved only some of the fields. Keep the
+    // original body intact until every capture is ready, then queue it once.
+    if (undeduced) {
+      return;
+    }
+    closure->lambda_awaits_capture_deduction = false;
+    StructMember* call = ClosureCallOperatorMember(closure);
+    if (call != NULL) {
+      CompilerQueuePendingFunctionDefinition(call->symbol);
+    }
   }
   // A prior pass can already have made the capture field concrete while the
   // call-operator body still contains expressions analyzed from its earlier

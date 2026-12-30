@@ -502,6 +502,9 @@ struct Struct {
   // with the deduced field types.  Not serialized.
   bool lambda_body_needs_reanalysis;  // @wire -
   bool lambda_has_init_capture;       // @wire -
+  // The parser left operator() for capture deduction to queue once, after
+  // the enclosing function has deduced the captured locals.
+  bool lambda_awaits_capture_deduction;  // @wire -
   // Memo for TypeIsConstevalOnly.  0 unknown, 1 yes, -1 no.  Valid only while
   // the member and base counts still match, so adding a member recomputes it.
   // Not serialized.

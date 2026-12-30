@@ -3351,6 +3351,7 @@ Struct* NewStruct(bool is_union) {
   s->is_closure = false;
   s->lambda_body_needs_reanalysis = false;
   s->lambda_has_init_capture = false;
+  s->lambda_awaits_capture_deduction = false;
   s->consteval_only_cached = 0;
   s->consteval_only_member_count = 0;
   s->consteval_only_base_count = 0;

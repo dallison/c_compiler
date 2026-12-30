@@ -79,7 +79,8 @@ static bool LambdaFunctionOwnsSymbol(TypeRecord* func, Symbol* symbol);
 static bool SymbolIsCXXThis(Symbol* symbol);
 static bool CanCaptureSymbol(Symbol* symbol, TypeRecord* lambda_func);
 static void ParseLambdaCaptureList(Syntax* syntax, Vector* captures, LambdaCaptureDefault* capture_default, TokenClass followers);
-static void QueueLambdaCallOperatorDefinition(Symbol* symbol);
+static void QueueLambdaCallOperatorDefinition(Syntax* syntax, Symbol* symbol,
+                                               Vector* captures);
 static void AddLambdaFunctionScopeSymbols(Syntax* syntax, TypeRecord* func);
 static bool LambdaFormalNameAvailable(Vector* formals, String* name);
 static TemplateArgument* NewLambdaTemplateParameterTypeArgument(int index, TypeRecord* type);
@@ -366,9 +367,23 @@ static void ParseLambdaCaptureList(Syntax* syntax, Vector* captures,
 }
 
 
-// Queue the closure's operator() for instantiation/codegen alongside template
-// instantiations, so its body is emitted after the enclosing context is parsed.
-static void QueueLambdaCallOperatorDefinition(Symbol* symbol) {
+// In an inline member definition the queue can reach operator() before the
+// enclosing function has deduced its locals (e.g. a range-for `auto&`).
+// Lowering a call on a placeholder capture can permanently bind the wrong
+// template specialization. Let FinishAutoLambdaCaptureFields queue it instead.
+// Template patterns have their own per-instantiation deferral above this call.
+static void QueueLambdaCallOperatorDefinition(Syntax* syntax, Symbol* symbol,
+                                               Vector* captures) {
+  if (!symbol->flags.is_template && syntax->current_template_parameter_count == 0) {
+    for (size_t i = 0; i < captures->length; i++) {
+      LambdaCapture* capture = captures->value.p[i];
+      if (TypeContainsAuto(capture->field->type)) {
+        Struct* closure = symbol->type->info.function.cxx_member_owner;
+        closure->lambda_awaits_capture_deduction = true;
+        return;
+      }
+    }
+  }
   CompilerQueuePendingFunctionDefinition(symbol);
 }
 
@@ -1579,7 +1594,7 @@ ASTNode* ParseCXXLambdaExpression(Syntax* syntax,
   if (!defer_dependent_capture &&
       !LambdaCallOperatorBodyDependsOnEnclosingTemplate(call_operator) &&
       !generic_default_capture) {
-    QueueLambdaCallOperatorDefinition(call_operator);
+    QueueLambdaCallOperatorDefinition(syntax, call_operator, &captures);
   }
 
   Symbol* temp = SyntaxNewTemporary(syntax, closure_type);
