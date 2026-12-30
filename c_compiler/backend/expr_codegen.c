@@ -6819,6 +6819,7 @@ static bool ExpressionConstructsAggregateInPlace(ASTNode* expr) {
       return TypeIsStructOrUnion(expr->type) ||
              TypeIsMemberPointerAggregate(expr->type);
     case AST_OP(question):
+      return expr->value_category == kValueCategoryPrvalue;
     case AST_OP(spaceship):
       return true;
     case AST_OP(comma): {
@@ -6992,7 +6993,9 @@ static IRNode* GenerateConditionalExpression(Generator* gen,
   bool value_is_used = OptLevel0() || ASTNodeUsesValue(node->base.parent, &node->base);
   bool direct_struct_destination =
       gen->current_struct_address != NULL &&
-      TypeIsStructOrUnion(node->base.type);
+      TypeIsStructOrUnion(node->base.type) &&
+      (node->base.flags & kASTNeedAddress) == 0 &&
+      node->base.value_category == kValueCategoryPrvalue;
   bool need_address = (node->base.flags & kASTNeedAddress) != 0 ||
                       direct_struct_destination ||
                       (TypeIsTernaryMemoryAggregate(node->base.type) &&
