@@ -202,6 +202,7 @@ int pthread_attr_setscope(pthread_attr_t*, int);
 int pthread_attr_getscope(const pthread_attr_t*, int*);
 #if !defined(__DAVECC_NATIVE_DARWIN__)
 int pthread_getattr_np(pthread_t, pthread_attr_t*);
+int pthread_getaffinity_np(pthread_t, size_t, cpu_set_t*);
 #endif
 int pthread_create(pthread_t*, const pthread_attr_t*, void* (*)(void*), void*);
 int pthread_join(pthread_t, void**);

@@ -161,6 +161,7 @@ if [ "$do_runtime" -eq 1 ] && { [ "$target" = "x86_64" ] || [ "$target" = "aarch
           libc/memset.c \
           libc/errno.c \
           libc/posix.c \
+          libc/posix_daveos.c \
           libc/syscall.c; do
         obj="$work/thread_libc_$(basename "${src%.c}").o"
         "$davecc" "${rt_cflags[@]}" "$src" -o "$obj"
@@ -229,6 +230,7 @@ if [ "$do_runtime" -eq 1 ] && { [ "$target" = "x86_64" ] || [ "$target" = "aarch
     link_thread_test thread_thrd_exit libc/tests/runtime/thread_thrd_exit.c
     link_thread_test thread_reclamation libc/tests/runtime/thread_reclamation.c
     link_thread_test thread_sleep libc/tests/runtime/thread_sleep.c
+    link_thread_test thread_affinity libc/tests/runtime/thread_affinity.c
     link_thread_test thread_condition libc/tests/runtime/thread_condition.c
     link_thread_test thread_addr_wait libc/tests/runtime/thread_addr_wait.c
     link_thread_test thread_tss libc/tests/runtime/thread_tss.c

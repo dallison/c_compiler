@@ -1,7 +1,9 @@
 /*
  * DaveOS libc wrappers: real svc calls for fork/eventfd/epoll/… .
- * Built only when compiling with -target aarch64-unknown-daveos-davecc.
+ * Other targets use the sched_getaffinity fallback for pthread_getaffinity_np.
  */
+
+#if defined(__DAVECC_DAVEOS__)
 
 #include <davecc_rtld.h>
 #include <dlfcn.h>
@@ -54,8 +56,6 @@
 #include <pwd.h>
 #include <sys/random.h>
 #include <sys/uio.h>
-
-#if defined(__DAVECC_DAVEOS__)
 
 #include <davecc_daveos_syscalls.h>
 #include <pthread.h>
@@ -2753,20 +2753,18 @@ int sched_getaffinity(int pid, unsigned long cpusetsize, cpu_set_t* mask) {
     errno = EINVAL;
     return -1;
   }
-  memset(mask, 0, cpusetsize);
   unsigned int n = __davecc_hardware_concurrency();
   if (n == 0) {
     n = 1;
   }
-  unsigned int limit = (unsigned int)(cpusetsize * 8);
-  if (n > limit) {
-    n = limit;
-  }
   if (n > CPU_SETSIZE) {
     n = CPU_SETSIZE;
   }
-  for (unsigned int cpu = 0; cpu < n; cpu++) {
-    CPU_SET(cpu, mask);
+  /* A short mask need not hold a whole CPU_SET word. */
+  unsigned char* bytes = (unsigned char*)mask;
+  memset(bytes, 0, cpusetsize);
+  for (unsigned int cpu = 0; cpu < n && cpu / 8 < cpusetsize; cpu++) {
+    bytes[cpu / 8] |= 1u << (cpu % 8);
   }
   return 0;
 }
