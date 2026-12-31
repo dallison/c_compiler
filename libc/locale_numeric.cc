@@ -515,8 +515,8 @@ ostreambuf_iterator __davecc_classic_put_ptr(ostreambuf_iterator s, ios_base& f,
 }
 
 
-istreambuf_iterator __davecc_classic_get_bool(
-    istreambuf_iterator in, istreambuf_iterator end, ios_base& f,
+istreambuf_iterator<char> __davecc_classic_get_bool(
+    istreambuf_iterator<char> in, istreambuf_iterator<char> end, ios_base& f,
     ios_base::iostate& err, bool& v) {
   if ((f.flags() & ios_base::boolalpha) != 0) {
     const numpunct<char>& np = use_facet<numpunct<char>>(f.getloc());
@@ -547,8 +547,8 @@ istreambuf_iterator __davecc_classic_get_bool(
   return in;
 }
 
-istreambuf_iterator __davecc_classic_get_long(
-    istreambuf_iterator in, istreambuf_iterator end, ios_base& f,
+istreambuf_iterator<char> __davecc_classic_get_long(
+    istreambuf_iterator<char> in, istreambuf_iterator<char> end, ios_base& f,
     ios_base::iostate& err, long& v) {
   long long tmp = 0;
   in = __davecc_classic_get_llong(in, end, f, err, tmp);
@@ -559,8 +559,8 @@ istreambuf_iterator __davecc_classic_get_long(
   return in;
 }
 
-istreambuf_iterator __davecc_classic_get_ulong(
-    istreambuf_iterator in, istreambuf_iterator end, ios_base& f,
+istreambuf_iterator<char> __davecc_classic_get_ulong(
+    istreambuf_iterator<char> in, istreambuf_iterator<char> end, ios_base& f,
     ios_base::iostate& err, unsigned long& v) {
   unsigned long long tmp = 0;
   in = __davecc_classic_get_ullong(in, end, f, err, tmp);
@@ -570,26 +570,26 @@ istreambuf_iterator __davecc_classic_get_ulong(
   return in;
 }
 
-istreambuf_iterator __davecc_classic_get_llong(
-    istreambuf_iterator in, istreambuf_iterator end, ios_base& f,
+istreambuf_iterator<char> __davecc_classic_get_llong(
+    istreambuf_iterator<char> in, istreambuf_iterator<char> end, ios_base& f,
     ios_base::iostate& err, long long& v) {
   err = ios_base::goodbit;
-  in = __get_unsigned_integer<char, istreambuf_iterator, long long>(in, end, f,
+  in = __get_unsigned_integer<char, istreambuf_iterator<char>, long long>(in, end, f,
                                                                      err, v);
   return in;
 }
 
-istreambuf_iterator __davecc_classic_get_ullong(
-    istreambuf_iterator in, istreambuf_iterator end, ios_base& f,
+istreambuf_iterator<char> __davecc_classic_get_ullong(
+    istreambuf_iterator<char> in, istreambuf_iterator<char> end, ios_base& f,
     ios_base::iostate& err, unsigned long long& v) {
   err = ios_base::goodbit;
-  in = __get_unsigned_integer<char, istreambuf_iterator, unsigned long long>(
+  in = __get_unsigned_integer<char, istreambuf_iterator<char>, unsigned long long>(
       in, end, f, err, v);
   return in;
 }
 
-istreambuf_iterator __davecc_classic_get_float(
-    istreambuf_iterator in, istreambuf_iterator end, ios_base& f,
+istreambuf_iterator<char> __davecc_classic_get_float(
+    istreambuf_iterator<char> in, istreambuf_iterator<char> end, ios_base& f,
     ios_base::iostate& err, float& v) {
   double tmp = 0;
   in = __davecc_classic_get_double(in, end, f, err, tmp);
@@ -609,8 +609,8 @@ istreambuf_iterator __davecc_classic_get_float(
   return in;
 }
 
-istreambuf_iterator __davecc_classic_get_double(
-    istreambuf_iterator in, istreambuf_iterator end, ios_base& f,
+istreambuf_iterator<char> __davecc_classic_get_double(
+    istreambuf_iterator<char> in, istreambuf_iterator<char> end, ios_base& f,
     ios_base::iostate& err, double& v) {
   errno = 0;
   const numpunct<char>& np = use_facet<numpunct<char>>(f.getloc());
@@ -656,8 +656,8 @@ istreambuf_iterator __davecc_classic_get_double(
   return in;
 }
 
-istreambuf_iterator __davecc_classic_get_ldouble(
-    istreambuf_iterator in, istreambuf_iterator end, ios_base& f,
+istreambuf_iterator<char> __davecc_classic_get_ldouble(
+    istreambuf_iterator<char> in, istreambuf_iterator<char> end, ios_base& f,
     ios_base::iostate& err, long double& v) {
   const numpunct<char>& np = use_facet<numpunct<char>>(f.getloc());
   char thousands = np.thousands_sep();
@@ -696,8 +696,8 @@ istreambuf_iterator __davecc_classic_get_ldouble(
   return in;
 }
 
-istreambuf_iterator __davecc_classic_get_ptr(
-    istreambuf_iterator in, istreambuf_iterator end, ios_base& f,
+istreambuf_iterator<char> __davecc_classic_get_ptr(
+    istreambuf_iterator<char> in, istreambuf_iterator<char> end, ios_base& f,
     ios_base::iostate& err, void*& v) {
   while (in != end && *in == ' ') {
     ++in;

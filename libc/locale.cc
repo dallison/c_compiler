@@ -402,9 +402,9 @@ __locale_impl* __locale_impl::__combine_with(const __locale_impl* source,
       result->__install(facet,
                         num_put<wchar_t, wostreambuf_iterator>::id.__index());
     }
-    facet = source->__get(num_get<char, istreambuf_iterator>::id.__index());
+    facet = source->__get(num_get<char, istreambuf_iterator<char>>::id.__index());
     if (facet != nullptr) {
-      result->__install(facet, num_get<char, istreambuf_iterator>::id.__index());
+      result->__install(facet, num_get<char, istreambuf_iterator<char>>::id.__index());
     }
     facet = source->__get(num_get<wchar_t, wistreambuf_iterator>::id.__index());
     if (facet != nullptr) {
@@ -439,9 +439,9 @@ __locale_impl* __locale_impl::__combine_with(const __locale_impl* source,
       result->__install(facet,
                         money_put<wchar_t, wostreambuf_iterator>::id.__index());
     }
-    facet = source->__get(money_get<char, istreambuf_iterator>::id.__index());
+    facet = source->__get(money_get<char, istreambuf_iterator<char>>::id.__index());
     if (facet != nullptr) {
-      result->__install(facet, money_get<char, istreambuf_iterator>::id.__index());
+      result->__install(facet, money_get<char, istreambuf_iterator<char>>::id.__index());
     }
     facet =
         source->__get(money_get<wchar_t, wistreambuf_iterator>::id.__index());
@@ -462,9 +462,9 @@ __locale_impl* __locale_impl::__combine_with(const __locale_impl* source,
       result->__install(facet,
                         time_put<wchar_t, wostreambuf_iterator>::id.__index());
     }
-    facet = source->__get(time_get<char, istreambuf_iterator>::id.__index());
+    facet = source->__get(time_get<char, istreambuf_iterator<char>>::id.__index());
     if (facet != nullptr) {
-      result->__install(facet, time_get<char, istreambuf_iterator>::id.__index());
+      result->__install(facet, time_get<char, istreambuf_iterator<char>>::id.__index());
     }
     facet =
         source->__get(time_get<wchar_t, wistreambuf_iterator>::id.__index());
@@ -502,11 +502,11 @@ locale::id moneypunct<char, true>::id(locale::id::__classic);
 locale::id moneypunct<wchar_t, true>::id(locale::id::__classic);
 locale::id money_put<char, ostreambuf_iterator>::id(locale::id::__classic);
 locale::id money_put<wchar_t, wostreambuf_iterator>::id(locale::id::__classic);
-locale::id money_get<char, istreambuf_iterator>::id(locale::id::__classic);
+locale::id money_get<char, istreambuf_iterator<char>>::id(locale::id::__classic);
 locale::id money_get<wchar_t, wistreambuf_iterator>::id(locale::id::__classic);
 locale::id time_put<char, ostreambuf_iterator>::id(locale::id::__classic);
 locale::id time_put<wchar_t, wostreambuf_iterator>::id(locale::id::__classic);
-locale::id time_get<char, istreambuf_iterator>::id(locale::id::__classic);
+locale::id time_get<char, istreambuf_iterator<char>>::id(locale::id::__classic);
 locale::id time_get<wchar_t, wistreambuf_iterator>::id(locale::id::__classic);
 locale::id messages<char>::id(locale::id::__classic);
 locale::id messages<wchar_t>::id(locale::id::__classic);

@@ -142,6 +142,7 @@ class reverse_iterator {
 #if __cplusplus >= 201703L
 #include <optional>
 #endif
+#include <__char_traits>
 #include <stddef.h>  // size_t, ptrdiff_t
 #include <type_traits>
 
@@ -1596,6 +1597,69 @@ inline constexpr __prev_fn prev{};
 }  // namespace ranges
 
 #endif /* __cplusplus >= 202002L */
+
+// [istreambuf.iterator] The buffer owns the position, including across
+// copies of an input iterator. Only the postfix proxy saves a character.
+template <class CharT, class Traits> class basic_istream;
+template <class CharT, class Traits> class basic_streambuf;
+
+template <class CharT, class Traits = char_traits<CharT>>
+class istreambuf_iterator {
+ public:
+  using iterator_category = input_iterator_tag;
+  using value_type = CharT;
+  using difference_type = ptrdiff_t;
+  using pointer = void;
+  using reference = CharT;
+  using char_type = CharT;
+  using traits_type = Traits;
+  using int_type = typename Traits::int_type;
+  using streambuf_type = basic_streambuf<CharT, Traits>;
+  using istream_type = basic_istream<CharT, Traits>;
+
+  class proxy {
+   public:
+    proxy(CharT c, streambuf_type* buf) : value_(c), buf_(buf) {}
+    CharT operator*() const { return value_; }
+    streambuf_type* buffer() const { return buf_; }
+
+   private:
+    CharT value_;
+    streambuf_type* buf_;
+  };
+
+  constexpr istreambuf_iterator() noexcept : buf_(nullptr) {}
+  istreambuf_iterator(istream_type& in) noexcept : buf_(in.rdbuf()) {}
+  istreambuf_iterator(streambuf_type* buf) noexcept : buf_(buf) {}
+  istreambuf_iterator(const proxy& p) noexcept : buf_(p.buffer()) {}
+#if __cplusplus >= 202002L
+  constexpr istreambuf_iterator(default_sentinel_t) noexcept : buf_(nullptr) {}
+#endif
+
+  CharT operator*() const { return Traits::to_char_type(buf_->sgetc()); }
+  istreambuf_iterator& operator++() {
+    buf_->sbumpc();
+    return *this;
+  }
+  proxy operator++(int) {
+    return proxy(Traits::to_char_type(buf_->sbumpc()), buf_);
+  }
+  bool equal(const istreambuf_iterator& other) const {
+    return at_end() == other.at_end();
+  }
+  friend bool operator==(const istreambuf_iterator& a, const istreambuf_iterator& b) {
+    return a.equal(b);
+  }
+  friend bool operator!=(const istreambuf_iterator& a, const istreambuf_iterator& b) {
+    return !a.equal(b);
+  }
+
+ private:
+  bool at_end() const {
+    return !buf_ || Traits::eq_int_type(buf_->sgetc(), Traits::eof());
+  }
+  streambuf_type* buf_;
+};
 
 }  // namespace std
 

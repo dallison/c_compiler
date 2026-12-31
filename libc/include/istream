@@ -442,9 +442,9 @@ class basic_istream : public virtual basic_ios<CharT, Traits> {
 
   bool __extract_bool_with_locale_impl(
       bool& v, ios_base::iostate& err, true_type) {
-    istreambuf_iterator in(this->rdbuf());
-    istreambuf_iterator end;
-    use_facet<num_get<char, istreambuf_iterator>>(this->getloc())
+    istreambuf_iterator<char> in(this->rdbuf());
+    istreambuf_iterator<char> end;
+    use_facet<num_get<char, istreambuf_iterator<char>>>(this->getloc())
         .get(in, end, *this, err, v);
     return true;
   }

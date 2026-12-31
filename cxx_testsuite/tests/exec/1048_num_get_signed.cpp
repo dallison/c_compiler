@@ -8,11 +8,11 @@
 template <class T>
 void read_number(const char* text, T& value, std::ios_base::iostate& err) {
   std::istringstream input(text);
-  const std::num_get<char, std::istreambuf_iterator>& facet =
-      std::use_facet<std::num_get<char, std::istreambuf_iterator>>(
+  const std::num_get<char, std::istreambuf_iterator<char>>& facet =
+      std::use_facet<std::num_get<char, std::istreambuf_iterator<char>>>(
           input.getloc());
-  std::istreambuf_iterator in(input.rdbuf());
-  std::istreambuf_iterator end;
+  std::istreambuf_iterator<char> in(input.rdbuf());
+  std::istreambuf_iterator<char> end;
   err = std::ios_base::goodbit;
   facet.get(in, end, input, err, value);
 }

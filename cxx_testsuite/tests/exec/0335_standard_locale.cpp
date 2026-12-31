@@ -97,7 +97,7 @@ int main() {
   }
 #endif
 
-  if (!std::has_facet<std::num_get<char, std::istreambuf_iterator>>(
+  if (!std::has_facet<std::num_get<char, std::istreambuf_iterator<char>>>(
           classic)) {
     return 11;
   }

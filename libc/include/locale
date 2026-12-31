@@ -939,32 +939,32 @@ class num_get : public locale::facet {
                            ios_base::iostate& err,                            void*& v) const = 0;
 };
 
-istreambuf_iterator __davecc_classic_get_bool(
-    istreambuf_iterator in, istreambuf_iterator end, ios_base& f,
+istreambuf_iterator<char> __davecc_classic_get_bool(
+    istreambuf_iterator<char> in, istreambuf_iterator<char> end, ios_base& f,
     ios_base::iostate& err, bool& v);
-istreambuf_iterator __davecc_classic_get_long(
-    istreambuf_iterator in, istreambuf_iterator end, ios_base& f,
+istreambuf_iterator<char> __davecc_classic_get_long(
+    istreambuf_iterator<char> in, istreambuf_iterator<char> end, ios_base& f,
     ios_base::iostate& err, long& v);
-istreambuf_iterator __davecc_classic_get_ulong(
-    istreambuf_iterator in, istreambuf_iterator end, ios_base& f,
+istreambuf_iterator<char> __davecc_classic_get_ulong(
+    istreambuf_iterator<char> in, istreambuf_iterator<char> end, ios_base& f,
     ios_base::iostate& err, unsigned long& v);
-istreambuf_iterator __davecc_classic_get_llong(
-    istreambuf_iterator in, istreambuf_iterator end, ios_base& f,
+istreambuf_iterator<char> __davecc_classic_get_llong(
+    istreambuf_iterator<char> in, istreambuf_iterator<char> end, ios_base& f,
     ios_base::iostate& err, long long& v);
-istreambuf_iterator __davecc_classic_get_ullong(
-    istreambuf_iterator in, istreambuf_iterator end, ios_base& f,
+istreambuf_iterator<char> __davecc_classic_get_ullong(
+    istreambuf_iterator<char> in, istreambuf_iterator<char> end, ios_base& f,
     ios_base::iostate& err, unsigned long long& v);
-istreambuf_iterator __davecc_classic_get_float(
-    istreambuf_iterator in, istreambuf_iterator end, ios_base& f,
+istreambuf_iterator<char> __davecc_classic_get_float(
+    istreambuf_iterator<char> in, istreambuf_iterator<char> end, ios_base& f,
     ios_base::iostate& err, float& v);
-istreambuf_iterator __davecc_classic_get_double(
-    istreambuf_iterator in, istreambuf_iterator end, ios_base& f,
+istreambuf_iterator<char> __davecc_classic_get_double(
+    istreambuf_iterator<char> in, istreambuf_iterator<char> end, ios_base& f,
     ios_base::iostate& err, double& v);
-istreambuf_iterator __davecc_classic_get_ldouble(
-    istreambuf_iterator in, istreambuf_iterator end, ios_base& f,
+istreambuf_iterator<char> __davecc_classic_get_ldouble(
+    istreambuf_iterator<char> in, istreambuf_iterator<char> end, ios_base& f,
     ios_base::iostate& err, long double& v);
-istreambuf_iterator __davecc_classic_get_ptr(
-    istreambuf_iterator in, istreambuf_iterator end, ios_base& f,
+istreambuf_iterator<char> __davecc_classic_get_ptr(
+    istreambuf_iterator<char> in, istreambuf_iterator<char> end, ios_base& f,
     ios_base::iostate& err, void*& v);
 
 wistreambuf_iterator __davecc_classic_wget_bool(
@@ -998,7 +998,7 @@ wistreambuf_iterator __davecc_classic_wget_ptr(
 class __davecc_num_get_char : public locale::facet {
  public:
   typedef char char_type;
-  typedef istreambuf_iterator iter_type;
+  typedef istreambuf_iterator<char> iter_type;
   static locale::id id;
   explicit __davecc_num_get_char(size_t refs = 0) : locale::facet(refs) {}
   iter_type get(iter_type in, iter_type end, ios_base& f, ios_base::iostate& err,
@@ -1043,7 +1043,7 @@ class __davecc_num_get_char : public locale::facet {
 };
 
 template <>
-class num_get<char, istreambuf_iterator> : public __davecc_num_get_char {
+class num_get<char, istreambuf_iterator<char>> : public __davecc_num_get_char {
  public:
   using __davecc_num_get_char::__davecc_num_get_char;
   using __davecc_num_get_char::get;
