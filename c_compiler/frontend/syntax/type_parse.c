@@ -5364,6 +5364,13 @@ void TypeParserParseFuncOrArray(TypeParser* parser) {
     return;
   }
   TypeParserParseBase(parser);
+  // In `T ns::f(U)`, lookup for T is lexical, but U and the rest of the
+  // declarator are in ns. Switch before the direct-initializer lookahead,
+  // which must already recognize U as a type.
+  Namespace* saved_namespace = parser->syntax->current_namespace;
+  if (parser->cxx_qualified_definition_namespace != NULL) {
+    parser->syntax->current_namespace = parser->cxx_qualified_definition_namespace;
+  }
   while (parser->syntax->found_open_paren ||
          LexLookingAt(parser->lex, TOK(lparen)) ||
          LexLookingAt(parser->lex, TOK(lsquare))) {
@@ -5384,6 +5391,7 @@ void TypeParserParseFuncOrArray(TypeParser* parser) {
       ParseArrayDecl(parser);
     }
   }
+  parser->syntax->current_namespace = saved_namespace;
 }
 
 
