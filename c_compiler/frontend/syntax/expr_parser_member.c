@@ -829,12 +829,38 @@ ASTNode* ParseStructMember(ASTNode* left, ASTOpcode op, Syntax* syntax,
       qualified_base_scope = NewString(FullyQualifiedIdentifierLast(&scope_path));
     }
   }
+  // In `e.value < 0 || e.value > (limit)` the tokens alone look like a
+  // template call. A known data member rules that out. Leave qualified names
+  // and overloaded operator-> to their own lookup.
+  TypeRecord* receiver_type = left != NULL ? left->type : NULL;
+  if (receiver_type != NULL && TypeIsReference(receiver_type)) {
+    receiver_type = receiver_type->next;
+  }
+  if (receiver_type != NULL && op == AST_OP(arrow)) {
+    receiver_type = TypeIsPointer(receiver_type) ? receiver_type->next : NULL;
+  }
+  bool known_data_member = false;
+  bool ambiguous_name = false;
+  if (qualified_base_scope == NULL && receiver_type != NULL &&
+      TypeIsStructOrUnion(receiver_type) &&
+      receiver_type->info.struct_info != NULL) {
+    StructMember* member =
+        FindStructMember(receiver_type->info.struct_info, member_name);
+    if (member != NULL && member->symbol != NULL) {
+      ambiguous_name = member->symbol->flags.name_independent_lookup_ambiguous;
+      known_data_member = !member->is_member_function &&
+                          !member->is_using_declaration &&
+                          !StructMemberIsNestedType(member) &&
+                          !member->symbol->flags.is_template;
+    }
+  }
   bool has_template_arguments = false;
   if (saw_template_keyword) {
     // The 'template' keyword guarantees a template-id, so a following '<'
     // unambiguously opens the template argument list.
     has_template_arguments = LexLookingAt(syntax->lex, TOK(less));
-  } else if (CompilerIsCXX() && LexLookingAt(syntax->lex, TOK(less))) {
+  } else if (CompilerIsCXX() && !known_data_member &&
+             LexLookingAt(syntax->lex, TOK(less))) {
     LexCheckpoint checkpoint;
     LexCheckpointSave(syntax->lex, &checkpoint);
     int depth = 0;
@@ -964,22 +990,8 @@ ASTNode* ParseStructMember(ASTNode* left, ASTOpcode op, Syntax* syntax,
   ASTNode* member_node = NewStringConstantASTNode(member_name,
                                           NULL,
                                           syntax->lex->current_token_location);
-  TypeRecord* receiver_type = left != NULL ? left->type : NULL;
-  if (receiver_type != NULL && TypeIsReference(receiver_type)) {
-    receiver_type = receiver_type->next;
-  }
-  if (receiver_type != NULL && op == AST_OP(arrow) &&
-      TypeIsPointer(receiver_type)) {
-    receiver_type = receiver_type->next;
-  }
-  if (receiver_type != NULL && TypeIsStructOrUnion(receiver_type) &&
-      receiver_type->info.struct_info != NULL) {
-    StructMember* member =
-        FindStructMember(receiver_type->info.struct_info, member_name);
-    if (member != NULL && member->symbol != NULL &&
-        member->symbol->flags.name_independent_lookup_ambiguous) {
-      member_node->flags |= kASTNameIndependentLookupAmbiguous;
-    }
+  if (ambiguous_name) {
+    member_node->flags |= kASTNameIndependentLookupAmbiguous;
   }
   ((ConstantASTNode*)member_node)->template_arguments = template_arguments;
   ((ConstantASTNode*)member_node)->conversion_type = conversion_type;
