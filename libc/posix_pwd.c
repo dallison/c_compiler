@@ -16,28 +16,60 @@
 #define GRP_FIELDS 4
 #define GRP_MEM_MAX 8
 
-static int OpenDb(const char* path) {
-  return open(path, O_RDONLY);
+/* Buffered line reading. The databases are small, but a 1-byte read()
+ * per character turns one lookup into ~1k syscalls — each of them a
+ * round-trip to ext4d in microkernel mode, which is how `ps -ef`
+ * (one getpwuid per process) acquired a half-second startup lag.
+ * ReadLine refills in chunks and serves bytes out of the buffer.
+ * State is per stream: passwd, group and shells iterate independently. */
+#define PWD_IO_CHUNK 512
+typedef struct {
+  int fd;
+  char buf[PWD_IO_CHUNK];
+  size_t pos;
+  size_t len;
+} LineReader;
+
+static void ReaderOpen(LineReader* r, const char* path) {
+  if (r->fd >= 0) {
+    close(r->fd);
+  }
+  r->fd = open(path, O_RDONLY);
+  r->pos = 0;
+  r->len = 0;
 }
 
-static int ReadLine(int fd, char* buf, size_t cap) {
+static void ReaderClose(LineReader* r) {
+  if (r->fd >= 0) {
+    close(r->fd);
+  }
+  r->fd = -1;
+  r->pos = 0;
+  r->len = 0;
+}
+
+static int ReadLine(LineReader* r, char* buf, size_t cap) {
   size_t n = 0;
   while (n + 1 < cap) {
-    char c = 0;
-    ssize_t r = read(fd, &c, 1);
-    if (r < 0) {
-      return -1;
+    if (r->pos >= r->len) {
+      ssize_t got = read(r->fd, r->buf, sizeof(r->buf));
+      if (got < 0) {
+        return -1;
+      }
+      if (got == 0) {
+        break;
+      }
+      r->len = (size_t)got;
+      r->pos = 0;
     }
-    if (r == 0) {
-      break;
-    }
+    char c = r->buf[r->pos++];
     if (c == '\n') {
       break;
     }
     buf[n++] = c;
   }
   buf[n] = '\0';
-  return (int)n;
+    return (int)n;
 }
 
 static int SplitColon(char* line, char** fields, int max_fields) {
@@ -56,7 +88,7 @@ static int SplitColon(char* line, char** fields, int max_fields) {
 
 /* ---- passwd ---- */
 
-static int g_pw_fd = -1;
+static LineReader g_pw_reader = {-1, {0}, 0, 0};
 static struct passwd g_pw;
 static char g_pw_buf[PWD_LINE_MAX];
 static char* g_pw_fields[PWD_FIELDS];
@@ -90,30 +122,24 @@ static struct passwd* ParsePasswdLine(char* line) {
 }
 
 void setpwent(void) {
-  if (g_pw_fd >= 0) {
-    close(g_pw_fd);
-  }
-  g_pw_fd = OpenDb("/etc/passwd");
+  ReaderOpen(&g_pw_reader, "/etc/passwd");
 }
 
 void endpwent(void) {
-  if (g_pw_fd >= 0) {
-    close(g_pw_fd);
-    g_pw_fd = -1;
-  }
+  ReaderClose(&g_pw_reader);
 }
 
 struct passwd* getpwent(void) {
-  if (g_pw_fd < 0) {
+  if (g_pw_reader.fd < 0) {
     setpwent();
-    if (g_pw_fd < 0) {
+    if (g_pw_reader.fd < 0) {
       errno = ENOENT;
       return NULL;
     }
   }
   for (;;) {
     char line[PWD_LINE_MAX];
-    int n = ReadLine(g_pw_fd, line, sizeof(line));
+    int n = ReadLine(&g_pw_reader, line, sizeof(line));
     if (n < 0) {
       return NULL;
     }
@@ -163,7 +189,7 @@ struct passwd* getpwuid(uid_t uid) {
 
 /* ---- group ---- */
 
-static int g_gr_fd = -1;
+static LineReader g_gr_reader = {-1, {0}, 0, 0};
 static struct group g_gr;
 static char g_gr_buf[PWD_LINE_MAX];
 static char* g_gr_fields[GRP_FIELDS];
@@ -216,30 +242,24 @@ static struct group* ParseGroupLine(char* line) {
 }
 
 void setgrent(void) {
-  if (g_gr_fd >= 0) {
-    close(g_gr_fd);
-  }
-  g_gr_fd = OpenDb("/etc/group");
+  ReaderOpen(&g_gr_reader, "/etc/group");
 }
 
 void endgrent(void) {
-  if (g_gr_fd >= 0) {
-    close(g_gr_fd);
-    g_gr_fd = -1;
-  }
+  ReaderClose(&g_gr_reader);
 }
 
 struct group* getgrent(void) {
-  if (g_gr_fd < 0) {
+  if (g_gr_reader.fd < 0) {
     setgrent();
-    if (g_gr_fd < 0) {
+    if (g_gr_reader.fd < 0) {
       errno = ENOENT;
       return NULL;
     }
   }
   for (;;) {
     char line[PWD_LINE_MAX];
-    int n = ReadLine(g_gr_fd, line, sizeof(line));
+    int n = ReadLine(&g_gr_reader, line, sizeof(line));
     if (n < 0) {
       return NULL;
     }
@@ -356,31 +376,25 @@ int initgroups(const char* user, gid_t group) {
   return setgroups(ngroups, groups);
 }
 
-static int g_shells_fd = -1;
+static LineReader g_shells_reader = {-1, {0}, 0, 0};
 static int g_shells_default;
 static char g_shell_line[PWD_LINE_MAX];
 
 void setusershell(void) {
-  if (g_shells_fd >= 0) {
-    close(g_shells_fd);
-  }
-  g_shells_fd = open("/etc/shells", O_RDONLY);
+  ReaderOpen(&g_shells_reader, "/etc/shells");
   g_shells_default = 0;
 }
 
 void endusershell(void) {
-  if (g_shells_fd >= 0) {
-    close(g_shells_fd);
-    g_shells_fd = -1;
-  }
+  ReaderClose(&g_shells_reader);
   g_shells_default = 0;
 }
 
 char* getusershell(void) {
-  if (g_shells_fd < 0 && g_shells_default == 0) {
+  if (g_shells_reader.fd < 0 && g_shells_default == 0) {
     setusershell();
   }
-  if (g_shells_fd < 0) {
+  if (g_shells_reader.fd < 0) {
     if (g_shells_default == 0) {
       g_shells_default = 1;
       return "/bin/sh";
@@ -388,7 +402,7 @@ char* getusershell(void) {
     return NULL;
   }
   for (;;) {
-    int n = ReadLine(g_shells_fd, g_shell_line, sizeof(g_shell_line));
+    int n = ReadLine(&g_shells_reader, g_shell_line, sizeof(g_shell_line));
     char* p;
     char* end;
     if (n <= 0) {

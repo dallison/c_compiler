@@ -2,8 +2,8 @@
 //  memcpy.s
 //  aarch64 support
 //
-//  Copy memory with 128-bit SIMD loads and stores.  AArch64 allows
-//  unaligned Q accesses, so the wide path does not require alignment.
+//  Q accesses must be naturally aligned when SCTLR.A is set. Peel a
+//  shared prefix, or copy bytes if the two alignments cannot coincide.
 //
 
 .text
@@ -15,6 +15,19 @@
 // dest in x0, src in x1, n in x2.
 memcpy:
 	mov x3, x0
+	cmp x2, #16
+	b.lo .Lmemcpy_bytes
+	eor x4, x0, x1
+	tst x4, #15
+	b.ne .Lmemcpy_bytes
+.Lmemcpy_align:
+	tst x0, #15
+	b.eq .Lmemcpy_aligned
+	ldrb w4, [x1], #1
+	strb w4, [x0], #1
+	sub x2, x2, #1
+	b .Lmemcpy_align
+.Lmemcpy_aligned:
 	cmp x2, #64
 	b.lo .Lmemcpy_tail16
 

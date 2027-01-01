@@ -1703,10 +1703,17 @@ static TargetInstruction* SetDestOrMoveToHelperArg(AARCH64Generator* g,
   return to;
 }
 
+// The same DaveOS binaries can run under SCTLR.A. Neither an aggregate
+// copy (e.g. a string initializer) nor a raw memory builtin guarantees
+// even halfword alignment. Use the alignment-aware runtime on that ABI.
+static bool RequireAlignedMemoryOps(void) {
+  return compiler && CompilerTargetTripleIsDaveOS(&compiler->target_triple);
+}
+
 static TargetInstruction* Memcpy(AARCH64Generator* g, TargetInstruction* dest_addr,
                                  TargetInstruction* src_addr, int length,
                                  int src_offset, int dest_offset, bool count_as_call) {
-  if (length <= 64) {
+  if (length <= 64 && (length <= 1 || !RequireAlignedMemoryOps())) {
     TargetInstruction* result = dest_addr;
     int rem = length;
     while (rem >= 8) {
@@ -1833,8 +1840,18 @@ static TargetInstruction* Memzero(AARCH64Generator* g, TargetInstruction* dest_a
                                   int length, int offset) {
   if (length <= 128) {
     TargetInstruction* fill = length > 0 ? ZeroReg(g) : NULL;
-    TargetInstruction* result =
-        EmitMemsetStores(g, dest_addr, fill, length, offset);
+    TargetInstruction* result = dest_addr;
+    // Small initializers must also work in freestanding startup objects.
+    // The frame pointer is 16-byte aligned; an arbitrary pointer isn't.
+    if (RequireAlignedMemoryOps() &&
+        (dest_addr->opcode != (TargetOpcode)AARCH64_OP(fp) || (offset & 7))) {
+      for (int i = 0; i < length; ++i) {
+        result = StoreImmediateSized(g, AARCH64_OP(strb), fill, dest_addr,
+                                     offset + i, kSize32Bit);
+      }
+    } else {
+      result = EmitMemsetStores(g, dest_addr, fill, length, offset);
+    }
     g->base.num_calls--;
     return result;
   }
@@ -4027,18 +4044,25 @@ static TargetInstruction* LowerResult(AARCH64Generator* g, IRNode* node) {
 
 static TargetInstruction* LoadAggregateRegister(AARCH64Generator* g,
                                                TargetInstruction* address,
-                                               int offset, int nbytes) {
-  if (nbytes == 8) {
+                                               int offset, int nbytes,
+                                               TypeRecord* type) {
+  // The ABI slot is eight bytes, but the object need not be that large
+  // or that aligned (e.g. an empty C++ tag or a struct of two ints).
+  bool wide = !RequireAlignedMemoryOps() || TypeRecordAlignment(type) >= nbytes;
+  if (nbytes == 8 && wide) {
     return LoadImmediateSized(g, AARCH64_OP(ldr), address, offset, kSize64Bit);
   }
-  if (nbytes == 4) {
+  if (nbytes == 4 && wide) {
     return LoadImmediateSized(g, AARCH64_OP(ldr), address, offset, kSize32Bit);
   }
-  if (nbytes == 2) {
+  if (nbytes == 2 && wide) {
     return LoadImmediateSized(g, AARCH64_OP(ldrh), address, offset, kSize32Bit);
   }
   if (nbytes == 1) {
     return LoadImmediateSized(g, AARCH64_OP(ldrb), address, offset, kSize32Bit);
+  }
+  if (nbytes == 0) {
+    return Emit(g, NewInstruction1(AARCH64_OP(mov), ZeroReg(g)));
   }
   TargetInstruction* value = NULL;
   for (int i = 0; i < nbytes; i++) {
@@ -4065,16 +4089,17 @@ static TargetInstruction* LoadAggregateRegister(AARCH64Generator* g,
 static void StoreAggregateRegister(AARCH64Generator* g,
                                    TargetInstruction* value,
                                    TargetInstruction* address, int offset,
-                                   int nbytes) {
-  if (nbytes == 8) {
+                                   int nbytes, TypeRecord* type) {
+  bool wide = !RequireAlignedMemoryOps() || TypeRecordAlignment(type) >= nbytes;
+  if (nbytes == 8 && wide) {
     StoreImmediateSized(g, AARCH64_OP(str), value, address, offset, kSize64Bit);
     return;
   }
-  if (nbytes == 4) {
+  if (nbytes == 4 && wide) {
     StoreImmediateSized(g, AARCH64_OP(str), value, address, offset, kSize32Bit);
     return;
   }
-  if (nbytes == 2) {
+  if (nbytes == 2 && wide) {
     StoreImmediateSized(g, AARCH64_OP(strh), value, address, offset, kSize32Bit);
     return;
   }
@@ -4109,14 +4134,14 @@ static TargetInstruction* LowerAggregateResult(AARCH64Generator* g,
   }
   assert(size > 0 && size <= 16);
   int first = size > 8 ? 8 : size;
-  TargetInstruction* lo = LoadAggregateRegister(g, address, 0, first);
+  TargetInstruction* lo = LoadAggregateRegister(g, address, 0, first, node->type);
   TargetInstruction* result_reg =
       EmitSymbol(g, NewInstruction(AARCH64_OP(resulti)));
   TargetInstruction* move =
       Emit(g, CopyInstructionSize(NewInstruction1(AARCH64_OP(mov), lo), 0));
   move->dest = result_reg;
   if (size > 8) {
-    TargetInstruction* hi = LoadAggregateRegister(g, address, 8, size - 8);
+    TargetInstruction* hi = LoadAggregateRegister(g, address, 8, size - 8, node->type);
     TargetInstruction* result_hi =
         EmitSymbol(g, NewInstruction(AARCH64_OP(resulti1)));
     TargetInstruction* move_hi =
@@ -4134,12 +4159,12 @@ static TargetInstruction* LowerCaptureAggregateResult(AARCH64Generator* g,
   int size = node->type != NULL ? node->type->size : 0;
   assert(size > 0 && size <= 16);
   int first = size > 8 ? 8 : size;
-  StoreAggregateRegister(g, call, destination, 0, first);
+  StoreAggregateRegister(g, call, destination, 0, first, node->type);
   TargetInstruction* last = call;
   if (size > 8) {
     call->flags |= AARCH64_INST_PAIR_RETURN;
     TargetInstruction* hi = EmitSymbol(g, NewInstruction(AARCH64_OP(r1)));
-    StoreAggregateRegister(g, hi, destination, 8, size - 8);
+    StoreAggregateRegister(g, hi, destination, 8, size - 8, node->type);
     last = hi;
   }
   return SetLoweredNode(node, last);
@@ -5458,7 +5483,8 @@ static bool TryEvalSmallLengths(IRNode* expr, int depth, int64_t vals[2],
 
 static TargetInstruction* TryLowerInlineMemCall(AARCH64Generator* g,
                                                 IRNode* node) {
-  if (!OptLevel1() || (node->flags & kIRStructReturnCall) != 0 ||
+  if (!OptLevel1() || RequireAlignedMemoryOps() ||
+      (node->flags & kIRStructReturnCall) != 0 ||
       node->inputs.length != 4) {
     return NULL;
   }
@@ -5846,11 +5872,7 @@ static TargetInstruction* LowerCall(AARCH64Generator* g, IRNode* node) {
     }
     bool fresh = false;
     if (TypePassedAsAArch64Aggregate(arg_node->type) && arg_node->type->size <= 8) {
-      arg = Emit(g, CopyInstructionSize(
-                        NewInstruction2(
-                            AARCH64_OP(ldr), arg,
-                            GetIntConstant(g, NULL, kTargetType32Bit, 0)),
-                        0));
+      arg = LoadAggregateRegister(g, arg, 0, arg_node->type->size, arg_node->type);
       fresh = true;
     } else {
       // Lowering can hand several IR nodes the same instruction (a no-op
@@ -5994,9 +6016,7 @@ static TargetInstruction* LowerCall(AARCH64Generator* g, IRNode* node) {
             // A struct less than 8 bytes is passed directly on stack.  The
             // Materialize call will result in the address of the struct.  We
             // need to load it.
-            arg = Emit(g, CopyInstructionSize(NewInstruction2(
-                               AARCH64_OP(ldr), arg,
-                               GetIntConstant(g, NULL, kTargetType32Bit, 0)), 0));
+            arg = LoadAggregateRegister(g, arg, 0, size, arg_node->type);
           }
         }
         PushArg(g, arg_node, arg, arg_location->location.offset);

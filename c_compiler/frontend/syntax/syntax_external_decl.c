@@ -1187,7 +1187,7 @@ static ASTNode* InheritStaticMemberInitializer(
 
 // Appends the variable declaration for `sym` to `declarations`, records an
 // out-of-class static data member definition on its class, and analyzes
-// constant variables immediately so they can be used in constant expressions.
+// declarations needed by subsequent constant expressions immediately.
 static void AppendExternalVariableDeclaration(TypeParser* parser,
                                               Vector* declarations,
                                               Symbol* sym, Symbol* old_sym,
@@ -1204,12 +1204,17 @@ static void AppendExternalVariableDeclaration(TypeParser* parser,
         syntax->parsing_template_declaration &&
             !syntax->parsing_template_specialization);
   }
+  // A namespace body is parsed as a single declaration list. Complete `T a[]`
+  // now so sizeof(a) and range-for loops later in that list see its bound.
+  bool infer_array_bound = CompilerIsCXX() && initializer != NULL &&
+                           TypeIsArray(sym->type) &&
+                           sym->type->info.array.is_flexible;
   // A variable template's initializer is value-dependent on its template
   // parameters; it is analyzed and folded per use (see
   // MarkTemplateDeclaration / TypeInstantiateVariableTemplateConstant),
   // never eagerly at the point of definition.
   if (!syntax->parsing_template_declaration &&
-      (sym->flags.is_constexpr || sym->flags.is_constinit ||
+      (infer_array_bound || sym->flags.is_constexpr || sym->flags.is_constinit ||
        (TypeIsConst(sym->type) && !TypeIsStructOrUnion(sym->type)))) {
     SemanticAnalyzeVariableDefinition(syntax,
                                       (VariableDeclarationASTNode*)decl);

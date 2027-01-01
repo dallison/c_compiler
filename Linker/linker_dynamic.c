@@ -724,9 +724,13 @@ static SectionGroup* NewDynamicLinkerGroup(Linker* linker,
                                         section->header.flags,
                                         section->header.addralign);
   VectorAppend(&group->components, NewGroupedSection(section));
+  VectorAppend(&linker->section_groups, group);
+  if (linker->fully_static && linker->custom_linker_script) {
+    // Static GOT groups participate in normal script input placement.
+    return group;
+  }
   group->segment = segment;
   VectorAppend(&segment->sections, group);
-  VectorAppend(&linker->section_groups, group);
   SegmentMemoryRegion* region = SegmentDefaultRegion(segment);
   VectorAppend(&region->sections, NewString(section->name.value));
   return group;

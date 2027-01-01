@@ -320,7 +320,7 @@ void StructAddSyntheticMember(Struct* str, StructMember* member) {
   }
 }
 
-bool RelayoutStruct(Struct* str) {
+void RelayoutNonVirtualMembers(Struct* str) {
   bool is_union = str->is_union;
   str->next_offset = 0;
   str->current_offset = 0;
@@ -328,10 +328,15 @@ bool RelayoutStruct(Struct* str) {
   str->non_virtual_size = 0;
   str->alignment = 1;
   str->next_bit_pos = 65;
+  // The hidden pointer is declared last but occupies the first slot.
+  if (str->vptr_member != NULL) {
+    str->size = str->next_offset = str->alignment = SizeofPointer();
+    str->vptr_member->byte_offset = 0;
+  }
   LayoutCXXBaseSpecifiers(str);
   for (size_t i = 0; i < str->members.length; i++) {
     StructMember* m = str->members.value.p[i];
-    if (m->is_static || m->is_member_function || m->is_using_declaration ||
+    if (m == str->vptr_member || m->is_static || m->is_member_function || m->is_using_declaration ||
         StructMemberIsNestedType(m)) {
       continue;
     }
@@ -379,6 +384,10 @@ bool RelayoutStruct(Struct* str) {
     }
   }
   str->non_virtual_size = str->size;
+}
+
+bool RelayoutStruct(Struct* str) {
+  RelayoutNonVirtualMembers(str);
   LayoutCXXVirtualBaseSpecifiers(str);
   FinalizeStructAlignment(str);
   return true;

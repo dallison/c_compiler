@@ -422,6 +422,7 @@ SectionGroup* NewSectionGroup(const String* name, int32_t type,
   group->segment = NULL;
   group->address = 0;
   group->region = NULL;
+  group->script_output = NULL;
   return group;
 }
 
@@ -1565,16 +1566,72 @@ static uint64_t AlignUpU64(uint64_t value, uint64_t align) {
   return ((value + align - 1) / align) * align;
 }
 
+static ConfigScriptOutput* ScriptOutputForSection(Linker* linker,
+                                                  const char* name) {
+  for (size_t i = 0; i < linker->config.script_outputs.length; i++) {
+    ConfigScriptOutput* output = linker->config.script_outputs.value.p[i];
+    for (size_t j = output->first_pattern; j < output->end_pattern; j++) {
+      String* pattern = output->region->sections.value.p[j];
+      if (LinkerConfigPatternMatch(pattern->value, name)) {
+        return output;
+      }
+    }
+  }
+  return NULL;
+}
+
+static ConfigScriptOutput* ScriptBSSOutput(Linker* linker) {
+  ConfigScriptOutput* output = ScriptOutputForSection(linker, ".bss");
+  return output != NULL ? output : ScriptOutputForSection(linker, "COMMON");
+}
+
+// Consume each command exactly once, including commands around empty outputs.
+// Capture symbol values here; publishing them still waits until after normal
+// symbols have been assigned (in particular for PROVIDE).
+static uint64_t AdvanceScriptDot(Linker* linker, size_t boundary, uint64_t dot) {
+  Vector* assignments = &linker->config.script_symbols;
+  while (linker->next_script_assignment < assignments->length) {
+    ConfigScriptSymbol* spec =
+        assignments->value.p[linker->next_script_assignment];
+    if (spec->boundary > boundary) {
+      break;
+    }
+    linker->next_script_assignment++;
+    if (spec->boundary == 0) {
+      continue;
+    }
+    uint64_t value = spec->has_absolute ? spec->absolute
+                                        : AlignUpU64(dot, spec->align);
+    value += spec->addend;
+    if (StringEqual(&spec->name, ".")) {
+      // An explicit initial address can replace the implicit header bias.
+      if (value < dot && !(spec->boundary == 1 && spec->has_absolute)) {
+        LinkerError(NULL, "location counter moved backwards from 0x%" PRIx64
+                          " to 0x%" PRIx64, dot, value);
+        linker->num_errors++;
+        continue;
+      }
+      dot = value;
+    } else {
+      spec->absolute = value;
+    }
+  }
+  return dot;
+}
+
 static void ApplyScriptSymbols(Linker* linker, uint64_t image_end) {
   for (size_t i = 0; i < linker->config.script_symbols.length; i++) {
     ConfigScriptSymbol* spec = linker->config.script_symbols.value.p[i];
+    if (StringEqual(&spec->name, ".")) {
+      continue;
+    }
     LinkerSymbol* existing =
         LinkerFindSymbol(&linker->global_symbol_table, spec->name.value);
     if (spec->provide && existing != NULL && existing->defined) {
       continue;
     }
     uint64_t address = image_end;
-    if (spec->has_absolute) {
+    if (spec->boundary != 0 || spec->has_absolute) {
       address = spec->absolute;
     } else if (!spec->image_end && spec->patterns.length > 0) {
       bool found = false;
@@ -1610,7 +1667,9 @@ static void ApplyScriptSymbols(Linker* linker, uint64_t image_end) {
         address = start;
       }
     }
-    address = AlignUpU64(address, spec->align);
+    if (spec->boundary == 0) {
+      address = AlignUpU64(address, spec->align);
+    }
     InventSymbol(linker, spec->name.value, 8, address);
   }
 }
@@ -1877,6 +1936,15 @@ static int CompareGroupRegion(const void* a, const void* b) {
     }
     return 1;
   }
+  if (g1->script_output != g2->script_output) {
+    if (g1->script_output == NULL) {
+      return 1;
+    }
+    if (g2->script_output == NULL) {
+      return -1;
+    }
+    return g1->script_output->index < g2->script_output->index ? -1 : 1;
+  }
   return SectionOrderInRegion(g1) - SectionOrderInRegion(g2);
 }
 
@@ -1892,9 +1960,13 @@ static uint64_t AlignedStartAddress(SegmentMemoryRegion* region, uint64_t file_o
 // Assign addresses to all the sections held within the segment.
 // The starting address is passed.
 static void AssignSegmentSectionAddresses(Linker* linker, Segment* segment, uint64_t last_segment_end, uint64_t file_offset) {
+  ConfigScriptOutput* bss = ScriptBSSOutput(linker);
   for (size_t i = 0; i < segment->sections.length; i++) {
     SectionGroup* group = segment->sections.value.p[i];
     AssignGroupRegion(segment, group);
+    if (linker->custom_linker_script && group->region != NULL) {
+      group->script_output = ScriptOutputForSection(linker, group->name.value);
+    }
   }
   // Sort regions in address order.
   VectorSortPointers(&segment->sections, CompareGroupRegion);
@@ -1989,6 +2061,11 @@ static void AssignSegmentSectionAddresses(Linker* linker, Segment* segment, uint
     if (group->address == 0) {
       group->address = addr != 0 ? addr : last_segment_end;
     }
+    ConfigScriptOutput* output = group->script_output;
+    if (output != NULL) {
+      group->address = AdvanceScriptDot(linker, output->index, group->address);
+      group->region->next = group->address;
+    }
     // Concatenate all the component sections, assigning
     // consecutive addresses.
     for (size_t j = 0; j < group->components.length; j++) {
@@ -2024,6 +2101,16 @@ static void AssignSegmentSectionAddresses(Linker* linker, Segment* segment, uint
         }
         
       }
+    }
+    // A boundary belongs to the preceding output, before any implicit
+    // alignment or MEMORY change for the next one. Defer boundaries around
+    // BSS until its separate pass, after the TLS image has been reserved.
+    SectionGroup* next = i + 1 < segment->sections.length
+                             ? segment->sections.value.p[i + 1] : NULL;
+    if (output != NULL && (next == NULL || next->script_output != output) &&
+        output != bss && (bss == NULL || output->index + 1 != bss->index)) {
+      addr = AdvanceScriptDot(linker, output->index + 1, group->region->next);
+      group->region->next = addr;
     }
     uint64_t padding = RegionPadding(group);
     if (padding == 0) {
@@ -2332,6 +2419,12 @@ void LinkerLinkAllFiles(Linker* linker) {
   // Add compact runtime symbol metadata only when stacktrace support is linked.
   LinkerStacktracePrepare(linker);
 
+  // Scripted static GOTs are inputs like any other: the script may place
+  // them before .data, even in the same MEMORY region as .text.
+  if (static_got && linker->custom_linker_script) {
+    DynamicLinkerCreateStaticGOTGroups(linker);
+  }
+
   // Assign all section groups to their appropriate segments.
   AssignSectionGroupsToSegments(linker);
   
@@ -2350,13 +2443,18 @@ void LinkerLinkAllFiles(Linker* linker) {
     // Again, for the boundary symbols just added.
     LinkerApplyVersionScript(linker);
     DynamicLinkerCreateDynamicLinkerGroups(linker);
-  } else if (static_got) {
+  } else if (static_got && !linker->custom_linker_script) {
     DynamicLinkerCreateStaticGOTGroups(linker);
   }
   
   // Assign addresses to all sections.
+  linker->next_script_assignment = 0;
  
   int num_program_headers = 2;  // Code and data PT_LOAD segments.
+  if (linker->fully_static && linker->custom_linker_script &&
+      linker->config.script_load_count != 0) {
+    num_program_headers = (int)linker->config.script_load_count;
+  }
   if (!linker->building_dso) {
     num_program_headers++;  // PT_PHDR.
   }
@@ -2454,8 +2552,12 @@ void LinkerLinkAllFiles(Linker* linker) {
     AssignSegmentSectionAddresses(linker, &linker->tls_segment, SegmentEndAddress(&linker->data_segment), 0);
   }
  
-  // Define the '_edata' symbol for the last assigned address.
-  InventSymbol(linker, "_edata", 8, SegmentEndAddress(&linker->data_segment));
+  // A single MEMORY region can contain both code and writable loads. In
+  // that case the code region owns the cursor even after initialized data.
+  Segment* image_tail = SegmentEndAddress(&linker->data_segment) != 0
+                            ? &linker->data_segment : &linker->code_segment;
+  uint64_t data_end = SegmentEndAddress(image_tail);
+  InventSymbol(linker, "_edata", 8, data_end);
 
   // A TLS symbol's value is its offset within the TLS block, which is what a
   // local-exec relocation needs, so the TLS sections cannot also carry a load
@@ -2468,7 +2570,6 @@ void LinkerLinkAllFiles(Linker* linker) {
   // here, before .bss is placed.  Executables and DSOs both remap PT_TLS this
   // way (see elf_writer.c), so a DSO's TLS image needs the same room.
   {
-    uint64_t data_end = SegmentEndAddress(&linker->data_segment);
     uint64_t tls_image_span = LinkerTLSImageSpan(linker, data_end);
     if (tls_image_span != 0) {
       linker->tls_image_address = data_end;
@@ -2482,19 +2583,15 @@ void LinkerLinkAllFiles(Linker* linker) {
           break;
         }
       }
-      SetSegmentEndAddress(&linker->data_segment, data_end + tls_image_span);
+      SetSegmentEndAddress(image_tail, data_end + tls_image_span);
     }
   }
 
-  // The .bss (nobits) address is just after initialized data.  A
-  // program with no writable .data (typical 65C02 C: text+.rodata only)
-  // leaves the data segment end at 0, because an empty segment never
-  // gets a start address.  Commons still need a home; place them after
-  // the code/rodata image so __free_list and friends are not linked at
-  // zp address 0/1.
-  linker->nobits_address = SegmentEndAddress(&linker->data_segment);
-  if (linker->nobits_address == 0) {
-    linker->nobits_address = SegmentEndAddress(&linker->code_segment);
+  linker->nobits_address = SegmentEndAddress(image_tail);
+  ConfigScriptOutput* bss_output = ScriptBSSOutput(linker);
+  if (bss_output != NULL) {
+    linker->nobits_address = AdvanceScriptDot(linker, bss_output->index,
+                                              linker->nobits_address);
   }
   addr = linker->nobits_address;
   // Each object's own .bss comes first: its symbols are offsets into it.
@@ -2512,6 +2609,7 @@ void LinkerLinkAllFiles(Linker* linker) {
 
   LinkerAssignCommonSymbolAddresses(linker, &addr);
   linker->nobit_size = addr - linker->nobits_address;
+  addr = AdvanceScriptDot(linker, linker->config.script_outputs.length + 1, addr);
 
   // Define the '_end' symbol for the last assigned address.
   InventSymbol(linker, "_end", 8, addr);
@@ -3224,6 +3322,12 @@ static void AssignSectionIndexes(Linker* linker, ELFWriterFile* elf) {
 // Now that we have all the sections assigned to their segments, insert
 // the segments into the ELF file.
 static void InsertSegments(Linker* linker, ELFWriterFile* elf) {
+  // Dynamic metadata is assigned to the linker's own loads after script
+  // placement. Regrouping it by pattern here would put RX-resident dynsym
+  // in the writable load, spanning the entire gap between MEMORY regions.
+  size_t load_count = linker->fully_static && linker->custom_linker_script
+                          ? linker->config.script_load_count : 0;
+  ELFWriterSegment** loads = calloc(load_count + 1, sizeof(*loads));
   ELFWriterSegment* code_segment = NewELFWriterSegment(PT(load),
                                                        PF(r) | PF(x),
                                                        linker->code_segment.config->alignment);
@@ -3252,29 +3356,71 @@ static void InsertSegments(Linker* linker, ELFWriterFile* elf) {
   // NOTE: the first section is a NULL section so we don't count that.
   for (size_t i = 1; i < elf->sections.length; i++) {
     ELFWriterSection* section = elf->sections.value.p[i];
+    ELFWriterSegment* load = (section->header.flags & SHF(write)) != 0
+                                 ? data_segment : code_segment;
     if (section->header.type == SHT(dynamic)) {
       ELFWriterSegmentAddSection(dynamic_segment, section);
-      ELFWriterSegmentAddSection(LinkerPositionIndependent(linker) ? data_segment
-                                                                   : code_segment,
-                                 section);
+      load = LinkerPositionIndependent(linker) ? data_segment : code_segment;
     } else if (StringEqual(&section->name, ".interp")) {
       ELFWriterSegmentAddSection(interpreter_segment, section);
-      ELFWriterSegmentAddSection(code_segment, section);
+      load = code_segment;
     } else if ((section->header.flags & SHF(tls)) != 0) {
       ELFWriterSegmentAddSection(tls_segment, section);
+      continue;
     } else if ((section->header.flags & SHF(alloc)) == 0) {
       // File-only sections (debug info, tls absolute fixups) are not mapped.
       continue;
-    } else if ((section->header.flags & SHF(write)) == 0) {
-      ELFWriterSegmentAddSection(code_segment, section);
-    } else {
-      ELFWriterSegmentAddSection(data_segment, section);
+    }
+    if (load_count != 0) {
+      ConfigScriptOutput* output = StringEqual(&section->name, ".bss")
+                                       ? ScriptBSSOutput(linker)
+                                       : ScriptOutputForSection(linker, section->name.value);
+      if (output != NULL && output->load_id != 0) {
+        ELFWriterSegment** slot = &loads[output->load_id];
+        if (*slot == NULL) {
+          int flags = output->load_flags == -1 ? PF(r) : output->load_flags;
+          *slot = NewELFWriterSegment(PT(load), flags, load->header.align);
+        }
+        load = *slot;
+        if (output->load_flags == -1) {
+          if (section->header.flags & SHF(write)) {
+            load->header.flags |= PF(w);
+          }
+          if (section->header.flags & SHF(execinstr)) {
+            load->header.flags |= PF(x);
+          }
+        }
+      } else if (elf->segments.length != 0) {
+        // Orphans such as .gcc_except_table can share the last page of
+        // the preceding output. Do not emit a second overlapping PT_LOAD
+        // for them when its access permissions would be identical.
+        ELFWriterSegment* prev = elf->segments.value.p[elf->segments.length - 1];
+        if (prev->header.flags == load->header.flags) {
+          load = prev;
+        }
+      }
+      // First use is in address order and excludes empty scripted loads.
+      if (load->sections.length == 0) {
+        VectorAppend(&elf->segments, load);
+      }
+    }
+    if (linker->custom_linker_script && load->sections.length != 0) {
+      section->load_start = load->sections.value.p[0];
+    }
+    ELFWriterSegmentAddSection(load, section);
+  }
+  free(loads);
+  if (load_count == 0) {
+    VectorAppend(&elf->segments, code_segment);
+    VectorAppend(&elf->segments, data_segment);
+  } else {
+    if (code_segment->sections.length == 0) {
+      ELFWriterSegmentDelete(code_segment);
+    }
+    if (data_segment->sections.length == 0) {
+      ELFWriterSegmentDelete(data_segment);
     }
   }
-  
-  // Append the segments to the ELF file.
-  VectorAppend(&elf->segments, code_segment);
-  VectorAppend(&elf->segments, data_segment);
   
   // If we have any TLS sections add the tls segment to the output
   // file.  Otherwise we can delete the empty segment.

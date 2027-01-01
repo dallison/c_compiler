@@ -410,7 +410,7 @@ static bool FoldConstantDivision(Generator* gen, BasicBlock* block,
 // instruction.  For exmaple, multiplication is an expensive operation on most
 // processors so if we can convert it to a shift the program might run faster.
 static void ReduceNodeStrength(Generator* gen, BasicBlock* block,
-                               IRNode* node) {
+                               IRNode* node, bool has_checkpoint) {
   // A non-NULL dest means this node's result must be written into a specific
   // merge temporary (e.g. the shared tmp for the arms of `a || b`, `a && b` or
   // a `?:`).  The simplifications below replace `node` with one of its inputs,
@@ -421,9 +421,11 @@ static void ReduceNodeStrength(Generator* gen, BasicBlock* block,
   if (node->dest != NULL) {
     return;
   }
-  for (size_t i = 0; i < node->inputs.length; i++) {
-    if (IRCheckpointBetween(node->inputs.value.p[i], node)) {
-      return;
+  if (has_checkpoint) {
+    for (size_t i = 0; i < node->inputs.length; i++) {
+      if (IRCheckpointBetween(node->inputs.value.p[i], node)) {
+        return;
+      }
     }
   }
   switch (node->opcode) {
@@ -1094,12 +1096,24 @@ static void ReduceNodeStrength(Generator* gen, BasicBlock* block,
 void StrengthReductionOptimization(Generator* gen) {
   for (size_t i = 0; i < gen->basic_blocks.length; i++) {
     BasicBlock* block = gen->basic_blocks.value.p[i];
+    // Aggregate initialization can reuse one base address for thousands of
+    // stores. Scanning from that definition for each use is quadratic, even
+    // in a block with no checkpoints. Strength reduction never inserts one.
+    bool has_checkpoint = false;
+    for (IRNode* inst = BasicBlockBegin(block);
+         !BasicBlockIsEmpty(block) && inst != BasicBlockEnd(block);
+         inst = IRNext(inst)) {
+      if (IRIsObservableCheckpoint(inst)) {
+        has_checkpoint = true;
+        break;
+      }
+    }
     IRNode* next;
     for (IRNode* inst = BasicBlockBegin(block);
          !BasicBlockIsEmpty(block) && inst != BasicBlockEnd(block);
          inst = next) {
       next = IRNext(inst);
-      ReduceNodeStrength(gen, block, inst);
+      ReduceNodeStrength(gen, block, inst, has_checkpoint);
     }
   }
 }

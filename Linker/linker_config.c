@@ -46,11 +46,14 @@ void LinkerConfigInitEmpty(LinkerConfig* config) {
   VectorInit(&config->segments);
   StringInit(&config->entry_symbol, NULL);
   VectorInit(&config->discard_patterns);
+  VectorInit(&config->script_outputs);
+  config->script_load_count = 0;
   VectorInit(&config->script_symbols);
   VectorInit(&config->script_data);
 }
 
 void LinkerConfigDestruct(LinkerConfig* config) {
+  VectorDestructWithContents(&config->script_outputs, NULL, true);
   VectorDestructWithContents(&config->segments,
                              (VectorElementDestructor)ConfigSegmentDestruct,
                              /*free_element=*/true);

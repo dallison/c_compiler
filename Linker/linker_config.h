@@ -27,6 +27,17 @@ typedef struct {
   uint64_t trailing_align;  // From `. = ALIGN(n)` at the end of a region.
 } ConfigRegion;
 
+// Output sections share a MEMORY cursor, but retain their own input ranges
+// and PT_LOAD identities. Indices are one-based (zero means unspecified).
+typedef struct {
+  size_t index;
+  ConfigRegion* region;
+  size_t first_pattern;
+  size_t end_pattern;
+  size_t load_id;
+  int load_flags;  // -1 for inferred permissions.
+} ConfigScriptOutput;
+
 // A symbol assignment from the linker script (`_etext = .`, PROVIDE(...)).
 typedef struct {
   String name;
@@ -35,6 +46,10 @@ typedef struct {
   bool has_absolute;
   uint64_t absolute;
   uint64_t align;
+  // Between output sections: evaluate before this output, or one past the
+  // last. Assignments to "." advance the cursor instead of defining a symbol.
+  size_t boundary;
+  uint64_t addend;
   Vector patterns;      // Section globs whose end address defines `.`.
   // For `.` before any input of its output section: that section's globs,
   // whose lowest start address defines `.`.
@@ -68,6 +83,8 @@ typedef struct {
   Vector segments;          // Vector of ConfigSegment*.
   String entry_symbol;      // From ENTRY() in a linker script, or empty.
   Vector discard_patterns;  // Section globs from /DISCARD/.
+  Vector script_outputs;    // ConfigScriptOutput*, in SECTIONS order.
+  size_t script_load_count;
   Vector script_symbols;    // ConfigScriptSymbol*.
   Vector script_data;       // ConfigScriptData*.
 } LinkerConfig;

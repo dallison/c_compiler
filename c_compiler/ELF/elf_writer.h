@@ -58,6 +58,7 @@ typedef struct ELFWriterSection {
   Vector* relocations;      // Relocations (if this is a relocation section).
   uint64_t address;             // Address assigned to section.
   uint64_t padding;          // Padding to next section.
+  struct ELFWriterSection* load_start;  // First section of a scripted PT_LOAD.
   void* user_data;           // Opaque user data.
 } ELFWriterSection;
 

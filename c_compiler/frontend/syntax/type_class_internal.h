@@ -36,6 +36,7 @@ void UpdateStructSize(Struct* str, TypeRecord* member_type, bool is_union);
 void StructLayoutDataMember(Struct* str, StructMember* member);
 void FinalizeStructAlignment(Struct* str);
 void StructApplyLayoutAttributes(Struct* str, const Vector* attrs);
+void RelayoutNonVirtualMembers(Struct* str);
 bool RelayoutStruct(Struct* str);
 // Re-lays out class template specializations instantiated while one of their
 // data members' class types was incomplete, once those types are complete.

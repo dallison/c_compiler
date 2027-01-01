@@ -25,6 +25,20 @@ memmove:
 	mov x3, x0
 	add x0, x0, x2
 	add x1, x1, x2
+	// Align both ends before the first backward Q access (SCTLR.A).
+	cmp x2, #16
+	b.lo .Lmemmove_back_bytes
+	eor x4, x0, x1
+	tst x4, #15
+	b.ne .Lmemmove_back_bytes
+.Lmemmove_align:
+	tst x0, #15
+	b.eq .Lmemmove_aligned
+	ldrb w4, [x1, #-1]!
+	strb w4, [x0, #-1]!
+	sub x2, x2, #1
+	b .Lmemmove_align
+.Lmemmove_aligned:
 	cmp x2, #64
 	b.lo .Lmemmove_back16
 

@@ -135,6 +135,7 @@ typedef struct SectionGroup {
   int64_t alignment;
   uint64_t address;
   struct SegmentMemoryRegion* region;
+  ConfigScriptOutput* script_output;
 } SectionGroup;
 
 SectionGroup* NewSectionGroup(const String* name, int32_t type,
@@ -239,6 +240,7 @@ typedef struct Linker {
   bool print_sections;
   
   LinkerConfig config;
+  size_t next_script_assignment;  // Cursor through ordered SECTIONS commands.
   
   int num_errors;
   // Absolute data relocations of thread-local symbols. The symbol value is an

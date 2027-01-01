@@ -2805,8 +2805,11 @@ static bool MemberDeclarationLooksLikeFunction(Lex* lex) {
                           LexLookingAt(lex, TOK(comma)))) {
         break;
       }
-      if (angles == 0 && LexLookingAt(lex, TOK(lparen)) &&
-          previous_was_identifier) {
+      // A top-level `operator` already identifies a function. Scanning its
+      // name would count the `<` in `operator<` as an unmatched template opener.
+      if (angles == 0 &&
+          (LexLookingAt(lex, TOK(operator)) ||
+           (previous_was_identifier && LexLookingAt(lex, TOK(lparen))))) {
         result = true;
         break;
       }

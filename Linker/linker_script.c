@@ -91,6 +91,7 @@ typedef struct {
   String type;
   uint64_t flags;
   bool has_flags;
+  size_t load_id;
 } ScriptPhdr;
 
 typedef struct {
@@ -102,16 +103,7 @@ typedef struct {
   bool discard;
 } ScriptSection;
 
-typedef struct {
-  String name;
-  bool provide;
-  bool image_end;
-  bool has_absolute;
-  uint64_t absolute;
-  uint64_t align;
-  Vector patterns;
-  Vector start_patterns;
-} ScriptSymbol;
+typedef ConfigScriptSymbol ScriptSymbol;
 
 struct ScriptAst {
   Vector memories;  // ScriptMemory*
@@ -1024,6 +1016,44 @@ static void AddDotSymbol(ScriptParser* p, Vector* patterns, const char* name,
   VectorAppend(&p->ast->symbols, sym);
 }
 
+// Keep location-counter operations in source order. ALIGN(n) rounds the
+// current location; ALIGN(address, n) instead rounds an explicit address.
+static void ParseBoundaryAssignment(ScriptParser* p, const char* name,
+                                    bool provide) {
+  ScriptSymbol* sym = NewScriptSymbol(name, provide);
+  sym->boundary = p->ast->sections.length + 1;
+  p->expr_relocatable = false;
+  if (AcceptIdent(p, "ALIGN") || AcceptIdent(p, "BLOCK")) {
+    Expect(p, kTokLParen, "(");
+    if (AcceptIdent(p, ".")) {
+      Expect(p, kTokComma, ",");
+      sym->align = ParseExpression(p);
+    } else {
+      uint64_t first = ParseExpression(p);
+      if (Accept(p, kTokComma)) {
+        sym->has_absolute = true;
+        sym->absolute = AlignUpExpr(first, ParseExpression(p));
+      } else {
+        sym->align = first;
+      }
+    }
+    Expect(p, kTokRParen, ")");
+  } else if (!AcceptIdent(p, ".")) {
+    sym->has_absolute = true;
+    sym->absolute = ParseExpression(p);
+    if (!StringEqual(&sym->name, ".")) {
+      sym->boundary = 0;
+    }
+  }
+  if (Accept(p, kTokPlus)) {
+    sym->addend = ParseExpression(p);
+  }
+  if (p->expr_relocatable && sym->boundary != 0) {
+    ParserError(p, "Unsupported location-counter expression");
+  }
+  VectorAppend(&p->ast->symbols, sym);
+}
+
 static bool ParseProvideOrAssign(ScriptParser* p, Vector* scope_patterns,
                                  bool image_end) {
   bool provide = false;
@@ -1042,6 +1072,13 @@ static bool ParseProvideOrAssign(ScriptParser* p, Vector* scope_patterns,
     StringInit(&name, p->tok.text.value);
     NextToken(p);
     Expect(p, kTokEq, "=");
+    if (scope_patterns == NULL) {
+      ParseBoundaryAssignment(p, name.value, provide);
+      Expect(p, kTokRParen, ")");
+      Accept(p, kTokSemi);
+      StringDestruct(&name);
+      return true;
+    }
     uint64_t align = 0;
     bool is_dot = TokIsIdent(&p->tok, ".") || TokIsIdent(&p->tok, "ALIGN") ||
                   TokIsIdent(&p->tok, "BLOCK");
@@ -1328,16 +1365,6 @@ static void ParseSectionsCommand(ScriptParser* p, ScriptAst* ast) {
     return;
   }
   while (p->tok.kind != kTokRBrace && p->tok.kind != kTokEof) {
-    if (p->tok.kind == kTokIdent && StringEqual(&p->tok.text, ".")) {
-      NextToken(p);
-      if (Accept(p, kTokEq)) {
-        ParseExpression(p);
-        Accept(p, kTokSemi);
-        continue;
-      }
-      ParserError(p, "Expected assignment after '.'");
-      continue;
-    }
     if (AcceptIdent(p, "ASSERT") || AcceptIdent(p, "OVERLAY")) {
       if (Accept(p, kTokLParen)) {
         SkipBalanced(p, kTokLParen, kTokRParen);
@@ -1347,9 +1374,7 @@ static void ParseSectionsCommand(ScriptParser* p, ScriptAst* ast) {
       Accept(p, kTokSemi);
       continue;
     }
-    if (ParseProvideOrAssign(p, &ast->discards, true)) {
-      // Top-level PROVIDE(_end = .) is an image-end symbol.  The empty
-      // discard vector is unused because image_end is set.
+    if (ParseProvideOrAssign(p, NULL, false)) {
       continue;
     }
     if (p->tok.kind == kTokIdent) {
@@ -1357,27 +1382,7 @@ static void ParseSectionsCommand(ScriptParser* p, ScriptAst* ast) {
       StringInit(&name, p->tok.text.value);
       NextToken(p);
       if (Accept(p, kTokEq)) {
-        if (TokIsIdent(&p->tok, ".") || TokIsIdent(&p->tok, "ALIGN") ||
-            TokIsIdent(&p->tok, "BLOCK")) {
-          uint64_t align = 0;
-          if (TokIsIdent(&p->tok, "ALIGN") || TokIsIdent(&p->tok, "BLOCK")) {
-            NextToken(p);
-            Expect(p, kTokLParen, "(");
-            align = ParseExpression(p);
-            if (Accept(p, kTokComma)) {
-              ParseExpression(p);
-            }
-            Expect(p, kTokRParen, ")");
-          } else {
-            NextToken(p);
-          }
-          AddDotSymbol(p, &ast->discards, name.value, false, align, true);
-        } else {
-          ScriptSymbol* sym = NewScriptSymbol(name.value, false);
-          sym->has_absolute = true;
-          sym->absolute = ParseExpression(p);
-          VectorAppend(&ast->symbols, sym);
-        }
+        ParseBoundaryAssignment(p, name.value, false);
         Accept(p, kTokSemi);
         StringDestruct(&name);
         continue;
@@ -1737,6 +1742,7 @@ static void ScriptAstToConfig(ScriptAst* ast, LinkerConfig* config) {
     LinkerConfigAddRegion(segment, mem->name.value, mem->origin, mem->length,
                           false);
   }
+  ScriptPhdr* load = NULL;
   for (size_t i = 0; i < ast->sections.length; i++) {
     ScriptSection* section = ast->sections.value.p[i];
     ScriptMemory* mem = FindMemory(ast, &section->memory);
@@ -1776,12 +1782,33 @@ static void ScriptAstToConfig(ScriptAst* ast, LinkerConfig* config) {
       region = LinkerConfigAddRegion(segment, region_name, origin, length,
                                      false);
     }
+    ConfigScriptOutput* output = calloc(1, sizeof(*output));
+    output->index = i + 1;
+    output->region = region;
+    output->first_pattern = region->sections.length;
+    // A named PT_LOAD applies to subsequent sections until overridden.
+    if (section->phdr.length != 0) {
+      load = FindPhdr(ast, &section->phdr);
+      if (load != NULL && !StringEqual(&load->type, "PT_LOAD") &&
+          !StringEqual(&load->type, "1")) {
+        load = NULL;
+      }
+    }
+    if (load != NULL) {
+      if (load->load_id == 0) {
+        load->load_id = ++config->script_load_count;
+      }
+      output->load_id = load->load_id;
+      output->load_flags = load->has_flags ? (int)load->flags : -1;
+    }
     for (size_t j = 0; j < section->inputs.length; j++) {
       String* input = section->inputs.value.p[j];
       if (!RegionHasSection(region, input->value)) {
         ConfigRegionAddSection(region, input->value);
       }
     }
+    output->end_pattern = region->sections.length;
+    VectorAppend(&config->script_outputs, output);
     if (section->trailing_align > region->trailing_align) {
       region->trailing_align = section->trailing_align;
     }
@@ -1789,19 +1816,12 @@ static void ScriptAstToConfig(ScriptAst* ast, LinkerConfig* config) {
   CopyPatterns(&config->discard_patterns, &ast->discards);
   for (size_t i = 0; i < ast->symbols.length; i++) {
     ScriptSymbol* src = ast->symbols.value.p[i];
-    ConfigScriptSymbol* dst = calloc(1, sizeof(ConfigScriptSymbol));
-    StringInit(&dst->name, src->name.value);
-    VectorInit(&dst->patterns);
-    VectorInit(&dst->start_patterns);
-    dst->provide = src->provide;
-    dst->image_end = src->image_end;
-    dst->has_absolute = src->has_absolute;
-    dst->absolute = src->absolute;
-    dst->align = src->align;
-    CopyPatterns(&dst->patterns, &src->patterns);
-    CopyPatterns(&dst->start_patterns, &src->start_patterns);
-    VectorAppend(&config->script_symbols, dst);
+    if (src->boundary == ast->sections.length + 1) {
+      src->image_end = true;
+    }
+    VectorAppend(&config->script_symbols, src);
   }
+  ast->symbols.length = 0;  // Ownership transferred to the config.
   for (size_t i = 0; i < ast->data.length; i++) {
     ConfigScriptData* src = ast->data.value.p[i];
     ConfigScriptData* dst = calloc(1, sizeof(ConfigScriptData));

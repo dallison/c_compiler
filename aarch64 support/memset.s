@@ -15,6 +15,16 @@
 memset:
 	mov x3, x0
 	and w1, w1, #255
+	// Peel at most 15 bytes before using Q stores with SCTLR.A set.
+	cmp x2, #16
+	b.lo .Lmemset_bytes
+.Lmemset_align:
+	tst x0, #15
+	b.eq .Lmemset_aligned
+	strb w1, [x0], #1
+	sub x2, x2, #1
+	b .Lmemset_align
+.Lmemset_aligned:
 	dup v0.16b, w1
 	cmp x2, #64
 	b.lo .Lmemset_tail16

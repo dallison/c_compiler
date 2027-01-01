@@ -501,26 +501,6 @@ void AddCXXVPtrMember(TypeParser* parser, Struct* str) {
       str->virtual_members.length == 0 || StructHasPrimaryBase(str)) {
     return;
   }
-  int ptr_size = SizeofPointer();
-  for (size_t i = 0; i < str->bases.length; i++) {
-    CXXBaseSpecifier* base = str->bases.value.p[i];
-    base->byte_offset += ptr_size;
-  }
-  for (size_t i = 0; i < str->members.length; i++) {
-    StructMember* member = str->members.value.p[i];
-    if (member->is_static || member->is_member_function ||
-        StructMemberIsNestedType(member)) {
-      continue;
-    }
-    member->byte_offset += ptr_size;
-  }
-  str->next_offset += ptr_size;
-  str->current_offset += ptr_size;
-  str->size += ptr_size;
-  if (ptr_size > str->alignment) {
-    str->alignment = ptr_size;
-  }
-
   Symbol* symbol =
       NewSymbol("__vptr", NewCXXVPtrType(), STO(implicit));
   symbol->flags.invented = true;
@@ -533,6 +513,9 @@ void AddCXXVPtrMember(TypeParser* parser, Struct* str) {
   str->vptr_member = member;
   VectorAppend(&str->members, member);
   StructInsertMemberIntoTables(str, member);
+  // A constant shift can put an alignas(16) member at offset 8 mod 16.
+  // Recompute padding from the new origin before adding virtual bases.
+  RelayoutNonVirtualMembers(str);
 }
 
 void AddCXXVBPtrMember(TypeParser* parser, Struct* str) {

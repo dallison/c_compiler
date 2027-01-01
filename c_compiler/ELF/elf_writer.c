@@ -335,6 +335,16 @@ static void WriteSectionHeaders(ELFWriterFile* elf,
       } else {
         uint64_t aligned_address = AlignTo(next_section_data_offset,
                                            section->header.addralign);
+        // A script can advance `.` by more than sh_addralign requires.
+        // Within a load the file must contain exactly the same holes.
+        ELFWriterSection* first = section->load_start;
+        if (first != NULL && section->address >= first->address) {
+          uint64_t mapped = first->header.offset +
+                            (section->address - first->address);
+          if (mapped > aligned_address) {
+            aligned_address = mapped;
+          }
+        }
         // A loadable segment must have matching virtual-address and file-offset
         // residues modulo p_align.  Add padding before the segment's first
         // section so a native ELF loader maps the section at its linked
@@ -463,8 +473,11 @@ static void WriteProgramHeaders(ELFWriterFile* elf, size_t num_segments,
 
       ELFWriterSegment* code_segment = elf->segments.value.p[0];
       ELFWriterSection* section0 = code_segment->sections.value.p[0];
-      phdr.vaddr = (section0->address & ~(code_segment->header.align - 1)) +
-                   elf->header.phoff;
+      // The first section may be a whole page (or more) past the headers.
+      uint64_t base = section0->address >= section0->header.offset
+                          ? section0->address - section0->header.offset
+                          : section0->address & ~(code_segment->header.align - 1);
+      phdr.vaddr = base + elf->header.phoff;
       phdr.paddr = phdr.vaddr;
       elf->ops->WriteProgramHeader(&phdr, fp);
     }
