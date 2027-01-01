@@ -109,4 +109,46 @@ if ! "$ELFDUMP" -S "$WORK/two_funcs.o" | grep -q '\.text\.unused_helper'; then
   exit 1
 fi
 
+# A section listed in /DISCARD/ (e.g. .eh_frame) must not act as a GC root
+# keeping otherwise unreachable functions alive.
+cat >"$WORK/gc_discard_root.s" <<'SRC'
+.section ".text._start", "ax", @progbits
+.global _start
+.type _start, @function
+_start:
+  rts
+.func_end__start:
+  .size _start, .func_end__start-_start
+
+.section ".text.only_in_eh", "ax", @progbits
+.global only_in_eh
+.type only_in_eh, @function
+only_in_eh:
+  rts
+.func_end_only_in_eh:
+  .size only_in_eh, .func_end_only_in_eh-only_in_eh
+
+.section ".eh_frame", "a", @progbits
+  .word only_in_eh
+SRC
+
+cat >"$WORK/discard_eh.ld" <<'LD'
+ENTRY(_start)
+SECTIONS {
+  . = 0x1000;
+  .text : { *(.text*) }
+  /DISCARD/ : { *(.eh_frame*) }
+}
+LD
+
+"$DAVECC" -target 65c02 -nostdinc -c "$WORK/gc_discard_root.s" -o "$WORK/gc_discard_root.o"
+"$DAVECC" -target 65c02 -nostdinc -nostdlib --gc-sections -static -e _start \
+  -Wl,-T "$WORK/discard_eh.ld" \
+  "$WORK/gc_discard_root.o" -o "$WORK/gc_discard_root.elf"
+if "$ELFDUMP" -s "$WORK/gc_discard_root.elf" | grep -q only_in_eh; then
+  echo "only_in_eh survived --gc-sections via discarded .eh_frame root" >&2
+  "$ELFDUMP" -s "$WORK/gc_discard_root.elf" >&2
+  exit 1
+fi
+
 echo "function-sections gc tests passed"

@@ -125,7 +125,8 @@ void LinkerGarbageCollectSections(Linker* linker) {
         continue;
       }
       section->discarded = true;
-      if (SectionIsGCRoot(&section->name, section->header->flags)) {
+      if (SectionIsGCRoot(&section->name, section->header->flags) &&
+          !LinkerConfigShouldDiscard(&linker->config, section->name.value)) {
         MarkSectionLive(section, &worklist);
       }
     }

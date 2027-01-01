@@ -1108,6 +1108,55 @@ static void EmitInitializedVariableToModule(InitializedStaticVariable* var,
   }
 }
 
+static bool InitializedStaticIsAllZero(const InitializedStaticVariable* var) {
+  for (size_t i = 0; i < var->initializers.length; i++) {
+    const Initializer* init = var->initializers.value.p[i];
+    switch (init->type) {
+      case kInitTypeByte:
+        if (init->value.byte != 0) return false;
+        break;
+      case kInitTypeHalf:
+        if (init->value.half != 0) return false;
+        break;
+      case kInitTypeWord:
+        if (init->value.word != 0) return false;
+        break;
+      case kInitTypeLong:
+        if (init->value._long != 0) return false;
+        break;
+      case kInitTypeMemory:
+        for (size_t j = 0; j < init->value.memory.length; j++) {
+          if (init->value.memory.value[j] != 0) return false;
+        }
+        break;
+      case kInitTypeSymbol:
+      case kInitTypeString:
+        return false;
+    }
+  }
+  return true;
+}
+
+static void EmitZeroInitializedVariableToModule(InitializedStaticVariable* var,
+                                                AsmModule* module) {
+  char buf[256];
+  const char* name = VarName(var, buf, sizeof(buf));
+  AsmModuleAlign(module, var->alignment);
+  AsmModuleSymbol(module, name, SYM_TYPE(object),
+                  ModuleBinding(var->is_global, var->is_weak), 0,
+                  var->alignment, false, true, false);
+  if (var->is_global || var->is_weak) {
+    EmitModuleVisibility(module, name, var->symbol);
+  }
+  AsmModuleLabel(module, name);
+  AsmExpr size;
+  AsmExprInitConstant(&size, (int64_t)var->size);
+  AsmModuleSymbolSize(module, name, &size);
+  AsmExprDestruct(&size);
+  EmitModuleSymver(module, name, var->symbol);
+  AsmModuleFill(module, (int64_t)var->size, 0);
+}
+
 void EmitStaticVariableToModule(InitializedStaticVariable* var,
                                 AsmModule* module) {
   EmitInitializedVariableToModule(var, module);
@@ -1236,13 +1285,29 @@ bool EmitTranslationUnitRemainderToModule(struct Compiler* compiler,
   AsmModuleSection(module, ".data", SHT(progbits),
                    SHF(alloc) | SHF(write), compiler->alignment);
   bool contains_tls_vars = false;
+  bool has_zero_init_vars = false;
   for (size_t i = 0; i < compiler->initialized_static_variables.length; i++) {
     InitializedStaticVariable* var =
         compiler->initialized_static_variables.value.p[i];
     if (!var->is_tls) {
-      EmitStaticVariableToModule(var, module);
+      if (InitializedStaticIsAllZero(var)) {
+        has_zero_init_vars = true;
+      } else {
+        EmitStaticVariableToModule(var, module);
+      }
     }
     contains_tls_vars |= var->is_tls;
+  }
+  if (has_zero_init_vars) {
+    AsmModuleSection(module, ".bss", SHT(nobits),
+                     SHF(alloc) | SHF(write), compiler->alignment);
+    for (size_t i = 0; i < compiler->initialized_static_variables.length; i++) {
+      InitializedStaticVariable* var =
+          compiler->initialized_static_variables.value.p[i];
+      if (!var->is_tls && InitializedStaticIsAllZero(var)) {
+        EmitZeroInitializedVariableToModule(var, module);
+      }
+    }
   }
   for (size_t i = 0; i < compiler->uninitialized_static_variables.length; i++) {
     UninitializedStaticVariable* var =

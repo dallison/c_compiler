@@ -2253,6 +2253,9 @@ static int CountOutputDebugSections(Linker* linker) {
   int count = 0;
   for (size_t n = 0; n < sizeof(kDebugSectionNames) / sizeof(kDebugSectionNames[0]);
        n++) {
+    if (LinkerConfigShouldDiscard(&linker->config, kDebugSectionNames[n])) {
+      continue;
+    }
     for (size_t i = 0; i < linker->files.length; i++) {
       if (ObjectHasDebugSection(linker->files.value.p[i], kDebugSectionNames[n])) {
         count++;
@@ -3178,6 +3181,9 @@ static void AddOneDebugSection(Linker* linker, ELFWriterFile* elf,
 static void AddDebugSections(Linker* linker, ELFWriterFile* elf) {
   for (size_t i = 0; i < sizeof(kDebugSectionNames) / sizeof(kDebugSectionNames[0]);
        i++) {
+    if (LinkerConfigShouldDiscard(&linker->config, kDebugSectionNames[i])) {
+      continue;
+    }
     AddOneDebugSection(linker, elf, kDebugSectionNames[i]);
   }
 }
