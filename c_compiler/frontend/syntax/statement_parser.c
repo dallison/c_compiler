@@ -999,6 +999,7 @@ static AsmOperand* ParseAsmOperand(Syntax* syntax, bool is_output,
 static void ParseAsmOperandList(Syntax* syntax, Vector* operands, bool is_output,
                                 TokenClass followers) {
   while (!LexLookingAt(syntax->lex, TOK(colon)) &&
+         !LexLookingAt(syntax->lex, TOK(coloncolon)) &&
          !LexLookingAt(syntax->lex, TOK(rparen))) {
     AsmOperand* operand = ParseAsmOperand(syntax, is_output, followers);
     if (operand != NULL) {
@@ -1012,6 +1013,7 @@ static void ParseAsmOperandList(Syntax* syntax, Vector* operands, bool is_output
 
 static void ParseAsmClobberList(Syntax* syntax, Vector* clobbers) {
   while (!LexLookingAt(syntax->lex, TOK(colon)) &&
+         !LexLookingAt(syntax->lex, TOK(coloncolon)) &&
          !LexLookingAt(syntax->lex, TOK(rparen))) {
     if (!LexLookingAt(syntax->lex, TOK(string))) {
       SyntaxError(syntax, "Expected asm clobber string");
@@ -1023,6 +1025,21 @@ static void ParseAsmClobberList(Syntax* syntax, Vector* clobbers) {
       break;
     }
   }
+}
+
+static bool ConsumeAsmColon(Syntax* syntax, int* pending_colons) {
+  if (*pending_colons > 0) {
+    (*pending_colons)--;
+    return true;
+  }
+  if (LexMatch(syntax->lex, TOK(colon))) {
+    return true;
+  }
+  if (LexMatch(syntax->lex, TOK(coloncolon))) {
+    (*pending_colons)++;
+    return true;
+  }
+  return false;
 }
 
 static void ParseAsmLabelList(Syntax* syntax, Vector* labels) {
@@ -1059,16 +1076,25 @@ static ASTNode* ParseAsmStatement(Syntax* syntax, TokenClass followers,
   ASTNode* node = NewAsmASTNode(text, is_volatile, location);
   AsmASTNode* asm_node = (AsmASTNode*)node;
   asm_node->is_goto = is_goto;
-  if (LexMatch(syntax->lex, TOK(colon))) {
-    ParseAsmOperandList(syntax, &asm_node->outputs, true,
-                        followers | TC(exprsep));
-    if (LexMatch(syntax->lex, TOK(colon))) {
-      ParseAsmOperandList(syntax, &asm_node->inputs, false,
+  int pending_colons = 0;
+  if (ConsumeAsmColon(syntax, &pending_colons)) {
+    if (pending_colons == 0) {
+      ParseAsmOperandList(syntax, &asm_node->outputs, true,
                           followers | TC(exprsep));
-      if (LexMatch(syntax->lex, TOK(colon))) {
-        ParseAsmClobberList(syntax, &asm_node->clobbers);
-        if (LexMatch(syntax->lex, TOK(colon))) {
-          ParseAsmLabelList(syntax, &asm_node->labels);
+    }
+    if (ConsumeAsmColon(syntax, &pending_colons)) {
+      if (pending_colons == 0) {
+        ParseAsmOperandList(syntax, &asm_node->inputs, false,
+                            followers | TC(exprsep));
+      }
+      if (ConsumeAsmColon(syntax, &pending_colons)) {
+        if (pending_colons == 0) {
+          ParseAsmClobberList(syntax, &asm_node->clobbers);
+        }
+        if (ConsumeAsmColon(syntax, &pending_colons)) {
+          if (pending_colons == 0) {
+            ParseAsmLabelList(syntax, &asm_node->labels);
+          }
         }
       }
     }
