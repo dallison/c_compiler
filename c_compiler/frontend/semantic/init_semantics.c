@@ -56,6 +56,7 @@ typedef struct INode {
   struct INode* current;  // Not owned.
   Vector children;
   size_t index;             // Index into parent.
+  size_t max_child_index;   // Highest child->index appended to children.
   bool is_base_subobject;
   int num_initializers;  // Number of initializers for this node.
 } INode;
@@ -218,10 +219,18 @@ static void AppendArrayINodeChildren(INode* inode, size_t min) {
   size_t fixed = (size_t)inode->type->info.array.size.fixed;
 
   if (min > 0) {
-    for (size_t i = 0; i < inode->children.length; i++) {
-      INode* child = inode->children.value.p[i];
-      if (child->index == min && !child->is_base_subobject) {
-        return;
+    if (first > 0 && min <= inode->max_child_index) {
+      if (min < first) {
+        INode* direct = inode->children.value.p[min];
+        if (direct->index == min && !direct->is_base_subobject) {
+          return;
+        }
+      }
+      for (size_t i = 0; i < first; i++) {
+        INode* child = inode->children.value.p[i];
+        if (child->index == min && !child->is_base_subobject) {
+          return;
+        }
       }
     }
     if (!flexible && min >= fixed) {
@@ -230,6 +239,9 @@ static void AppendArrayINodeChildren(INode* inode, size_t min) {
     INode* child = BuildINode(inode->type->next, inode);
     child->index = min;
     VectorAppend(&inode->children, child);
+    if (first == 0 || min > inode->max_child_index) {
+      inode->max_child_index = min;
+    }
     if (prev != NULL) {
       prev->next = child;
     }
@@ -262,6 +274,12 @@ static void AppendArrayINodeChildren(INode* inode, size_t min) {
       prev->next = child;
     }
     prev = child;
+  }
+  if (to_add > 0) {
+    size_t last_idx = next_index + to_add - 1;
+    if (first == 0 || last_idx > inode->max_child_index) {
+      inode->max_child_index = last_idx;
+    }
   }
   if (first == 0) {
     inode->current = (INode*)inode->children.value.p[0];
@@ -1119,7 +1137,20 @@ static bool ArrayDesignatorBoundFits(INode* inode, int index) {
 
 // Get an inode child given its index, or NULL if index is invalid.
 static INode* GetChildAtIndex(INode* inode, size_t index, bool is_base) {
-  for (size_t i = 0; i < inode->children.length; i++) {
+  size_t len = inode->children.length;
+  if (index < len) {
+    INode* direct = inode->children.value.p[index];
+    if (direct->index == index && direct->is_base_subobject == is_base) {
+      return direct;
+    }
+  }
+  if (len > 0) {
+    INode* last = inode->children.value.p[len - 1];
+    if (last->index == index && last->is_base_subobject == is_base) {
+      return last;
+    }
+  }
+  for (size_t i = 0; i < len; i++) {
     INode* child = inode->children.value.p[i];
     if (child->index == index && child->is_base_subobject == is_base) {
       return child;
