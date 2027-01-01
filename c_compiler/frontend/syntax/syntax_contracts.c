@@ -55,6 +55,41 @@ static bool LookingAtContractSpecifier(Syntax* syntax,
   return false;
 }
 
+bool SyntaxLookingAtFunctionContract(Syntax* syntax) {
+  ContractAssertionKind kind;
+  return LookingAtContractSpecifier(syntax, &kind);
+}
+
+void SyntaxSkipFunctionContracts(Syntax* syntax) {
+  Lex* lex = syntax->lex;
+  while (SyntaxLookingAtFunctionContract(syntax)) {
+    LexNextToken(lex);
+    // Attributes, then the parenthesized predicate.
+    int depth = 0;
+    while (!LexEof(lex)) {
+      bool closes_predicate = false;
+      if (LexLookingAt(lex, TOK(lparen)) || LexLookingAt(lex, TOK(lsquare)) ||
+          LexLookingAt(lex, TOK(lbrace))) {
+        depth++;
+      } else if (LexLookingAt(lex, TOK(rparen)) ||
+                 LexLookingAt(lex, TOK(rsquare)) ||
+                 LexLookingAt(lex, TOK(rbrace))) {
+        depth--;
+        closes_predicate = depth == 0 && LexLookingAt(lex, TOK(rparen));
+      } else if (depth == 0) {
+        return;  // Malformed; the replay reports the missing '('.
+      }
+      if (depth < 0) {
+        return;
+      }
+      LexNextToken(lex);
+      if (closes_predicate) {
+        break;
+      }
+    }
+  }
+}
+
 typedef struct {
   Symbol* formal;
   bool used;

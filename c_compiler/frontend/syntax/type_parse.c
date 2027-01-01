@@ -178,6 +178,7 @@ void TypeParserInit(TypeParser* parser, Lex* lex, struct Syntax* syntax,
   parser->parsing_new_type_id = false;
   parser->deferred_inline_bodies = NULL;
   parser->deferred_noexcept_specifiers = NULL;
+  parser->deferred_contracts = NULL;
   parser->deferred_static_asserts = NULL;
   parser->outer_pack_args = NULL;
   parser->outer_pack_element = -1;
@@ -3504,6 +3505,7 @@ static void ParseTypeSpecifier(TypeParser* parser, bool allow_typedef,
     composite_parser.deferred_inline_bodies = parser->deferred_inline_bodies;
     composite_parser.deferred_noexcept_specifiers =
         parser->deferred_noexcept_specifiers;
+    composite_parser.deferred_contracts = parser->deferred_contracts;
     composite_parser.deferred_static_asserts = parser->deferred_static_asserts;
     
     if ((type & (kTypeStruct | kTypeUnion)) != 0) {
@@ -5096,10 +5098,20 @@ static void ParseFunctionDecl(TypeParser* parser) {
     TypeRecordChain(func, trailing_return);
   }
   ParseCXXTrailingRequiresClause(parser, func);
-  SyntaxParseFunctionContracts(parser->syntax, func,
-                               parser->cxx_member_owner,
-                               parser->cxx_member_owner != NULL &&
-                                   !StorageIs(parser->storage, STO(static)));
+  bool contract_this = parser->cxx_member_owner != NULL &&
+                       !StorageIs(parser->storage, STO(static));
+  // Only the member's own declarator has its contracts deferred.  Those of a
+  // friend, or of a function type that cannot have any, are parsed here.
+  if (parser->cxx_member_owner != NULL && parser->stack.length == 0 &&
+      parser->context != kParsingPrototype &&
+      !parser->parsing_friend_declaration &&
+      !StorageIs(parser->storage, STO(typedef))) {
+    ParseMemberFunctionContracts(parser, func, parser->cxx_member_owner,
+                                 contract_this);
+  } else {
+    SyntaxParseFunctionContracts(parser->syntax, func,
+                                 parser->cxx_member_owner, contract_this);
+  }
   if (FunctionExtraOf(&func->info.function)->contract_assertions.length != 0 &&
       (parser->stack.length != 0 || StorageIs(parser->storage, STO(typedef)))) {
     SyntaxError(parser->syntax,

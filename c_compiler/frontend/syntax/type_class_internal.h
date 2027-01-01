@@ -187,6 +187,10 @@ bool ParseInjectedClassMember(TypeParser* parser, Struct* str, CXXAccess access,
 void CXXFinalizeSpecialMemberMetadata(Symbol* symbol, Struct* owner,
                                       bool user_declared);
 void ParseCXXPureSpecifier(TypeParser* parser, TypeRecord* func);
+// Parses the contract specifiers of a member of `owner`.  Inside a class body
+// they are skipped, and parsed once every member has been declared.
+void ParseMemberFunctionContracts(TypeParser* parser, TypeRecord* func,
+                                  Struct* owner, bool add_implicit_this);
 void QueueInlineMemberFunctionDefinition(Symbol* symbol);
 
 #endif /* type_class_internal_h */

@@ -20,6 +20,15 @@ typedef struct {
   LexCheckpoint expression_checkpoint;
 } DeferredNoexceptSpecifier;
 
+// The `pre`/`post` specifiers of one member function, skipped where they
+// appear.  The checkpoint is at the first of them.
+typedef struct {
+  TypeRecord* function_type;
+  Struct* member_owner;
+  bool add_implicit_this;
+  LexCheckpoint checkpoint;
+} DeferredContracts;
+
 // State for parsing types.
 typedef struct {
   Lex* lex;               // Lexical Analyzer.
@@ -120,6 +129,9 @@ typedef struct {
   // context as inline member bodies. Entries are replayed after all members
   // have been declared so names of later members resolve correctly.
   Vector* deferred_noexcept_specifiers;
+  // Contract predicates are a complete-class context too ([class.mem]).
+  // Vector<DeferredContracts*> owned by the active ParseStructMembers frame.
+  Vector* deferred_contracts;
   // static_assert operands that mention a constexpr member whose body is still
   // deferred, or that are template-dependent.  Owned by the active
   // ParseStructMembers frame and checked after inline bodies are re-parsed.

@@ -364,6 +364,10 @@ bool SyntaxParseCXXAlignas(Syntax* syntax, Vector* attrs);
 void SyntaxParseFunctionContracts(Syntax* syntax, TypeRecord* func,
                                   Struct* member_owner,
                                   bool add_implicit_this);
+// True at a `pre` or `post` contract specifier.
+bool SyntaxLookingAtFunctionContract(Syntax* syntax);
+// Skips consecutive contract specifiers without parsing their predicates.
+void SyntaxSkipFunctionContracts(Syntax* syntax);
 void SyntaxDiagnoseInvalidFunctionContracts(Syntax* syntax, TypeRecord* func);
 void SyntaxApplyDeclarationAttributes(Syntax* syntax, Symbol* sym);
 void SyntaxCXXConstructorInitListInit(CXXConstructorInitList* init_list);

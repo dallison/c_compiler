@@ -2933,6 +2933,78 @@ static void MaterializeDeferredMemberReturnTypes(TypeParser* parser,
   }
 }
 
+void ParseMemberFunctionContracts(TypeParser* parser, TypeRecord* func,
+                                  Struct* owner, bool add_implicit_this) {
+  if (parser->deferred_contracts == NULL || func == NULL ||
+      !TypeIsFunction(func)) {
+    SyntaxParseFunctionContracts(parser->syntax, func, owner,
+                                 add_implicit_this);
+    return;
+  }
+  if (!SyntaxLookingAtFunctionContract(parser->syntax)) {
+    return;
+  }
+  DeferredContracts* entry = malloc(sizeof(DeferredContracts));
+  entry->function_type = func;
+  entry->member_owner = owner;
+  entry->add_implicit_this = add_implicit_this;
+  LexCheckpointSave(parser->lex, &entry->checkpoint);
+  VectorAppend(parser->deferred_contracts, entry);
+  SyntaxSkipFunctionContracts(parser->syntax);
+}
+
+// Parse the contracts skipped by ParseMemberFunctionContracts, now that every
+// member of the class can be named.
+static void FlushDeferredContracts(TypeParser* parser, Vector* deferred) {
+  if (deferred->length == 0) {
+    return;
+  }
+  Syntax* syntax = parser->syntax;
+  Lex* lex = parser->lex;
+  LexCheckpoint end_checkpoint;
+  LexCheckpointSave(lex, &end_checkpoint);
+  for (size_t i = 0; i < deferred->length; i++) {
+    DeferredContracts* entry = deferred->value.p[i];
+    TypeRecord* func = entry->function_type;
+    LexCheckpointRestore(lex, &entry->checkpoint);
+    Struct* old_access_context = compiler->current_class_access_context;
+    compiler->current_class_access_context = entry->member_owner;
+    Vector* old_template_parameters = syntax->current_template_parameters;
+    int old_template_parameter_count =
+        syntax->current_template_parameter_count;
+    bool old_parsing_template = syntax->parsing_template_declaration;
+    // As for noexcept: only a member template replaces the class parameters.
+    if (FunctionExtraOf(&func->info.function)->template_parameters.length !=
+        0) {
+      FunctionInfoExtra* extra = FunctionMutableExtra(&func->info.function);
+      syntax->current_template_parameters = &extra->template_parameters;
+      syntax->current_template_parameter_count =
+          extra->template_parameter_count;
+      syntax->parsing_template_declaration = true;
+    }
+    SyntaxOpenScope(syntax);
+    AddFunctionTemplateParameterScopeSymbols(syntax, func);
+    SyntaxParseFunctionContracts(syntax, func, entry->member_owner,
+                                 entry->add_implicit_this);
+    SyntaxCloseScope(syntax);
+    SyntaxDiagnoseInvalidFunctionContracts(syntax, func);
+    if (func->info.function.is_explicitly_defaulted) {
+      SyntaxError(syntax,
+                  "a function defaulted on its first declaration cannot "
+                  "have contract assertions");
+    }
+    syntax->current_template_parameters = old_template_parameters;
+    syntax->current_template_parameter_count = old_template_parameter_count;
+    syntax->parsing_template_declaration = old_parsing_template;
+    compiler->current_class_access_context = old_access_context;
+    LexCheckpointDestruct(&entry->checkpoint);
+    free(entry);
+  }
+  LexCheckpointRestore(lex, &end_checkpoint);
+  LexCheckpointDestruct(&end_checkpoint);
+  VectorClear(deferred);
+}
+
 static void FlushDeferredNoexceptSpecifiers(TypeParser* parser,
                                             Vector* deferred) {
   if (deferred == NULL || deferred->length == 0) {
@@ -3153,7 +3225,7 @@ static bool ParseClassSpecialMember(TypeParser* parser, Struct* str,
   ParseCXXExceptionSpecifier(parser, func);
   ParseCXXVirtSpecifiers(parser, func);
   ParseCXXSpecialMemberTrailingRequires(parser, func);
-  SyntaxParseFunctionContracts(parser->syntax, func, str, true);
+  ParseMemberFunctionContracts(parser, func, str, true);
   ParseCXXPureSpecifier(parser, func);
   SyntaxDiagnoseInvalidFunctionContracts(parser->syntax, func);
   SyntaxCloseScope(parser->syntax);
@@ -3586,6 +3658,10 @@ void ParseStructMembers(TypeParser* parser, Struct* str, bool is_union,
   Vector* saved_deferred_noexcept_specifiers =
       parser->deferred_noexcept_specifiers;
   parser->deferred_noexcept_specifiers = &deferred_noexcept_specifiers;
+  Vector deferred_contracts;
+  VectorInit(&deferred_contracts);
+  Vector* saved_deferred_contracts = parser->deferred_contracts;
+  parser->deferred_contracts = &deferred_contracts;
   Vector deferred_static_asserts;
   VectorInit(&deferred_static_asserts);
   Vector* saved_deferred_static_asserts = parser->deferred_static_asserts;
@@ -4472,8 +4548,8 @@ void ParseStructMembers(TypeParser* parser, Struct* str, bool is_union,
         }
         if (member->is_member_function) {
           ParseCXXVirtSpecifiers(parser, member_symbol->type);
-          SyntaxParseFunctionContracts(
-              parser->syntax, member_symbol->type, str,
+          ParseMemberFunctionContracts(
+              parser, member_symbol->type, str,
               !member->is_static && !has_explicit_object);
           ParseCXXPureSpecifier(parser, member_symbol->type);
           SyntaxDiagnoseInvalidFunctionContracts(parser->syntax,
@@ -4724,6 +4800,11 @@ void ParseStructMembers(TypeParser* parser, Struct* str, bool is_union,
   // The class is complete from here on: what was deferred until the closing
   // brace, including the return types below, may use it as such.
   str->being_defined = false;
+  // Before the return types: materializing one can copy the function type,
+  // and the copy has to carry the contracts.
+  FlushDeferredContracts(parser, &deferred_contracts);
+  parser->deferred_contracts = saved_deferred_contracts;
+  VectorDestruct(&deferred_contracts);
   MaterializeDeferredMemberReturnTypes(parser, str);
   // Re-parse the deferred inline bodies in complete-class context, then
   // restore this frame's collection pointer.  Bodies of a nested class stay
