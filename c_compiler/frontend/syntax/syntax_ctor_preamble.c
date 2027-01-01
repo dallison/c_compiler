@@ -189,6 +189,16 @@ static ASTNode* NewCXXArrayMemberElementInitializer(
     SourceLocation location) {
   ASTNode* receiver = NewCXXThisMemberElement(func, member->symbol->name.value,
                                               index, location);
+  if (index >= actuals->length && TypeIsArray(element_type)) {
+    // A missing initializer value-initializes the subarray. Assigning the
+    // integer 0 to an array is ill-formed and lowers as a pointer-width store.
+    receiver->flags |= kASTNeedAddress;
+    ASTNode* init = NewBinaryASTNode(
+        AST_OP(init), element_type, location, receiver,
+        NewBracedInitializerASTNode(NewVector(), NULL, location));
+    init->flags |= kASTCXXMemberInitializer | kASTValueInitMemzero;
+    return NewExpressionStatementASTNode(init, location);
+  }
   if (element_constructor != NULL) {
     Vector* element_actuals = NewVector();
     if (index < actuals->length) {
@@ -250,6 +260,17 @@ static ASTNode* NewCXXArrayMemberInitializer(Syntax* syntax, TypeRecord* func,
     return NULL;
   }
   TypeRecord* element_type = member_type->next;
+  TypeRecord* innermost = member_type;
+  while (innermost != NULL && TypeIsFixedArray(innermost)) {
+    innermost = innermost->next;
+  }
+  // `short pairs[64][2]{}` value-initializes every scalar. Zero the whole
+  // member instead of assigning 0 to each first-dimension row.
+  if (actuals->length == 0 && innermost != NULL &&
+      !TypeIsStructOrUnion(innermost)) {
+    VectorDelete(actuals);
+    return NewCXXAggregateMemberZeroInitializer(syntax, func, member, location);
+  }
   StructMember* element_constructor =
       TypeIsStructOrUnion(element_type) ? FindCXXConstructor(element_type)
                                        : NULL;

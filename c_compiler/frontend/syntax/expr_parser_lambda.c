@@ -29,6 +29,7 @@
 #include "type_member.h"
 #include "compiler.h"
 #include "type_traits_semantics.h"
+#include "type_compare.h"
 
 // The lambda's default capture mode: none ([]), by-value ([=]) or by-reference
 // ([&]).  It governs how identifiers used in the body but not named explicitly
@@ -1559,6 +1560,34 @@ ASTNode* ParseCXXLambdaExpression(Syntax* syntax,
   // analysis of the dependent capture fails, and pack expansion still runs on
   // the rebuilt per-instantiation body.
   bool defer_dependent_capture = false;
+  // An inline member body is parsed at complete-class time, before the
+  // enclosing function is analyzed.  A range-for `auto` capture can still
+  // be a placeholder then, and compiling operator() at that point locks in
+  // recovery types.  Defer until FinishAutoLambdaCaptureFields has a
+  // concrete capture type, even outside a template.
+  {
+    Struct* closure = closure_type->info.struct_info;
+    for (size_t i = 0; closure != NULL && i < closure->members.length; i++) {
+      StructMember* member = closure->members.value.p[i];
+      if (member == NULL || member->symbol == NULL ||
+          member->is_member_function || member->is_static ||
+          member->is_using_declaration) {
+        continue;
+      }
+      TypeRecord* type = member->symbol->type;
+      bool placeholder = type == NULL || TypeContainsAuto(type);
+      for (TypeRecord* t = type; !placeholder && t != NULL; t = t->next) {
+        if (TypeIsUnknown(t)) {
+          placeholder = true;
+        }
+      }
+      if (placeholder) {
+        defer_dependent_capture = true;
+        closure->lambda_body_needs_reanalysis = true;
+        break;
+      }
+    }
+  }
   if (syntax->current_template_parameter_count > 0) {
     for (size_t i = 0; i < captures.length; i++) {
       LambdaCapture* capture = captures.value.p[i];

@@ -400,6 +400,9 @@ typedef enum {
 // slot used for ?: / && / ||).  The register allocator uses this to place the
 // value in an FP register instead of defaulting to a general register.
 #define AARCH64_INST_FP (1 << 23)
+// Bitcast of an FP value into a general register.  fmov/fmv otherwise imply
+// an FP destination, so the allocator needs this to place the bits in Wx/Xx.
+#define AARCH64_INST_INT_RESULT (1 << 29)
 #define AARCH64_INST_EXTENDED_ASM (1 << 24)
 #define AARCH64_TPREL_HI_RELOC (1 << 25)
 #define AARCH64_TPREL_LO_RELOC (1 << 26)

@@ -3999,6 +3999,25 @@ static void CompileFunctionDefinitionNode(
   TypeRecord* saved_current_function = compiler->current_function;
   Struct* saved_class_access_context =
       compiler->current_class_access_context;
+
+  // A lambda whose captures were still placeholders at parse time is queued
+  // again once FinishAutoLambdaCaptureFields has concrete field types.
+  // Compiling it earlier emits the body against recovery types.  If this is
+  // the last pending definition, compile anyway so a never-deduced capture
+  // cannot spin the drain loop.
+  if (decl->base.type != NULL && TypeIsFunction(decl->base.type) &&
+      decl->symbol != NULL && decl->symbol->name.value != NULL &&
+      strcmp(decl->symbol->name.value, "operator()") == 0) {
+    Struct* owner = decl->base.type->info.function.cxx_member_owner;
+    if (owner != NULL && owner->tag_symbol != NULL &&
+        owner->tag_symbol->flags.invented &&
+        owner->lambda_body_needs_reanalysis &&
+        compiler->pending_template_instantiation_head <
+            compiler->pending_template_instantiations.length) {
+      CompilerQueuePendingFunctionDefinition(decl->symbol);
+      return;
+    }
+  }
   compiler->current_function = decl->base.type;
   if (decl->base.type != NULL && TypeIsFunction(decl->base.type)) {
     compiler->current_class_access_context =
