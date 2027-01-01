@@ -2800,6 +2800,14 @@ static void AddSymbolListToOutput(void* entry, void* data) {
       // A symbol a shared library defines is undefined in this file, as it
       // is in .dynsym.
       section_index = 0;
+    } else if (sym->section != NULL &&
+               sym->section->output_section_index != 0) {
+      section_index = sym->section->output_section_index;
+    } else if (sym->section != NULL &&
+               sym->section->header->type == SHT(nobits) &&
+               (sym->section->header->flags & SHF(tls)) == 0) {
+      ELFWriterSection* bss = ELFWriterFindSection(elf, ".bss");
+      section_index = bss != NULL ? bss->index : 0;
     } else if (sym->section != NULL) {
       section_index = sym->section->output_section_index;
     } else if (sym->header->shndx == SHN_ABS ||

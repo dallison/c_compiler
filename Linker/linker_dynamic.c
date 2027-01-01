@@ -1575,6 +1575,13 @@ void DynamicLinkerFixupDynamicSymbolTable(Linker* linker, Buffer* dynsym,
     int32_t section_index;
     if (!sym->defined || sym->from_dynamic_library) {
       section_index = 0;
+    } else if (sym->section != NULL &&
+               sym->section->output_section_index != 0) {
+      section_index = sym->section->output_section_index;
+    } else if (sym->section != NULL &&
+               sym->section->header->type == SHT(nobits) &&
+               (sym->section->header->flags & SHF(tls)) == 0) {
+      section_index = bss_section_index;
     } else if (sym->section != NULL) {
       section_index = sym->section->output_section_index;
     } else if (sym->header->shndx == SHN_ABS ||
