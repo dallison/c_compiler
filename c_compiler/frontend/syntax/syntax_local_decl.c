@@ -782,6 +782,14 @@ static Symbol* ResolveLocalDeclarator(TypeParser* parser, Symbol* sym,
     HideClassOrEnumName(syntax, old_sym);
     old_sym = NULL;
   }
+  // Functions imported by a using-directive still overload with a later
+  // function declaration.  Any other declaration of the same name hides
+  // the imported alias.
+  if (SymbolIsUsingDirectiveAlias(old_sym) &&
+      !CanOverloadFunctions(old_sym, sym)) {
+    HideUsingDirectiveName(syntax, old_sym);
+    old_sym = NULL;
+  }
   if (IsC23InferredAutoType(sym->type) && old_sym != NULL) {
     SyntaxError(syntax,
                 "C23 inferred auto declaration cannot redeclare '%s'",

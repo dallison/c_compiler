@@ -704,6 +704,15 @@ static void ResolveExternalDeclarator(TypeParser* parser,
     HideClassOrEnumName(syntax, d->old_sym);
     d->old_sym = NULL;
   }
+  // Functions imported by a using-directive still overload with a later
+  // function declaration.  Any other declaration of the same name hides
+  // the imported alias.
+  if (parser->cxx_member_definition == NULL &&
+      SymbolIsUsingDirectiveAlias(d->old_sym) &&
+      !CanOverloadFunctions(d->old_sym, sym)) {
+    HideUsingDirectiveName(syntax, d->old_sym);
+    d->old_sym = NULL;
+  }
   if (parser->cxx_member_definition == NULL &&
       CanOverloadFunctions(d->old_sym, sym)) {
     AddExternalFunctionOverload(parser, d);

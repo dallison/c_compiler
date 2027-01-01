@@ -34,6 +34,8 @@ bool InsertFileScopeSymbol(Syntax* syntax, Symbol* symbol);
 bool CanOverloadFunctions(Symbol* a, Symbol* b);
 bool SymbolIsHideableClassOrEnumName(Symbol* sym);
 void HideClassOrEnumName(Syntax* syntax, Symbol* injected);
+bool SymbolIsUsingDirectiveAlias(Symbol* sym);
+void HideUsingDirectiveName(Syntax* syntax, Symbol* alias);
 void AppendMemberFunctionSpecialization(Syntax* syntax,
                                         StructMember* first,
                                         StructMember* specialization);

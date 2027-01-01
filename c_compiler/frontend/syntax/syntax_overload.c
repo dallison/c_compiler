@@ -99,17 +99,34 @@ bool SymbolIsHideableClassOrEnumName(Symbol* sym) {
   return false;
 }
 
+// Removes `symbol` from local, namespace, or global lookup in the current
+// declarative region so a later declaration of the same name can occupy it.
+static void UninstallVisibleSymbol(Syntax* syntax, Symbol* symbol) {
+  if (syntax->local_symbol_stack != NULL) {
+    UninstallLocalSymbol(syntax->local_symbol_stack, symbol);
+  }
+  if (InNamedNamespace(syntax)) {
+    UninstallNamespaceSymbol(syntax->current_namespace, symbol, false);
+  } else {
+    UninstallGlobalSymbol(symbol, false);
+  }
+}
+
 // Removes the injected class or enumeration typedef from local, namespace, or
 // global lookup so a later declaration with the same name can hide it.
 void HideClassOrEnumName(Syntax* syntax, Symbol* injected) {
-  if (syntax->local_symbol_stack != NULL) {
-    UninstallLocalSymbol(syntax->local_symbol_stack, injected);
-  }
-  if (InNamedNamespace(syntax)) {
-    UninstallNamespaceSymbol(syntax->current_namespace, injected, false);
-  } else {
-    UninstallGlobalSymbol(injected, false);
-  }
+  UninstallVisibleSymbol(syntax, injected);
+}
+
+// A using-directive makes names visible without declaring them
+// ([namespace.udir]).  A later declaration of the same name in this scope is
+// a new declaration, not a redeclaration of the imported alias.
+bool SymbolIsUsingDirectiveAlias(Symbol* sym) {
+  return CompilerIsCXX() && sym != NULL && sym->flags.is_using_directive;
+}
+
+void HideUsingDirectiveName(Syntax* syntax, Symbol* alias) {
+  UninstallVisibleSymbol(syntax, alias);
 }
 
 // Rank a template overload against an explicit specialization's concrete
