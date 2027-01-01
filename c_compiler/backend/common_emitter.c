@@ -681,6 +681,21 @@ void LiteralAsmName(int literal_id, char* buf, size_t size) {
            literal_id);
 }
 
+static int LiteralAlign(Literal* literal) {
+  switch (literal->type) {
+    case kLiteralWideString: {
+      int align = ((StringLiteral*)literal)->element_size;
+      return align < 2 ? 2 : align;
+    }
+    case kLiteralBuffer:
+      /* Aggregate images are copied with aligned wide loads. */
+      return 16;
+    case kLiteralString:
+    default:
+      return 1;
+  }
+}
+
 void EmitLiteral(Literal* literal, FILE* fp) {
   // A string literal might be disabled if it's used in an
   // asm statement and has alrady been emitted as assembly
@@ -688,6 +703,7 @@ void EmitLiteral(Literal* literal, FILE* fp) {
   if (literal->disabled) {
     return;
   }
+  EmitP2Align(LiteralAlign(literal), fp);
   switch (literal->type) {
     case kLiteralWideString: {
       fprintf(fp, ".str.%d:\n", literal->id);
@@ -1186,8 +1202,10 @@ void EmitLiteralToModule(Literal* literal, AsmModule* module) {
   snprintf(name, sizeof(name),
            literal->type == kLiteralBuffer ? ".lit.%d" : ".str.%d",
            literal->id);
-  AsmModuleSymbol(module, name, SYM_TYPE(object), SYM_BIND(local), 0, 1,
+  int align = LiteralAlign(literal);
+  AsmModuleSymbol(module, name, SYM_TYPE(object), SYM_BIND(local), 0, align,
                   false, true, false);
+  AsmModuleAlign(module, align);
   AsmModuleLabel(module, name);
   size_t size = 0;
   if (literal->type == kLiteralBuffer) {

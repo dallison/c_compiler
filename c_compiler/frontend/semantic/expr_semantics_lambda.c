@@ -415,23 +415,14 @@ static bool ClearLambdaBodyAfterCaptureDeduction(ASTNode* node, void* data,
     return true;
   }
   node->flags &= ~kASTAnalyzed;
-  if (node->op == AST_OP(dot) || node->op == AST_OP(arrow)) {
-    BinaryASTNode* access = (BinaryASTNode*)node;
-    if (access->right != NULL && access->right->op == AST_OP(string)) {
-      ASTNodeClearType(node);
-    }
-    return true;
-  }
-  if (node->op == AST_OP(call)) {
-    VectorASTNode* call = (VectorASTNode*)node;
-    if (call->left != NULL &&
-        (call->left->op == AST_OP(dot) ||
-         call->left->op == AST_OP(arrow))) {
-      BinaryASTNode* access = (BinaryASTNode*)call->left;
-      if (access->right != NULL && access->right->op == AST_OP(string)) {
-        ASTNodeClearType(node);
-      }
-    }
+  // Capture uses are rewritten to `this->field` / `(*this).field`, whose
+  // right child is a structmember rather than a name string.  Member
+  // analysis treats a non-NULL type as final, so every access in that
+  // chain has to lose its placeholder type before the second pass.
+  if (node->op == AST_OP(dot) || node->op == AST_OP(arrow) ||
+      node->op == AST_OP(structmember) || node->op == AST_OP(contents) ||
+      node->op == AST_OP(call)) {
+    ASTNodeClearType(node);
   }
   return true;
 }
@@ -456,11 +447,15 @@ static bool LambdaBodyNodeIsStale(ASTNode* node, void* data) {
       return false;
     }
     // A local whose deduction was deferred on a placeholder capture.
-    if (TypeContainsAuto(symbol->type) || TypeIsUnknown(symbol->type)) {
+    if (TypeContainsAuto(symbol->type) || TypeIsUnknown(symbol->type) ||
+        (TypeIsPointer(symbol->type) && symbol->type->next != NULL &&
+         TypeIsUnknown(symbol->type->next))) {
       return true;
     }
     return node->type == NULL || TypeContainsAuto(node->type) ||
-           TypeIsUnknown(node->type);
+           TypeIsUnknown(node->type) ||
+           (TypeIsPointer(node->type) && node->type->next != NULL &&
+            TypeIsUnknown(node->type->next));
   }
   return (node->op == AST_OP(dot) || node->op == AST_OP(arrow)) &&
          node->type != NULL &&
@@ -527,8 +522,22 @@ static void FinishAutoLambdaCaptureFields(CompoundLiteralASTNode* node) {
   for (size_t i = 0; i < closure->members.length; i++) {
     StructMember* member = closure->members.value.p[i];
     if (member == NULL || member->symbol == NULL || member->is_member_function ||
-        member->is_static || member->is_using_declaration ||
-        !TypeContainsAuto(member->symbol->type)) {
+        member->is_static || member->is_using_declaration) {
+      continue;
+    }
+    // An inline member body can analyze operator() while a range-for `auto`
+    // capture is still undeduced.  That pass may replace the field's `auto`
+    // with an unknown placeholder, so a later FinishAuto must still refresh
+    // the field from the now-concrete capture source.
+    bool field_needs_refresh =
+        member->symbol->type == NULL ||
+        TypeContainsAuto(member->symbol->type) ||
+        TypeIsUnknown(member->symbol->type) ||
+        (TypeIsPointer(member->symbol->type) &&
+         member->symbol->type->next != NULL &&
+         (TypeContainsAuto(member->symbol->type->next) ||
+          TypeIsUnknown(member->symbol->type->next)));
+    if (!field_needs_refresh) {
       continue;
     }
     ASTNode* value = NULL;
@@ -578,6 +587,15 @@ static void FinishAutoLambdaCaptureFields(CompoundLiteralASTNode* node) {
     if (value->op == AST_OP(identifier)) {
       Symbol* source = ((IdentifierASTNode*)value)->symbol;
       concrete = source != NULL ? source->type : NULL;
+      // Range-for `auto` can leave the loop variable's symbol type as a
+      // bare `const &` after the identifier expression itself is concrete.
+      if (concrete == NULL || TypeIsUnknown(concrete) ||
+          TypeContainsAuto(concrete) ||
+          (TypeIsReference(concrete) &&
+           (concrete->next == NULL || TypeIsUnknown(concrete->next) ||
+            TypeContainsAuto(concrete->next)))) {
+        concrete = value->type;
+      }
     } else {
       // Init-capture `[f = std::move(op)]`: the expression was analyzed while
       // `op` was still dependent, so re-analyze it now that the enclosing
@@ -619,6 +637,7 @@ static void FinishAutoLambdaCaptureFields(CompoundLiteralASTNode* node) {
     node->base.type->size = closure->size;
     TypeRecordCalculateSize(node->base.type);
   }
+  bool queued_after_await = false;
   if (closure->lambda_awaits_capture_deduction) {
     // An early visit may have resolved only some of the fields. Keep the
     // original body intact until every capture is ready, then queue it once.
@@ -629,12 +648,44 @@ static void FinishAutoLambdaCaptureFields(CompoundLiteralASTNode* node) {
     StructMember* call = ClosureCallOperatorMember(closure);
     if (call != NULL) {
       CompilerQueuePendingFunctionDefinition(call->symbol);
+      queued_after_await = true;
     }
   }
   // A prior pass can already have made the capture field concrete while the
   // call-operator body still contains expressions analyzed from its earlier
   // placeholder form.
   ReanalyzeLambdaBodyAfterCaptureDeduction(closure, changed);
+  bool captures_concrete = true;
+  for (size_t i = 0; i < closure->members.length; i++) {
+    StructMember* member = closure->members.value.p[i];
+    if (member == NULL || member->symbol == NULL || member->is_member_function ||
+        member->is_static || member->is_using_declaration) {
+      continue;
+    }
+    TypeRecord* type = member->symbol->type;
+    if (type == NULL || TypeContainsAuto(type)) {
+      captures_concrete = false;
+      break;
+    }
+    for (TypeRecord* t = type; t != NULL; t = t->next) {
+      if (TypeIsUnknown(t)) {
+        captures_concrete = false;
+        break;
+      }
+    }
+    if (!captures_concrete) {
+      break;
+    }
+  }
+  if (captures_concrete) {
+    closure->lambda_body_needs_reanalysis = false;
+    if (!queued_after_await) {
+      StructMember* call_member = ClosureCallOperatorMember(closure);
+      if (call_member != NULL && call_member->symbol != NULL) {
+        CompilerQueuePendingFunctionDefinition(call_member->symbol);
+      }
+    }
+  }
 }
 
 // A by-copy array capture copies each element.  The closure initializer's

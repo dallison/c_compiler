@@ -64,6 +64,9 @@ static AARCH64RegisterType RegisterTypeFromInstruction(TargetInstruction* inst) 
   // A value whose opcode does not imply a register class (e.g. a `tmp` merge
   // slot for ?: / && / ||) records its floating-pointness via this flag so the
   // allocator places it in an FP register rather than defaulting to integer.
+  if ((inst->flags & AARCH64_INST_INT_RESULT) != 0) {
+    return kAARCH64RegTypeInt;
+  }
   if ((inst->flags & AARCH64_INST_FP) != 0) {
     return kAARCH64RegTypeFloat;
   }

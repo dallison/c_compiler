@@ -4728,8 +4728,17 @@ static IRNode* GenerateFunctionCall(Generator* gen, VectorASTNode* node) {
   VectorDestruct(&args_right_to_left);
   
   // Emit call instruction.
+  // A reference return is an address.  Keep the referent's cv-qualifiers on
+  // that pointer: an rvalue use of `volatile T&` still loads a volatile
+  // object, and dropping volatile here makes SCTLR.A codegen split the MMIO
+  // access into byte loads.
+  TypeRecord* reference_referent = node->base.type;
+  if (returns_reference && callee_type != NULL && callee_type->next != NULL &&
+      callee_type->next->next != NULL) {
+    reference_referent = callee_type->next->next;
+  }
   TypeRecord* call_result_type =
-      returns_reference ? NewPointerTo(kQualPlain, node->base.type)
+      returns_reference ? NewPointerTo(kQualPlain, reference_referent)
                         : node->base.type;
   call = IRSetType(GeneratorEmit(gen, call), call_result_type);
   if (destructor_object_address != NULL) {
@@ -4806,8 +4815,9 @@ static IRNode* GenerateFunctionCall(Generator* gen, VectorASTNode* node) {
       !TypeIsArray(node->base.type) &&
       !TypeIsMemberPointerAggregate(node->base.type) &&
       !TypeIsFunction(node->base.type)) {
-    IROpcode load = GetLoadOpcodeForType(node->base.type);
-    return IRSetType(GeneratorEmit(gen, NewIR1(load, call)), node->base.type);
+    IROpcode load = GetLoadOpcodeForType(reference_referent);
+    return IRSetType(GeneratorEmit(gen, NewIR1(load, call)),
+                     reference_referent);
   }
   return call;
 }

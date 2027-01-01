@@ -22,6 +22,12 @@
 #include "target_debug_ranges.h"
 
 static void LowerVariables(AARCH64Generator* g, Generator* gen);
+static bool StrictAlign(void);
+static bool NeedsByteAccess(AARCH64Generator* g, IRNode* mem_node,
+                            IRNode* addr_node, AARCH64Opcode opcode, int size);
+static TargetInstruction* LoadSmallAggregate(AARCH64Generator* g,
+                                             TargetInstruction* addr,
+                                             size_t size);
 
 static void Trap() {}
 static void TrapLower(String* name) {
@@ -1796,6 +1802,13 @@ static TargetInstruction* EmitMemsetStores(AARCH64Generator* g,
   if (length <= 0) {
     return result;
   }
+  if (StrictAlign()) {
+    for (int i = 0; i < length; i++) {
+      result = StoreImmediateSized(g, AARCH64_OP(strb), fill, dest_addr,
+                                   offset + i, kSize32Bit);
+    }
+    return result;
+  }
   if (length >= 16 &&
       ((offset & 7) != 0 || offset < -512 || offset + length - 16 > 504)) {
     dest_addr = OffsetFrom(g, dest_addr, offset);
@@ -3372,7 +3385,219 @@ static bool GetRegAndOffset(AARCH64Generator* g, IRNode* addr_node,
   return true;
 }
 
-static TargetInstruction* Load(AARCH64Generator* g, IRNode* addr_node, AARCH64Opcode opcode, int size) {
+static bool StrictAlign(void) {
+  return compiler != NULL &&
+         CompilerTargetTripleIsDaveOS(&compiler->target_triple);
+}
+
+static int AlignOfOffset(int align, int offset) {
+  if (align < 1) {
+    align = 1;
+  }
+  while (align > 1 && (offset & (align - 1)) != 0) {
+    align >>= 1;
+  }
+  return align;
+}
+
+static int AddressAlignment(AARCH64Generator* g, IRNode* addr_node) {
+  if (!StrictAlign() || addr_node == NULL) {
+    return 16;
+  }
+  if (IRIsAutoVariable(addr_node) || IRIsArgument(addr_node)) {
+    IRVariable* var = (IRVariable*)addr_node;
+    int off = addr_node->data.ivalue;
+    if (IRIsAutoVariable(addr_node)) {
+      off = LocalVariableOffset(g, off);
+    }
+    int align = 1;
+    if (var->symbol != NULL && var->symbol->type != NULL) {
+      align = TypeRecordAlignment(var->symbol->type);
+      int forced = SymbolAlignment(var->symbol);
+      if (forced > align) {
+        align = forced;
+      }
+    }
+    return AlignOfOffset(align, off);
+  }
+  if (IRIsStaticVariable(addr_node) || IRIsThreadVariable(addr_node)) {
+    Symbol* symbol = IRGetVariableSymbol(addr_node);
+    int align = 1;
+    if (symbol != NULL && symbol->type != NULL) {
+      align = TypeRecordAlignment(symbol->type);
+      int forced = SymbolAlignment(symbol);
+      if (forced > align) {
+        align = forced;
+      }
+    }
+    return align > 0 ? align : 1;
+  }
+  return 1;
+}
+
+static int AccessBytes(AARCH64Opcode opcode, int size) {
+  if (opcode == AARCH64_OP(ldrb) || opcode == AARCH64_OP(strb) ||
+      opcode == AARCH64_OP(ldrsb) || opcode == AARCH64_OP(ldurb) ||
+      opcode == AARCH64_OP(sturb)) {
+    return 1;
+  }
+  if (opcode == AARCH64_OP(ldrh) || opcode == AARCH64_OP(strh) ||
+      opcode == AARCH64_OP(ldrsh) || opcode == AARCH64_OP(ldurh) ||
+      opcode == AARCH64_OP(sturh)) {
+    return 2;
+  }
+  if (opcode == AARCH64_OP(fldr) || opcode == AARCH64_OP(fstr)) {
+    return size == kSize64Bit ? 8 : 4;
+  }
+  return size == kSize64Bit ? 8 : 4;
+}
+
+static TargetInstruction* ByteAddress(AARCH64Generator* g,
+                                      TargetInstruction* addr,
+                                      TargetInstruction* offset) {
+  if (offset == NULL) {
+    return addr;
+  }
+  if (AARCH64IsIntConst(offset) && TargetIntValue(offset) == 0) {
+    return addr;
+  }
+  if (AARCH64IsIntConst(offset)) {
+    return OffsetFrom(g, addr, (int)TargetIntValue(offset));
+  }
+  return AddValue(g, addr, offset);
+}
+
+static TargetInstruction* UnalignedLoad(AARCH64Generator* g,
+                                        TargetInstruction* addr,
+                                        TargetInstruction* offset,
+                                        AARCH64Opcode opcode, int size) {
+  int bytes = AccessBytes(opcode, size);
+  TargetInstruction* base = ByteAddress(g, addr, offset);
+  int width = bytes == 8 ? kSize64Bit : kSize32Bit;
+  TargetInstruction* result =
+      LoadImmediateSized(g, AARCH64_OP(ldrb), base, 0, kSize32Bit);
+  for (int i = 1; i < bytes; i++) {
+    TargetInstruction* piece =
+        LoadImmediateSized(g, AARCH64_OP(ldrb), base, i, kSize32Bit);
+    if (width == kSize64Bit) {
+      // ldrb zero-extends into W.  Sign-extending that byte would smear a
+      // value >= 0x80 through the upper bits of the reconstructed word.
+      piece = Emit(g, SetInstructionSize(
+                          NewInstruction3(
+                              AARCH64_OP(ubfx), piece,
+                              GetIntConstant(g, NULL, kTargetType32Bit, 0),
+                              GetIntConstant(g, NULL, kTargetType32Bit, 32)),
+                          kSize64Bit));
+    }
+    piece = Emit(g, SetInstructionSize(
+                        NewInstruction2(
+                            AARCH64_OP(lsl), piece,
+                            GetIntConstant(g, NULL, kTargetType32Bit, i * 8)),
+                        width));
+    result = Emit(g, SetInstructionSize(
+                         NewInstruction2(AARCH64_OP(orr), result, piece),
+                         width));
+  }
+  if (opcode == AARCH64_OP(ldrsb)) {
+    result = Emit(g, SetInstructionSize(
+                         NewInstruction1(AARCH64_OP(sxtb), result), width));
+  } else if (opcode == AARCH64_OP(ldrsh)) {
+    result = Emit(g, SetInstructionSize(
+                         NewInstruction1(AARCH64_OP(sxth), result), width));
+  } else if (opcode == AARCH64_OP(fldr)) {
+    TargetInstruction* bits = result;
+    result = Emit(g, SetInstructionSize(
+                         NewInstruction1(AARCH64_OP(fmov), bits), size));
+  }
+  return result;
+}
+
+static TargetInstruction* UnalignedStore(AARCH64Generator* g,
+                                         TargetInstruction* src,
+                                         TargetInstruction* addr,
+                                         TargetInstruction* offset,
+                                         AARCH64Opcode opcode, int size) {
+  int bytes = AccessBytes(opcode, size);
+  TargetInstruction* base = ByteAddress(g, addr, offset);
+  TargetInstruction* value = src;
+  int width = bytes == 8 ? kSize64Bit : kSize32Bit;
+  if (opcode == AARCH64_OP(fstr)) {
+    // fmov with an FP source keeps an FP destination.  The byte stores need
+    // the IEEE bits in a general register.
+    value = Emit(g, SetInstructionSize(
+                        NewInstruction1(AARCH64_OP(fmov), src), width));
+    value->flags |= AARCH64_INST_INT_RESULT;
+    value->flags &= ~AARCH64_INST_FP;
+  }
+  TargetInstruction* result = NULL;
+  for (int i = 0; i < bytes; i++) {
+    TargetInstruction* piece = value;
+    if (i != 0) {
+      piece = Emit(g, SetInstructionSize(
+                          NewInstruction2(
+                              AARCH64_OP(lsr), value,
+                              GetIntConstant(g, NULL, kTargetType32Bit, i * 8)),
+                          width));
+    }
+    result = StoreImmediateSized(g, AARCH64_OP(strb), piece, base, i,
+                                 kSize32Bit);
+  }
+  return result;
+}
+
+static TargetInstruction* LoadSmallAggregate(AARCH64Generator* g,
+                                             TargetInstruction* addr,
+                                             size_t size) {
+  TargetInstruction* zero = GetIntConstant(g, NULL, kTargetType32Bit, 0);
+  if (size <= 1) {
+    return Emit(g, SetInstructionSize(
+                       NewInstruction2(AARCH64_OP(ldrb), addr, zero),
+                       kSize32Bit));
+  }
+  if (size == 2) {
+    return Emit(g, SetInstructionSize(
+                       NewInstruction2(AARCH64_OP(ldrh), addr, zero),
+                       kSize32Bit));
+  }
+  if (size == 4) {
+    return Emit(g, SetInstructionSize(
+                       NewInstruction2(AARCH64_OP(ldr), addr, zero),
+                       kSize32Bit));
+  }
+  if (size == 8) {
+    return Emit(g, SetInstructionSize(
+                       NewInstruction2(AARCH64_OP(ldr), addr, zero),
+                       kSize64Bit));
+  }
+  TargetInstruction* result =
+      LoadImmediateSized(g, AARCH64_OP(ldrb), addr, 0, kSize32Bit);
+  int width = size > 4 ? kSize64Bit : kSize32Bit;
+  for (size_t i = 1; i < size; i++) {
+    TargetInstruction* piece =
+        LoadImmediateSized(g, AARCH64_OP(ldrb), addr, (int)i, kSize32Bit);
+    if (width == kSize64Bit) {
+      piece = Emit(g, SetInstructionSize(
+                          NewInstruction3(
+                              AARCH64_OP(ubfx), piece,
+                              GetIntConstant(g, NULL, kTargetType32Bit, 0),
+                              GetIntConstant(g, NULL, kTargetType32Bit, 32)),
+                          kSize64Bit));
+    }
+    piece = Emit(g, SetInstructionSize(
+                        NewInstruction2(
+                            AARCH64_OP(lsl), piece,
+                            GetIntConstant(g, NULL, kTargetType32Bit,
+                                           (int)i * 8)),
+                        width));
+    result = Emit(g, SetInstructionSize(
+                         NewInstruction2(AARCH64_OP(orr), result, piece),
+                         width));
+  }
+  return result;
+}
+
+static TargetInstruction* Load(AARCH64Generator* g, IRNode* mem_node,
+                               IRNode* addr_node, AARCH64Opcode opcode, int size) {
   TargetInstruction* addr;
   TargetInstruction* offset;
   TargetInstruction* scale;
@@ -3380,6 +3605,10 @@ static TargetInstruction* Load(AARCH64Generator* g, IRNode* addr_node, AARCH64Op
 
   if (!on_stack) {
     return addr;
+  }
+
+  if (NeedsByteAccess(g, mem_node, addr_node, opcode, size)) {
+    return UnalignedLoad(g, addr, offset, opcode, size);
   }
 
   TargetInstruction* result = Emit(g, SetInstructionSize(NewInstruction2(opcode, addr, offset), size));
@@ -3444,13 +3673,34 @@ static TargetInstruction* LowerLoad(AARCH64Generator* g, IRNode* node) {
     case IR_OP(loada):
       opcode = AARCH64_OP(ldr);
       size = kSize64Bit;
+      /* Empty and small aggregates are not pointer-width objects.
+       * `std::unexpect` is one byte and can sit at an odd address. */
+      if (node->type != NULL &&
+          (TypeIsStructOrUnion(node->type) || TypeIsArray(node->type)) &&
+          node->type->size > 0 && node->type->size < 8 &&
+          (addr_node->type == NULL || !TypeIsReference(addr_node->type))) {
+        /* A reference slot holds a pointer. Returning `T&` retypes that
+         * loada to T, but the load still has to read the whole pointer.
+         * Narrowing it to T's size makes `std::move` of an empty object
+         * return one byte of the address. */
+        if (node->type->size == 1) {
+          opcode = AARCH64_OP(ldrb);
+          size = kSize32Bit;
+        } else if (node->type->size == 2) {
+          opcode = AARCH64_OP(ldrh);
+          size = kSize32Bit;
+        } else if (node->type->size <= 4) {
+          opcode = AARCH64_OP(ldr);
+          size = kSize32Bit;
+        }
+      }
       break;
     default:
       assert(false);
       COMPILER_UNREACHABLE();
   }
 
-  TargetInstruction* result = Load(g, addr_node, opcode, size);
+  TargetInstruction* result = Load(g, node, addr_node, opcode, size);
   AARCH64Opcode mov_opcode = TypeUsesHardwareFloatRegister(node->type)
                                  ? (node->type->size > 4 ? AARCH64_OP(fmv_d)
                                                          : AARCH64_OP(fmv_s))
@@ -3468,7 +3718,8 @@ static TargetInstruction* LowerLoad(AARCH64Generator* g, IRNode* node) {
 }
 
 // |src_shared| says the stored value has users other than this store.
-static TargetInstruction* Store(AARCH64Generator* g, IRNode* addr_node, TargetInstruction* src, AARCH64Opcode opcode, int size,
+static TargetInstruction* Store(AARCH64Generator* g, IRNode* mem_node,
+                                IRNode* addr_node, TargetInstruction* src, AARCH64Opcode opcode, int size,
                                 bool src_shared) {
   TargetInstruction* addr;
   TargetInstruction* offset;
@@ -3500,6 +3751,10 @@ static TargetInstruction* Store(AARCH64Generator* g, IRNode* addr_node, TargetIn
       SetInstructionSize(result, size);
     }
     return result;
+  }
+
+  if (NeedsByteAccess(g, mem_node, addr_node, opcode, size)) {
+    return UnalignedStore(g, src, addr, offset, opcode, size);
   }
 
   return Emit(g, SetInstructionSize(NewInstruction4(opcode, src, addr, offset, scale), size));
@@ -3776,6 +4031,44 @@ static TargetInstruction* CompareAndBranch(AARCH64Generator* g,
   return EmitBranch(g, cond, target_node);
 }
 
+static bool StoreaAddressIsVariable(IRNode* addr) {
+  if (addr == NULL) {
+    return false;
+  }
+  switch (addr->opcode) {
+    case IR_OP(localvar):
+    case IR_OP(argument):
+    case IR_OP(tempvar):
+    case IR_OP(staticvar):
+    case IR_OP(externvar):
+    case IR_OP(ssavar):
+      return true;
+    default:
+      return false;
+  }
+}
+
+/* storea address operands are not uniform. A variable node is typed as the
+ * destination object (`S* p` is a pointer). A computed address is typed as a
+ * pointer to that object. */
+static TypeRecord* StoreaDestinationType(IRNode* addr) {
+  if (addr == NULL || addr->type == NULL) {
+    return NULL;
+  }
+  if (StoreaAddressIsVariable(addr)) {
+    return addr->type;
+  }
+  if ((TypeIsPointer(addr->type) || TypeIsReference(addr->type)) &&
+      addr->type->next != NULL) {
+    return addr->type->next;
+  }
+  return addr->type;
+}
+
+static bool TypeIsPointerLike(TypeRecord* type) {
+  return TypeIsPointer(type) || TypeIsReference(type);
+}
+
 static TargetInstruction* LowerStore(AARCH64Generator* g, IRNode* node) {
   AARCH64Opcode opcode;
   assert(node->inputs.length == 2);
@@ -3813,13 +4106,43 @@ static TargetInstruction* LowerStore(AARCH64Generator* g, IRNode* node) {
     case IR_OP(storea):
       opcode = AARCH64_OP(str);
       size = kSize64Bit;
+      /* Pointers and arrays share storea. A pointer store is always 8 bytes,
+       * even when the pointee is a small struct or the source is a decayed
+       * array. Narrow only when the destination object itself is a small
+       * aggregate. */
+      {
+        TypeRecord* dest_type = StoreaDestinationType(addr_node);
+        TypeRecord* src_type = src_node->type;
+        if (!TypeIsPointerLike(dest_type) && !TypeIsPointerLike(src_type)) {
+          TypeRecord* narrow = NULL;
+          if (dest_type != NULL &&
+              (TypeIsStructOrUnion(dest_type) || TypeIsArray(dest_type))) {
+            narrow = dest_type;
+          } else if (src_type != NULL &&
+                     (TypeIsStructOrUnion(src_type) || TypeIsArray(src_type))) {
+            narrow = src_type;
+          }
+          if (narrow != NULL && narrow->size > 0 && narrow->size < 8) {
+            if (narrow->size == 1) {
+              opcode = AARCH64_OP(strb);
+              size = kSize32Bit;
+            } else if (narrow->size == 2) {
+              opcode = AARCH64_OP(strh);
+              size = kSize32Bit;
+            } else if (narrow->size <= 4) {
+              opcode = AARCH64_OP(str);
+              size = kSize32Bit;
+            }
+          }
+        }
+      }
       break;
     default:
       assert(false);
       COMPILER_UNREACHABLE();
   }
   TargetInstruction* src = Materialize(g, src_node);
-  TargetInstruction* stored = Store(g, addr_node, src, opcode, size,
+  TargetInstruction* stored = Store(g, node, addr_node, src, opcode, size,
       src_node->outputs.length > 1);
   if (node->outputs.length > 0 && !TypeUsesHardwareFloatRegister(addr_node->type)) {
     // `return value += amount;` reads the assignment's value, which the IR
@@ -4371,7 +4694,7 @@ static TargetInstruction* LowerAsm(AARCH64Generator* g, IRNode* node) {
       asm_inst->sizes[operand_index] = kSize64Bit;
       SetDestOrMove(g, Materialize(g, addr_node), reg, AARCH64_OP(mov));
     } else if (operand->is_readwrite) {
-      TargetInstruction* loaded = Load(g, addr_node, AARCH64_OP(ldr),
+      TargetInstruction* loaded = Load(g, node, addr_node, AARCH64_OP(ldr),
                                        asm_inst->sizes[operand_index]);
       SetDestOrMove(g, loaded, reg, AARCH64_OP(mov));
     }
@@ -4405,7 +4728,7 @@ static TargetInstruction* LowerAsm(AARCH64Generator* g, IRNode* node) {
       continue;
     }
     IRNode* addr_node = node->inputs.value.p[1 + i];
-    Store(g, addr_node, output_regs[i], AARCH64_OP(str),
+    Store(g, node, addr_node, output_regs[i], AARCH64_OP(str),
           operand->expr->type->size <= 4 ? kSize32Bit : kSize64Bit, false);
   }
 
@@ -4529,15 +4852,49 @@ static void PreserveInPlaceOldValue(AARCH64Generator* g, IRNode* node, int size)
   old_load->data.ptr = saved;
 }
 
-static bool AddressPointsToVolatile(IRNode* addr_node) {
-  if (addr_node == NULL || addr_node->type == NULL) {
+static bool TypeOrPointeeIsVolatile(TypeRecord* type) {
+  if (type == NULL) {
     return false;
   }
-  if (TypeIsVolatile(addr_node->type)) {
+  if (TypeIsVolatile(type)) {
     return true;
   }
-  return TypeIsPointer(addr_node->type) && addr_node->type->next != NULL &&
-         TypeIsVolatile(addr_node->type->next);
+  return (TypeIsPointer(type) || TypeIsReference(type)) && type->next != NULL &&
+         TypeIsVolatile(type->next);
+}
+
+static bool AddressPointsToVolatile(IRNode* addr_node) {
+  for (int depth = 0; addr_node != NULL && depth < 8; depth++) {
+    if (TypeOrPointeeIsVolatile(addr_node->type)) {
+      return true;
+    }
+    if ((addr_node->opcode == IR_OP(adda) || addr_node->opcode == IR_OP(suba) ||
+         addr_node->opcode == IR_OP(cast)) &&
+        addr_node->inputs.length >= 1) {
+      addr_node = addr_node->inputs.value.p[0];
+      continue;
+    }
+    break;
+  }
+  return false;
+}
+
+// SCTLR.A faults a wide load or store whose address is not naturally aligned.
+// Volatile MMIO stays wide: device registers are aligned, and a byte access
+// can change the device side effect.
+static bool NeedsByteAccess(AARCH64Generator* g, IRNode* mem_node,
+                            IRNode* addr_node, AARCH64Opcode opcode, int size) {
+  if (!StrictAlign()) {
+    return false;
+  }
+  if (mem_node != NULL && TypeIsVolatile(mem_node->type)) {
+    return false;
+  }
+  if (AddressPointsToVolatile(addr_node)) {
+    return false;
+  }
+  int bytes = AccessBytes(opcode, size);
+  return bytes > 1 && AddressAlignment(g, addr_node) < bytes;
 }
 
 static TargetInstruction* ReuseAdjacentPostIncOldLoad(IRNode* node,
@@ -4620,7 +4977,7 @@ static TargetInstruction* LowerInc(AARCH64Generator* g, IRNode* node) {
   }
   TargetInstruction* load = ReuseAdjacentPostIncOldLoad(node, addr_node, size);
   if (load == NULL) {
-    load = Load(g, addr_node, ld_opcode, size);
+    load = Load(g, node, addr_node, ld_opcode, size);
   }
   PreserveInPlaceOldValue(g, node, size);
   TargetInstruction* inc;
@@ -4632,7 +4989,7 @@ static TargetInstruction* LowerInc(AARCH64Generator* g, IRNode* node) {
   } else  {
     inc =  AddImmediate(g, load, AARCH64IntValue(amount));
   }
-  Store(g, addr_node, inc, st_opcode, size, false);
+  Store(g, node, addr_node, inc, st_opcode, size, false);
   return SetLoweredNode(node, inc);
 }
 
@@ -4689,7 +5046,7 @@ static TargetInstruction* LowerDec(AARCH64Generator* g, IRNode* node) {
   }
   TargetInstruction* load = ReuseAdjacentPostIncOldLoad(node, addr_node, size);
   if (load == NULL) {
-    load = Load(g, addr_node, ld_opcode, size);
+    load = Load(g, node, addr_node, ld_opcode, size);
   }
   PreserveInPlaceOldValue(g, node, size);
   TargetInstruction* inc;
@@ -4701,7 +5058,7 @@ static TargetInstruction* LowerDec(AARCH64Generator* g, IRNode* node) {
   } else  {
     inc =  AddImmediate(g, load, -AARCH64IntValue(amount));
   }
-  Store(g, addr_node, inc, st_opcode, size, false);
+  Store(g, node, addr_node, inc, st_opcode, size, false);
   return SetLoweredNode(node, inc);
 }
 
